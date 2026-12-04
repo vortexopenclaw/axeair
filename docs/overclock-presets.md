@@ -6,9 +6,9 @@ exactly as in AxeOS. Changing them by hand switches the preset to **Custom**.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
 |---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1100 mV | Light | about 1.07 TH/s | about 16 W | 1.16 A |
+| Quiet | 525 MHz | 1150 mV | Light | about 1.07 TH/s | about 17 W | 1.26 A |
 | Stock | 600 MHz | 1150 mV | Light | about 1.22 TH/s | about 19 W | 1.42 A |
-| Performance | 625 MHz | 1175 mV | Medium | about 1.28 TH/s | about 20 W | 1.54 A |
+| Performance | 650 MHz | 1200 mV | Medium | about 1.33 TH/s | about 21 W | 1.66 A |
 | Max (beyond spec) | 675 MHz | 1225 mV | Turbo | about 1.38 TH/s | about 23 W | 1.79 A |
 
 "Power in AxeOS" is the power AxeOS shows (regulator output plus a fixed 5 W), which is also what the Heatbit app
@@ -70,3 +70,18 @@ readings (for example while the ASIC is unpowered) are ignored.
 | `ocStepDownReason`, `ocStepDownFrom`, `ocStepDownAgeS` | info | last step-down: `chip-temp`, `vr-temp`, or `power`, the preset it left, seconds ago (-1 = none) |
 
 `GET /api/bitair/presets` returns the preset table and the step-down limits.
+
+## Measured on hardware
+
+One Bitair, purifier fan on Light unless the preset sets a higher minimum, 3 minutes per setting. Input current is the firmware estimate, not a meter reading.
+
+| Setting | Hashrate | Core power | Input estimate | Chip | Regulator |
+| --- | --- | --- | --- | --- | --- |
+| 525 MHz / 1150 mV | 1.07 TH/s | 12.3 W | 1.17 A | 40 C | 52 C |
+| 600 MHz / 1150 mV | 1.19 TH/s | 14.1 W | 1.33 A | 43 C | 55 C |
+| 650 MHz / 1200 mV | 1.32 TH/s | 16.9 W | 1.58 A | 47 C | 59 C |
+| 675 MHz / 1225 mV | 1.36 TH/s | 18.1 W | 1.69 A | 45 C | 58 C |
+
+525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, so Quiet uses 1150 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
+
+The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. Each preset sets a minimum fan mode for that reason.

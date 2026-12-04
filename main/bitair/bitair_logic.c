@@ -327,9 +327,9 @@ uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, boo
 // ---------------------------------------------------------------------------
 static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
     //  id             label          MHz   mV   min fan            AxeOS W  GH/s    beyond  core W  input A
-    {"quiet",       "Quiet",       525, 1100, BITAIR_FAN_SILENT, 16.0f, 1071.0f, false, 12.2f, 1.16f},
+    {"quiet",       "Quiet",       525, 1150, BITAIR_FAN_SILENT, 17.1f, 1071.0f, false, 13.3f, 1.26f},
     {"stock",       "Stock",       600, 1150, BITAIR_FAN_SILENT, 18.8f, 1224.0f, false, 15.2f, 1.42f},
-    {"performance", "Performance", 625, 1175, BITAIR_FAN_AUTO,   20.0f, 1275.0f, false, 16.5f, 1.54f},
+    {"performance", "Performance", 650, 1200, BITAIR_FAN_AUTO,   21.3f, 1326.0f, false, 17.9f, 1.66f},
     {"max",         "Max",         675, 1225, BITAIR_FAN_TURBO,  22.6f, 1377.0f, true,  19.4f, 1.79f},
 };
 

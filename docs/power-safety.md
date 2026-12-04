@@ -73,7 +73,7 @@ higher than shown until it is measured** with a USB-C power meter. The limits be
 |---|---|---|
 | Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz; repeats every 8 s while still above. Back up one step after 60 s below limit - 0.15 A. |
 | User setting | 1.0 to 2.0 A freely; up to **2.25 A** (75 % of the fuse) only with the beyond-spec acknowledgement | PATCH `inputCurrentLimitMa`, plus `inputBeyondSpecAck: 1` above 2000 |
-| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1100 mV). If it is still above 2.5 A 2 s later, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
+| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1150 mV). If it is still above 2.5 A 2 s later, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
 | Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. |
 | Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip. |
 | Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. The preset step-down on chip/VR temperature stays as before. |
@@ -93,9 +93,9 @@ hardware** with `tools/validate_power_presets.sh`.
 
 | Preset | Frequency | Voltage | Fan at least | Hashrate (est.) | AxeOS power (est.) | Core with margin | Input at 15 V (est.) |
 |---|---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1100 mV | Light | 1.07 TH/s | 16.0 W | 12.2 W | 1.16 A |
+| Quiet | 525 MHz | 1150 mV | Light | 1.07 TH/s | 17.1 W | 13.3 W | 1.26 A |
 | Stock | 600 MHz | 1150 mV | Light | 1.22 TH/s | 18.8 W (measured) | 15.2 W | 1.42 A |
-| Performance | 625 MHz | 1175 mV | Medium | 1.28 TH/s | 20.0 W | 16.5 W | 1.54 A |
+| Performance | 650 MHz | 1200 mV | Medium | 1.33 TH/s | 21.3 W | 17.9 W | 1.66 A |
 | Max | 675 MHz | 1225 mV | Turbo | 1.38 TH/s | 22.6 W | 19.4 W | 1.79 A |
 
 Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. The former Max (700 MHz /
