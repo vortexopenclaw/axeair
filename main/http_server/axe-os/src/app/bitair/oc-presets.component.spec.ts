@@ -8,9 +8,9 @@ const PRESETS = {
   presets: [
     { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1100, minFanMode: 'silent', expectedPowerW: 15, expectedHashrate: 1071, beyondSpec: false },
     { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1150, minFanMode: 'silent', expectedPowerW: 18.8, expectedHashrate: 1224, beyondSpec: false },
-    { id: 'max', label: 'Max', frequency: 700, coreVoltage: 1250, minFanMode: 'turbo', expectedPowerW: 25.9, expectedHashrate: 1428, beyondSpec: true },
+    { id: 'max', label: 'Max', frequency: 675, coreVoltage: 1225, minFanMode: 'turbo', expectedPowerW: 22.6, expectedHashrate: 1377, beyondSpec: true, expectedCoreW: 19.4, expectedInputA: 1.79 },
   ],
-  specPowerW: 25, stepDownChipTemp: 67, stepDownVrTemp: 80, powerLimitMax: 30,
+  specPowerW: 25, specChipW: 17, stepDownChipTemp: 67, stepDownVrTemp: 80, powerLimitMax: 30, presetTargetA: 1.8,
 };
 
 describe('OcPresetsComponent', () => {
@@ -38,6 +38,7 @@ describe('OcPresetsComponent', () => {
     expect(el.querySelector('[data-testid="preset-stock"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(el.querySelector('[data-testid="preset-max"]')?.textContent).toContain('Beyond Heatbit');
     expect(el.querySelector('[data-testid="preset-quiet"]')?.textContent).not.toContain('Beyond');
+    expect(el.querySelector('[data-testid="preset-input-max"]')?.textContent).toContain('1.79 A');
   });
 
   it('applies a normal preset right away', () => {

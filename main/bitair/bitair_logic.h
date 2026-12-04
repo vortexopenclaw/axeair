@@ -43,6 +43,7 @@ typedef enum {
     BITAIR_FAN_REASON_TEMP_UNKNOWN, // hashing but no valid ASIC temp: forced turbo
     BITAIR_FAN_REASON_OVERHEAT,     // overheat safe mode: forced turbo
     BITAIR_FAN_REASON_PRESET_MIN,   // overclock preset minimum fan mode
+    BITAIR_FAN_REASON_POWER_TRIP,   // input power trip: fan kept at Medium or more
 } bitair_fan_reason_t;
 
 const char *bitair_fan_mode_name(bitair_fan_mode_t mode);
@@ -127,14 +128,22 @@ typedef struct {
     uint16_t frequency_mhz;
     uint16_t core_voltage_mv;
     bitair_fan_mode_t min_fan;
-    float expected_power_w;    // core power as AxeOS reports it, estimate
+    float expected_power_w;    // power as AxeOS shows it (core + 5 W offset), nominal estimate
     float expected_ghs;
-    bool beyond_spec;          // above the Heatbit 25 W spec
+    bool beyond_spec;          // nominal core power above the Heatbit chip spec (17 W)
+    float expected_core_w;     // VOUT * IOUT with the safety margin
+    float expected_input_a;    // VBUS input current at 15 V with the margin (docs/power-safety.md)
 } bitair_preset_t;
 
 #define BITAIR_PRESET_COUNT 4
 #define BITAIR_PRESET_CUSTOM (-1)
-#define BITAIR_SPEC_POWER_W 25.0f
+#define BITAIR_SPEC_POWER_W 25.0f       // Heatbit: 25 W total at max mode
+#define BITAIR_SPEC_CHIP_W  17.0f       // Heatbit: mining chip 17 W
+// Preset estimates: measured stock point (600 MHz / 1150 mV: 18.8 W in AxeOS,
+// which adds a 5 W offset, so 13.8 W core), scaled by f * V^2, plus 10 %.
+#define BITAIR_STOCK_REF_CORE_W 13.8f
+#define BITAIR_AXEOS_POWER_OFFSET_W 5.0f
+#define BITAIR_PRESET_MARGIN 1.10f
 
 #define BITAIR_STEP_CHIP_TEMP_C   67.0f
 #define BITAIR_STEP_VR_TEMP_C     80.0f

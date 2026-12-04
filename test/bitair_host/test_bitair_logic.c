@@ -245,7 +245,8 @@ static void test_presets(void)
     for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
         const bitair_preset_t *p = bitair_preset_get(i);
         CHECK(p != NULL);
-        CHECK(p->beyond_spec == (p->expected_power_w > BITAIR_SPEC_POWER_W));
+        // Beyond spec = nominal core power above Heatbit's 17 W chip spec.
+        CHECK(p->beyond_spec == (p->expected_power_w - BITAIR_AXEOS_POWER_OFFSET_W > BITAIR_SPEC_CHIP_W));
         CHECK(p->expected_power_w <= 28.0f);   // below the default step-down limit
         CHECK(p->core_voltage_mv <= 1250);
         if (i > 0) {

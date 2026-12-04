@@ -118,6 +118,10 @@ typedef enum {
     NVS_CONFIG_WEATHER_PLACE,
     NVS_CONFIG_UNIT_TEMP,
     NVS_CONFIG_UNIT_WIND,
+
+    // Bitair: updates and fuse-safe input power limit
+    NVS_CONFIG_UPDATE_REPO,
+    NVS_CONFIG_INPUT_CURRENT_LIMIT,
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

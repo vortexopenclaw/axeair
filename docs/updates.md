@@ -1,0 +1,125 @@
+# Updates
+
+Bitair only. How AxeAir finds, checks, and installs updates without losing the way back to the Heatbit firmware.
+
+## Where updates come from
+
+The Update page checks the GitHub releases of **one repository**, set at build time and reported by the firmware:
+
+| Where | Value |
+|---|---|
+| Kconfig `CONFIG_BITAIR_UPDATE_REPO` (menu "Project name and updates") | default `vortexopenclaw/axeair` |
+| NVS override `updateRepo` | PATCH `/api/system` `{"updateRepo":"owner/repo"}` (validated as `owner/repo`) |
+| `/api/system/info` | `updateRepo`, `updateRepoDefault`, `projectName` (all boards of this build) |
+
+The browser asks `https://api.github.com/repos/<updateRepo>/releases` after the usual privacy prompt. Upstream AxeOS
+asked `bitaxeorg/esp-miner`; on other boards without `updateRepo` the UI still falls back to it. Prereleases and drafts
+are ignored. The device itself never contacts GitHub.
+
+### Release format
+
+A release must contain **`esp-miner.bin`** and **`SHA256SUMS`** (sha256sum format, with a line for
+`esp-miner.bin`). `build.yml` publishes exactly that, plus the otadata files and the source archive. A release without
+`SHA256SUMS` is shown but not offered for installation. There is no `www.bin`: the web UI is embedded in
+`esp-miner.bin`, and the www-partition update path (`/api/system/OTAWWW`, custom web UI) is disabled on Bitair boards.
+
+### Checks before anything is written
+
+In the browser:
+
+1. **Install** downloads `SHA256SUMS` and `esp-miner.bin` through the GitHub API and compares the SHA-256. If the
+   browser blocks the download (cross-origin redirect), the page asks you to download both files and select them
+   together under **Update Firmware**; the same comparison runs locally. A single `esp-miner.bin` without
+   `SHA256SUMS` is still accepted, marked as not verified.
+2. The image header is read: it must be an ESP32-S3 app with project `esp-miner`, a version like `v2.15.4-air.1`, and
+   the AxeAir image marker. Heatbit stock images (`bitair-miner`) and upstream ESP-Miner images are refused with a
+   clear message.
+
+On the device (`POST /api/system/OTA`, `main/bitair/bitair_ota.c`):
+
+1. The slot policy (below) is checked before the slot is erased.
+2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted with `?returnToStock=1`.
+3. While writing, the firmware computes the SHA-256 and looks for the marker. If the browser sent
+   `X-Image-SHA256`, a mismatch stops the update. ESP-IDF's own image validation runs at the end.
+4. Only then is the new slot selected and the trial started.
+
+The marker (`ESP-MINER-BITAIR-OTA-IMAGE-V1`) does not contain the project name, so updates keep working across a
+rename.
+
+## Slot policy
+
+```
+factory @0x10000   Heatbit stock (e.g. 0.0.30)   never written
+ota_0   @0x710000  AxeAir (installed over USB)
+ota_1   @0xb10000  Heatbit stock (e.g. 0.0.38)
+otadata @0xf10000  which OTA slot boots
+nvs     @0x9000    settings, Wi-Fi, identity: never erased
+```
+
+OTA always writes the **inactive OTA slot**, like upstream. On the unit above that is `ota_1`, which holds the newer
+Heatbit copy. The rules:
+
+| Inactive slot holds | Another verified Heatbit copy (factory or other OTA slot) | Result |
+|---|---|---|
+| this firmware, another firmware, or nothing | any | update allowed |
+| Heatbit stock | yes | allowed after a one-time confirmation (`?replaceStock=1`) |
+| Heatbit stock | no | **refused**: it is the only way back to stock |
+
+"Verified" means the app description says `bitair-miner` and the whole image passes ESP-IDF's image verification.
+The confirmation explains that the Heatbit copy in `ota_1` is replaced and that factory keeps a stock copy, so Return
+to Heatbit firmware keeps working. After that first update both OTA slots hold AxeAir builds and the question never
+comes up again. Factory, NVS, the bootloader, and the partition table are never written; `esp_ota_*` cannot write
+factory, and the target must be an OTA slot that is not running.
+
+`GET /api/bitair/ota` shows every slot (kind, version, verified), the next OTA target, and the policy result.
+`/api/system/info` carries a cached summary: `otaTarget`, `otaTargetHoldsStock`, `otaTargetVersion`,
+`otaStockFallback`, `otaPolicy`, `stockSlot`, `stockVersion`.
+
+## Return to Heatbit firmware
+
+Settings > Danger zone > **Return to Heatbit firmware**, or `POST /api/bitair/return-to-stock` with
+`{"confirm":"return-to-stock"}`.
+
+1. The firmware verifies the app slots and picks a Heatbit image: an OTA slot first (the newer copy), else factory.
+2. OTA slot: otadata selects it. Factory: otadata is erased, so the bootloader starts factory (ESP-IDF's
+   `esp_ota_set_boot_partition` does this for factory).
+3. It restarts. NVS is untouched, so the Heatbit firmware finds its Wi-Fi and identity.
+
+The Heatbit firmware has no local web page, so coming back to AxeAir needs USB (write otadata selecting the AxeAir
+slot, see the README). The same action is still available as `POST /api/system/boot {"partition":"<slot>"}`.
+
+## Trial and rollback
+
+The Heatbit bootloader stays (AxeAir is never written over it), and ESP-IDF's bootloader rollback is not enabled in
+this build (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is off; enabling it would need a new bootloader). AxeAir therefore
+runs a **software trial** after every update:
+
+- Before restarting, the update stores a trial record in NVS namespace `bitair_ota`: previous slot, new slot, version.
+- Every boot of the new slot counts crash resets (panic, watchdog, brownout). **3 crash resets**: it selects the
+  previous slot and restarts.
+- The new version becomes permanent once **Wi-Fi is connected and the web server is up for 10 minutes without a
+  break**. If that has not happened **30 minutes** after a boot, it returns to the previous slot.
+- If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
+- The previous slot must still hold an AxeAir build; otherwise the trial is closed and the new version keeps running.
+
+Status in `/api/system/info`: `otaTrialState` (`none`, `trial`, `committed`, `rolled-back`, `not-booted`),
+`otaTrialVersion`, `otaTrialPrev`, `otaTrialReason`, `otaTrialCrashes`, `otaTrialHealthyS`, `otaTrialHoldS`,
+`otaTrialDeadlineS`. The Update page shows it.
+
+## Endpoints changed from upstream
+
+| Upstream | AxeAir on Bitair boards |
+|---|---|
+| Update page: `api.github.com/repos/bitaxeorg/esp-miner/releases` | `api.github.com/repos/<updateRepo>/releases` |
+| Update page: link to `esp-miner.bin` only | `esp-miner.bin` + `SHA256SUMS`, verified Install, manual verify |
+| `POST /api/system/OTA`: any image to the next OTA slot | `bitair_ota_upload()`: image checks, slot policy, checksum, trial |
+| `POST /api/system/OTAWWW` | 403, the web UI is embedded |
+| PATCH `useCustomWWW: 1` | refused on Bitair |
+| (none) | `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock` |
+
+## Code and tests
+
+- `main/bitair/bitair_ota_logic.c`: image parsing and classification, marker scan, slot policy, stock pick, trial
+  state machine (host tested in `test/bitair_host/test_bitair_power_ota.c`).
+- `main/bitair/bitair_ota.c`: the ESP-IDF side.
+- `main/http_server/axe-os/src/app/bitair/update-checks.ts`: SHA-256, SHA256SUMS parsing, image checks (Angular tests).

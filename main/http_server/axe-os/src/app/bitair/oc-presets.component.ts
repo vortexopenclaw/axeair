@@ -19,8 +19,10 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel } from './bitair.
       <div class="card" data-testid="oc-presets">
         <h4 class="font-medium mb-1">Performance presets</h4>
         <p class="text-sm text-secondary mt-0 mb-4">
-          Each preset sets frequency, core voltage and a minimum fan mode. Power values are estimates
-          (core power as AxeOS reports it). Changing frequency or voltage by hand switches to Custom.
+          Each preset sets frequency, core voltage and a minimum fan mode. Power is the AxeOS power estimate; input is the
+          estimated current from the 15 V input, kept at or below {{ presets.presetTargetA ?? 1.8 }} A per preset (the input
+          limit is {{ info.inputCurrentLimit ?? presets.inputLimitDefaultA ?? 2 }} A). All numbers are estimates until confirmed on
+          hardware. Changing frequency or voltage by hand switches to Custom.
         </p>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -34,9 +36,12 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel } from './bitair.
               </div>
               <div class="text-sm">{{ p.frequency }} MHz · {{ p.coreVoltage }} mV</div>
               <div class="text-sm text-secondary">≈ {{ p.expectedHashrate / 1000 | number:'1.2-2' }} TH/s · ≈ {{ p.expectedPowerW | number:'1.0-1' }} W</div>
+              @if (p.expectedInputA) {
+                <div class="text-sm text-secondary" [attr.data-testid]="'preset-input-' + p.id">Input ≤ {{ p.expectedInputA | number:'1.2-2' }} A (est.)</div>
+              }
               <div class="text-sm text-secondary">Fan at least {{ fanLabel(p.minFanMode) }}</div>
               @if (p.beyondSpec) {
-                <div class="beyond-badge mt-2">Beyond Heatbit's {{ presets.specPowerW }} W spec</div>
+                <div class="beyond-badge mt-2">Beyond Heatbit's {{ presets.specChipW ?? 17 }} W chip spec</div>
               }
             </button>
           }
@@ -51,10 +56,11 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel } from './bitair.
             <div class="flex items-start gap-3">
               <i class="pi pi-exclamation-triangle text-xl text-orange-500 mt-1"></i>
               <div class="flex-1">
-                <div class="font-medium mb-1">{{ pendingMax.label }} runs beyond Heatbit's {{ presets.specPowerW }} W spec</div>
+                <div class="font-medium mb-1">{{ pendingMax.label }} runs beyond Heatbit's {{ presets.specChipW ?? 17 }} W chip spec</div>
                 <p class="text-sm mt-0 mb-2">
-                  About {{ pendingMax.expectedPowerW | number:'1.0-1' }} W core power, more heat and noise (fan at least
-                  {{ fanLabel(pendingMax.minFanMode) }}), and more load on the regulator and the 3 A input fuse. The firmware steps down
+                  About {{ pendingMax.expectedPowerW | number:'1.0-1' }} W in AxeOS (up to {{ pendingMax.expectedInputA | number:'1.2-2' }} A
+                  input, estimated), more heat and noise (fan at least {{ fanLabel(pendingMax.minFanMode) }}). The input power
+                  limiter still applies. The firmware steps down
                   to the next preset if the chip reaches {{ presets.stepDownChipTemp }} °C, the regulator {{ presets.stepDownVrTemp }} °C,
                   or core power passes the limit below. You use it at your own risk.
                 </p>

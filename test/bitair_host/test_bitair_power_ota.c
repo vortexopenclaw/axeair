@@ -1,0 +1,580 @@
+// Host-side unit tests for the Bitair input power estimator, the fuse-safe
+// limiter state machine (main/bitair/bitair_power.c), the preset table
+// against the 1.8 A preset target, and the update policy
+// (main/bitair/bitair_ota_logic.c).
+// Build & run: test/bitair_host/run.sh
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include "bitair_power.h"
+#include "bitair_logic.h"
+#include "bitair_ota_logic.h"
+
+static int failures = 0, checks = 0;
+#define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define CHECK_NEAR(a, b, eps) CHECK(fabsf((float)(a) - (float)(b)) <= (eps))
+
+#define S (1000LL * 1000)
+#define MS (1000LL)
+
+// ---------------------------------------------------------------------------
+// Estimator
+// ---------------------------------------------------------------------------
+static void test_estimator(void)
+{
+    bitair_input_est_t e;
+    // 1.15 V x 12 A = 13.8 W core (stock): 13.8 / 0.85 / 0.90 + 1.5 = 19.54 W
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, 15.0f, true, true, &e));
+    CHECK_NEAR(e.core_w, 13.8f, 0.01f);
+    CHECK_NEAR(e.input_w, 19.54f, 0.02f);
+    CHECK_NEAR(e.input_a, 19.54f / 15.0f, 0.005f);
+    CHECK(!e.vbus_assumed);
+    // ChippyOS reference points (core W): 20 W -> 27.6 W, 23.6 W -> 32.3 W
+    CHECK_NEAR(bitair_input_w_from_core(20.0f), 27.64f, 0.05f);
+    CHECK_NEAR(bitair_input_w_from_core(23.6f), 32.35f, 0.05f);
+    // Lower VBUS -> higher current for the same power.
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, 14.0f, true, true, &e));
+    CHECK_NEAR(e.input_a, 19.54f / 14.0f, 0.005f);
+    // VBUS unknown or implausible: divide by 12 V (conservative).
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, -1.0f, true, true, &e));
+    CHECK(e.vbus_assumed);
+    CHECK_NEAR(e.input_a, 19.54f / 12.0f, 0.005f);
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, 40.0f, true, true, &e) && e.vbus_assumed);
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, NAN, true, true, &e) && e.vbus_assumed);
+    // Core off: only the overhead.
+    CHECK(bitair_input_estimate(0.0f, 0.0f, 5.0f, 15.0f, true, false, &e));
+    CHECK_NEAR(e.input_w, BITAIR_OVERHEAD_W, 0.001f);
+    // Small negative IOUT offset at no load is clamped.
+    CHECK(bitair_input_estimate(1.15f, -0.3f, 5.0f, 15.0f, true, true, &e));
+    CHECK_NEAR(e.core_w, 0.0f, 0.001f);
+    // Invalid readings
+    CHECK(!bitair_input_estimate(1.15f, 12.0f, 5.0f, 15.0f, false, true, &e));   // I2C failing
+    CHECK(!e.valid);
+    CHECK(!bitair_input_estimate(NAN, 12.0f, 5.0f, 15.0f, true, true, &e));
+    CHECK(!bitair_input_estimate(1.15f, INFINITY, 5.0f, 15.0f, true, true, &e));
+    CHECK(!bitair_input_estimate(1.15f, 60.0f, 5.0f, 15.0f, true, true, &e));    // beyond the 40 A fault
+    CHECK(!bitair_input_estimate(3.0f, 12.0f, 5.0f, 15.0f, true, true, &e));     // VOUT implausible
+    CHECK(!bitair_input_estimate(1.15f, 12.0f, 0.0f, 15.0f, true, true, &e));    // no 5 V rail while on
+    CHECK(!bitair_input_estimate(0.0f, 10.0f, 5.0f, 15.0f, true, true, &e));     // current without voltage
+    CHECK(bitair_input_estimate(0.0f, 0.0f, 0.0f, 15.0f, true, false, &e));      // rail off, 5 V not needed
+    // Prediction (f * V^2)
+    CHECK_NEAR(bitair_predict_core_w(13.8f, 600, 1150, 600, 1150), 13.8f, 0.001f);
+    CHECK_NEAR(bitair_predict_core_w(13.8f, 600, 1150, 1200, 1150), 27.6f, 0.01f);
+    CHECK_NEAR(bitair_predict_core_w(10.0f, 600, 1000, 600, 2000), 40.0f, 0.01f);
+    CHECK(bitair_predict_core_w(13.8f, 0, 1150, 600, 1150) == 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Preset table vs the 1.8 A preset target
+// ---------------------------------------------------------------------------
+static void test_preset_currents(void)
+{
+    const bitair_preset_t *stock = bitair_preset_get(1);
+    CHECK(stock && stock->frequency_mhz == 600 && stock->core_voltage_mv == 1150);
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
+        const bitair_preset_t *p = bitair_preset_get(i);
+        float nominal = bitair_predict_core_w(BITAIR_STOCK_REF_CORE_W, 600, 1150, p->frequency_mhz, p->core_voltage_mv);
+        CHECK_NEAR(p->expected_power_w, nominal + BITAIR_AXEOS_POWER_OFFSET_W, 0.1f);
+        CHECK_NEAR(p->expected_core_w, nominal * BITAIR_PRESET_MARGIN, 0.1f);
+        float a = bitair_input_a_from_core(nominal * BITAIR_PRESET_MARGIN, BITAIR_VBUS_NOMINAL_V);
+        CHECK_NEAR(p->expected_input_a, a, 0.01f);
+        CHECK(a <= BITAIR_PRESET_TARGET_MA / 1000.0f);
+        CHECK(a < BITAIR_INPUT_LIMIT_DEFAULT_MA / 1000.0f - 0.15f);  // below the release hysteresis too
+        CHECK_NEAR(p->expected_ghs, p->frequency_mhz * 2.04f, 1.0f);
+    }
+    // ChippyOS's 700/1250 point (measured 20 W core) must not fit the target:
+    CHECK(bitair_input_a_from_core(20.0f, 15.0f) > BITAIR_PRESET_TARGET_MA / 1000.0f);
+    // and the margin covers the measured reference points.
+    CHECK(bitair_predict_core_w(13.8f, 600, 1150, 700, 1250) * BITAIR_PRESET_MARGIN >= 20.0f);
+    CHECK(bitair_predict_core_w(13.8f, 600, 1150, 800, 1265) * BITAIR_PRESET_MARGIN >= 23.6f);
+    CHECK(bitair_predict_core_w(13.8f, 600, 1150, 600, 1240) * BITAIR_PRESET_MARGIN >= 16.5f);
+}
+
+// ---------------------------------------------------------------------------
+// Limiter
+// ---------------------------------------------------------------------------
+typedef struct {
+    bitair_limiter_t l;
+    int64_t t;
+    float req_mhz;
+    uint16_t req_mv;
+    bool running;
+    int steps, releases, trips, pauses, resumes, fallbacks, sensor_ok, latches;
+} sim_t;
+
+static void sim_init(sim_t *s, uint16_t limit_ma, float req_mhz, uint16_t req_mv)
+{
+    memset(s, 0, sizeof(*s));
+    bitair_limiter_init(&s->l, limit_ma, 0.0f);
+    s->t = 1 * S;
+    s->req_mhz = req_mhz;
+    s->req_mv = req_mv;
+    s->running = true;
+}
+
+static bitair_lim_event_t sim_step(sim_t *s, bool valid, float amps, float core_w)
+{
+    bitair_lim_in_t in = {
+        .now_us = s->t, .running = s->running && !bitair_limiter_wants_pause(&s->l),
+        .req_mhz = s->req_mhz, .req_mv = s->req_mv,
+        .est_valid = valid, .input_a = amps, .core_power_w = core_w,
+    };
+    bitair_lim_event_t ev = bitair_limiter_update(&s->l, &in);
+    switch (ev) {
+        case BITAIR_LIM_EV_STEP: s->steps++; break;
+        case BITAIR_LIM_EV_RELEASE: s->releases++; break;
+        case BITAIR_LIM_EV_TRIP: s->trips++; break;
+        case BITAIR_LIM_EV_PAUSE: s->pauses++; break;
+        case BITAIR_LIM_EV_RESUME: s->resumes++; break;
+        case BITAIR_LIM_EV_SENSOR_FALLBACK: s->fallbacks++; break;
+        case BITAIR_LIM_EV_SENSOR_OK: s->sensor_ok++; break;
+        case BITAIR_LIM_EV_LATCH: s->latches++; break;
+        default: break;
+    }
+    s->t += BITAIR_LIM_SAMPLE_US;
+    return ev;
+}
+
+static void sim_run(sim_t *s, int64_t dur, bool valid, float amps)
+{
+    int64_t end = s->t + dur;
+    while (s->t < end) sim_step(s, valid, amps, 10.0f);
+}
+
+// A simple plant: input current proportional to f * V^2 from the stock point.
+static float plant_amps(const sim_t *s, float a_at_stock)
+{
+    float f = bitair_limiter_effective_mhz(&s->l, s->req_mhz);
+    float v = bitair_limiter_effective_mv(&s->l, s->req_mv);
+    if (bitair_limiter_wants_pause(&s->l)) return BITAIR_OVERHEAD_W / 15.0f;
+    float core = bitair_predict_core_w(13.8f, 600, 1150, f, v) * (a_at_stock > 0 ? 1.0f : 1.0f);
+    (void)a_at_stock;
+    return bitair_input_a_from_core(core, 15.0f);
+}
+
+static void test_limiter_startup_and_ok(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 600, 1150);
+    // During ASIC init: well over the limit (and briefly over the trip) but no action.
+    sim_run(&s, 9 * S, true, 2.6f);
+    CHECK(s.trips == 0 && s.steps == 0);
+    CHECK(s.l.state == BITAIR_LIM_STARTUP);
+    sim_run(&s, 20 * S, true, 1.4f);
+    CHECK(s.steps == 0);
+    sim_run(&s, 5 * S, true, 1.4f);
+    CHECK(s.l.state == BITAIR_LIM_OK);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 600) == 600.0f);
+    CHECK_NEAR(s.l.avg_a, 1.4f, 0.001f);
+    // Not running: idle, timers reset.
+    s.running = false;
+    sim_run(&s, 2 * S, true, 0.1f);
+    CHECK(s.l.state == BITAIR_LIM_IDLE);
+}
+
+static void test_limiter_sustained(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 700, 1250);
+    sim_run(&s, 31 * S, true, 1.5f);           // past start-up
+    CHECK(s.l.state == BITAIR_LIM_OK);
+    // The 5 s average crosses 2.0 A after 4.5 s, then is held 3 s: one 25 MHz step.
+    sim_run(&s, 5 * S, true, 2.1f);
+    CHECK(s.steps == 0);
+    sim_run(&s, 3 * S, true, 2.1f);
+    CHECK(s.steps == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 675.0f);
+    CHECK(s.l.state == BITAIR_LIM_LIMITING);
+    CHECK(s.l.last_why == BITAIR_LIM_WHY_INPUT_CURRENT);
+    // Still over: the next step waits for the settle time.
+    sim_run(&s, 4 * S, true, 2.1f);
+    CHECK(s.steps == 1);
+    sim_run(&s, 5 * S, true, 2.1f);
+    CHECK(s.steps == 2);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 650.0f);
+    // Hysteresis: 1.9 A is under the limit but not under limit - 0.15 A: hold.
+    sim_run(&s, 120 * S, true, 1.9f);
+    CHECK(s.releases == 0 && s.steps == 2);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 650.0f);
+    // Well below for 60 s: one step back up, then another after 60 s more.
+    sim_run(&s, 66 * S, true, 1.7f);
+    CHECK(s.releases == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 675.0f);
+    sim_run(&s, 61 * S, true, 1.7f);
+    CHECK(s.releases == 2);
+    CHECK(s.l.cap_mhz == 0.0f);
+    CHECK(s.l.state == BITAIR_LIM_OK);
+    // A single 0.5 s spike to 3 A is averaged out and is shorter than the trip hold.
+    sim_step(&s, true, 3.0f, 10.0f);
+    sim_run(&s, 10 * S, true, 1.5f);
+    CHECK(s.steps == 2 && s.trips == 0);
+}
+
+static void test_limiter_manual_over_limit(void)
+{
+    // The user asks for 800 MHz / 1265 mV by hand (about 2.2 A in this plant).
+    sim_t s;
+    sim_init(&s, 2000, 800, 1265);
+    CHECK(plant_amps(&s, 1) > 2.0f && plant_amps(&s, 1) < 2.5f);
+    for (int64_t end = s.t + 400 * S; s.t < end;) sim_step(&s, true, plant_amps(&s, 1), 10.0f);
+    float eff = bitair_limiter_effective_mhz(&s.l, 800);
+    CHECK(s.steps >= 1);
+    CHECK(eff < 800.0f && eff >= 700.0f);
+    CHECK(plant_amps(&s, 1) <= 2.0f);
+    CHECK(s.l.state == BITAIR_LIM_LIMITING);
+    CHECK(s.trips == 0);
+    // Voltage is never raised or lowered by the sustained limiter.
+    CHECK(bitair_limiter_effective_mv(&s.l, 1265) == 1265);
+    // It settles: no further steps or releases for a long time.
+    int st = s.steps, rel = s.releases;
+    for (int64_t end = s.t + 600 * S; s.t < end;) sim_step(&s, true, plant_amps(&s, 1), 10.0f);
+    CHECK(s.steps - st <= 1 && s.releases - rel <= 1);
+    CHECK(plant_amps(&s, 1) <= 2.0f + 0.001f);
+    // A new request drops the cap and starts over.
+    s.req_mhz = 600; s.req_mv = 1150;
+    sim_step(&s, true, plant_amps(&s, 1), 10.0f);
+    CHECK(s.l.cap_mhz == 0.0f);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 600) == 600.0f);
+}
+
+static void test_limiter_core_power(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 650, 1200);
+    bitair_limiter_set_limits(&s.l, 2000, 20.0f);
+    for (int i = 0; i < 70; i++) sim_step(&s, true, 1.5f, 18.0f);
+    CHECK(s.steps == 0);
+    for (int i = 0; i < 20; i++) sim_step(&s, true, 1.5f, 22.0f);
+    CHECK(s.steps == 1);
+    CHECK(s.l.last_why == BITAIR_LIM_WHY_CORE_POWER);
+}
+
+static void test_limiter_hard_trip(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 650, 1200);
+    sim_run(&s, 31 * S, true, 1.5f);
+    // 1.5 s above the trip level: no trip.
+    sim_run(&s, 1500 * MS, true, 2.6f);
+    CHECK(s.trips == 0);
+    sim_run(&s, 2 * S, true, 1.5f);
+    // Held 2 s: trip -> capped at Quiet (frequency and voltage).
+    sim_run(&s, 2500 * MS, true, 2.6f);
+    CHECK(s.trips == 1);
+    CHECK(s.l.state == BITAIR_LIM_TRIPPED);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 650) == BITAIR_LIM_TRIP_MHZ);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1200) == BITAIR_LIM_TRIP_MV);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 500) == 500.0f);   // never raises
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+    // Still above the trip level at Quiet for 2 s more: pause mining.
+    sim_run(&s, 2500 * MS, true, 2.6f);
+    CHECK(s.pauses == 1);
+    CHECK(bitair_limiter_wants_pause(&s.l));
+    CHECK(s.l.state == BITAIR_LIM_TRIPPED);
+    // Paused for the hold-off, then resumes (still needs the start-up grace).
+    sim_run(&s, 9 * 60 * S, true, 0.1f);
+    CHECK(bitair_limiter_wants_pause(&s.l));
+    sim_run(&s, 61 * S, true, 0.1f);
+    CHECK(s.resumes == 1);
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+    CHECK(bitair_limiter_effective_mhz(&s.l, 650) == 650.0f);
+}
+
+static void test_limiter_trip_latch(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 650, 1200);
+    for (int k = 0; k < 3; k++) {
+        sim_run(&s, 31 * S, true, 1.5f);
+        sim_run(&s, 2500 * MS, true, 2.7f);
+        if (k < 2) {
+            CHECK(s.trips == k + 1);
+            sim_run(&s, 11 * 60 * S, true, 1.5f);  // hold-off ends
+        }
+    }
+    CHECK(s.latches == 1);
+    CHECK(s.l.state == BITAIR_LIM_LATCHED);
+    CHECK(bitair_limiter_wants_pause(&s.l));
+    sim_run(&s, 3 * 3600 * S, true, 0.1f);
+    CHECK(bitair_limiter_wants_pause(&s.l));     // stays latched until cleared
+    CHECK(bitair_limiter_clear(&s.l, s.t));
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+    CHECK(!bitair_limiter_clear(&s.l, s.t));
+    sim_run(&s, 5 * S, true, 1.0f);
+    CHECK(s.l.state == BITAIR_LIM_STARTUP);
+}
+
+static void test_limiter_sensor_failure(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    sim_run(&s, 31 * S, true, 1.7f);
+    // Short dropout (< 5 s): hold.
+    sim_run(&s, 4 * S, false, 0.0f);
+    CHECK(s.fallbacks == 0);
+    sim_run(&s, 2 * S, true, 1.7f);
+    // Invalid for 5 s: conservative Stock preset.
+    sim_run(&s, 6 * S, false, 0.0f);
+    CHECK(s.fallbacks == 1);
+    CHECK(s.l.state == BITAIR_LIM_SENSOR_FALLBACK);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == BITAIR_LIM_FALLBACK_MHZ);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1225) == BITAIR_LIM_FALLBACK_MV);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 525) == 525.0f);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1100) == 1100);
+    // Valid again: back only after 30 s of good readings.
+    sim_run(&s, 20 * S, true, 1.3f);
+    CHECK(s.l.state == BITAIR_LIM_SENSOR_FALLBACK);
+    sim_run(&s, 11 * S, true, 1.3f);
+    CHECK(s.sensor_ok == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == 675.0f);
+    // Invalid from the start (TPS546 never answers) also falls back.
+    sim_t s2;
+    sim_init(&s2, 2000, 675, 1225);
+    sim_run(&s2, 6 * S, false, 0.0f);
+    CHECK(s2.fallbacks == 1);
+    CHECK(bitair_limiter_effective_mhz(&s2.l, 675) == 600.0f);
+}
+
+static void test_limiter_floor_pause(void)
+{
+    // Over the limit no matter the frequency (fault): steps to the floor, then pauses.
+    sim_t s;
+    sim_init(&s, 2000, 450, 1300);
+    sim_run(&s, 31 * S, true, 1.0f);
+    sim_run(&s, 60 * S, true, 2.3f);
+    CHECK(s.steps == 2);                 // 450 -> 425 -> 400
+    CHECK(s.pauses == 1);
+    CHECK(bitair_limiter_wants_pause(&s.l));
+}
+
+static void test_limit_settings(void)
+{
+    CHECK(bitair_input_limit_valid(2000, false));
+    CHECK(bitair_input_limit_valid(1000, false));
+    CHECK(!bitair_input_limit_valid(999, false));
+    CHECK(!bitair_input_limit_valid(2100, false));
+    CHECK(bitair_input_limit_valid(2100, true));
+    CHECK(bitair_input_limit_valid(2250, true));
+    CHECK(!bitair_input_limit_valid(2251, true));
+    CHECK(!bitair_input_limit_valid(2500, true));
+    bitair_limiter_t l;
+    bitair_limiter_init(&l, 5000, 0);
+    CHECK_NEAR(l.limit_a, 2.25f, 0.0001f);   // clamped to the hard ceiling
+    bitair_limiter_set_limits(&l, 10, 0);
+    CHECK_NEAR(l.limit_a, 1.0f, 0.0001f);
+    CHECK_NEAR(l.trip_a, 2.5f, 0.0001f);
+    CHECK(strcmp(bitair_lim_state_name(BITAIR_LIM_LIMITING), "limiting") == 0);
+    CHECK(strcmp(bitair_lim_event_name(BITAIR_LIM_EV_TRIP), "trip") == 0);
+    CHECK(strcmp(bitair_lim_why_name(BITAIR_LIM_WHY_INPUT_CURRENT), "input-current") == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Update policy
+// ---------------------------------------------------------------------------
+static void make_image(uint8_t *buf, size_t len, const char *project, const char *version, uint16_t chip)
+{
+    memset(buf, 0, len);
+    buf[0] = 0xE9;
+    buf[12] = (uint8_t)(chip & 0xff);
+    buf[13] = (uint8_t)(chip >> 8);
+    uint8_t *d = buf + 32;
+    d[0] = 0x32; d[1] = 0x54; d[2] = 0xCD; d[3] = 0xAB;
+    strncpy((char *)d + 16, version, 32);
+    strncpy((char *)d + 48, project, 32);
+}
+
+static void test_image_classify(void)
+{
+    uint8_t img[512];
+    bitair_img_desc_t d;
+    make_image(img, sizeof(img), "esp-miner", "v2.15.4-air.1", 9);
+    CHECK(bitair_img_parse(img, sizeof(img), &d));
+    CHECK(strcmp(d.project, "esp-miner") == 0 && strcmp(d.version, "v2.15.4-air.1") == 0);
+    CHECK(bitair_img_classify(&d, true) == BITAIR_IMG_OURS);
+    CHECK(bitair_img_classify(&d, false) == BITAIR_IMG_FOREIGN);     // upstream ESP-Miner
+    make_image(img, sizeof(img), "esp-miner", "v2.15.4-1-ga6a2ab37-dirty", 9);
+    CHECK(bitair_img_parse(img, sizeof(img), &d) && bitair_img_classify(&d, true) == BITAIR_IMG_OURS);
+    make_image(img, sizeof(img), "bitair-miner", "0.0.38", 9);
+    CHECK(bitair_img_parse(img, sizeof(img), &d) && bitair_img_classify(&d, false) == BITAIR_IMG_STOCK);
+    CHECK(bitair_img_classify(&d, true) == BITAIR_IMG_STOCK);
+    make_image(img, sizeof(img), "esp-miner", "0.0.38", 9);
+    CHECK(bitair_img_parse(img, sizeof(img), &d) && bitair_img_classify(&d, true) == BITAIR_IMG_FOREIGN);
+    make_image(img, sizeof(img), "other-fw", "v1.2.3", 9);
+    CHECK(bitair_img_parse(img, sizeof(img), &d) && bitair_img_classify(&d, true) == BITAIR_IMG_FOREIGN);
+    make_image(img, sizeof(img), "esp-miner", "v2.15.4", 0);          // ESP32 (not S3)
+    CHECK(!bitair_img_parse(img, sizeof(img), &d) && bitair_img_classify(&d, true) == BITAIR_IMG_INVALID);
+    make_image(img, sizeof(img), "esp-miner", "v2.15.4", 9);
+    img[32] = 0;                                                     // no app description
+    CHECK(!bitair_img_parse(img, sizeof(img), &d));
+    make_image(img, sizeof(img), "esp-miner", "v2.15.4", 9);
+    img[0] = 0;                                                      // not an image
+    CHECK(!bitair_img_parse(img, sizeof(img), &d));
+    CHECK(!bitair_img_parse(img, 40, &d));                           // too short
+    CHECK(!bitair_img_parse(NULL, 400, &d));
+    CHECK(bitair_img_version_looks_ours("v2.16.0"));
+    CHECK(!bitair_img_version_looks_ours("v2.16"));
+    CHECK(!bitair_img_version_looks_ours("2.16.0"));
+    CHECK(!bitair_img_version_looks_ours("vx.1.2"));
+    CHECK(!bitair_img_version_looks_ours(NULL));
+}
+
+static void test_marker_scan(void)
+{
+    const char *m = BITAIR_IMAGE_MARKER;
+    size_t ml = strlen(m);
+    uint8_t buf[300];
+    memset(buf, 'E', sizeof(buf));        // repeated first letter stresses the fallback
+    memcpy(buf + 150, m, ml);
+    // Every split point across two chunks.
+    for (size_t cut = 0; cut <= sizeof(buf); cut++) {
+        bitair_marker_scan_t s;
+        bitair_marker_init(&s);
+        bitair_marker_feed(&s, buf, cut);
+        bitair_marker_feed(&s, buf + cut, sizeof(buf) - cut);
+        CHECK(s.found);
+    }
+    // Byte by byte.
+    bitair_marker_scan_t s;
+    bitair_marker_init(&s);
+    for (size_t i = 0; i < sizeof(buf); i++) bitair_marker_feed(&s, buf + i, 1);
+    CHECK(s.found);
+    // Near misses
+    uint8_t miss[300];
+    memset(miss, 'E', sizeof(miss));
+    memcpy(miss + 10, m, ml - 1);
+    miss[99] = 'x';
+    memcpy(miss + 100, m + 1, ml - 1);
+    bitair_marker_init(&s);
+    CHECK(!bitair_marker_feed(&s, miss, sizeof(miss)));
+    // Overlapping prefix: "ESP-MINER-ESP-MINER-BITAIR..." still matches.
+    char ov[128];
+    snprintf(ov, sizeof(ov), "ESP-MINER-%s", m);
+    bitair_marker_init(&s);
+    CHECK(bitair_marker_feed(&s, (const uint8_t *)ov, strlen(ov)));
+}
+
+static void test_slot_policy(void)
+{
+    bitair_slot_in_t in = {.target_is_ota = true};
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_OK);                 // ota_0 holds an old build of ours
+    in.target_holds_stock = true;                                     // ota_1 = stock 0.0.38
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_REFUSE_ONLY_STOCK); // factory not stock: only copy
+    in.factory_holds_stock = true;
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_NEEDS_ACK);
+    in.ack_replace_stock = true;
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_OK);
+    in.factory_holds_stock = false;
+    in.other_ota_holds_stock = true;
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_OK);
+    in.other_ota_holds_stock = false;
+    CHECK(bitair_slot_policy(&in) == BITAIR_SLOT_REFUSE_ONLY_STOCK); // ack never overrides the last copy
+    bitair_slot_in_t bad = {.target_is_ota = false};
+    CHECK(bitair_slot_policy(&bad) == BITAIR_SLOT_REFUSE_TARGET);     // factory is never a target
+    bitair_slot_in_t run = {.target_is_ota = true, .target_is_running = true};
+    CHECK(bitair_slot_policy(&run) == BITAIR_SLOT_REFUSE_TARGET);
+    CHECK(strcmp(bitair_slot_decision_name(BITAIR_SLOT_NEEDS_ACK), "replace-stock-ack-required") == 0);
+}
+
+static void test_stock_pick(void)
+{
+    // factory, ota_0, ota_1
+    bitair_slot_info_t a[3] = {{.is_factory = true, .holds_stock = true}, {.is_running = true}, {.holds_stock = true}};
+    CHECK(bitair_stock_pick(a, 3) == 2);                              // prefer the newer OTA copy
+    a[2].holds_stock = false;
+    CHECK(bitair_stock_pick(a, 3) == 0);                              // else factory
+    a[0].holds_stock = false;
+    CHECK(bitair_stock_pick(a, 3) == -1);
+    bitair_slot_info_t b[3] = {{.is_factory = true}, {.holds_stock = true, .is_running = true}, {0}};
+    CHECK(bitair_stock_pick(b, 3) == -1);                             // never the running slot
+}
+
+static void test_trial(void)
+{
+    bitair_trial_rec_t r = {.state = BITAIR_TRIAL_PENDING};
+    strcpy(r.prev, "ota_0");
+    strcpy(r.next, "ota_1");
+    // Normal boots don't count; crashes do.
+    CHECK(bitair_trial_on_boot(&r, "ota_1", false) == BITAIR_TRIAL_ACT_CONTINUE && r.crashes == 0);
+    CHECK(bitair_trial_on_boot(&r, "ota_1", true) == BITAIR_TRIAL_ACT_CONTINUE && r.crashes == 1);
+    CHECK(bitair_trial_on_boot(&r, "ota_1", true) == BITAIR_TRIAL_ACT_CONTINUE && r.crashes == 2);
+    CHECK(bitair_trial_on_boot(&r, "ota_1", true) == BITAIR_TRIAL_ACT_ROLLBACK);
+    CHECK(r.state == BITAIR_TRIAL_ROLLED_BACK && strcmp(r.reason, "crashes") == 0);
+    CHECK(bitair_trial_on_boot(&r, "ota_0", false) == BITAIR_TRIAL_ACT_NONE);
+    // The bootloader ran the old slot: nothing to roll back.
+    bitair_trial_rec_t r2 = {.state = BITAIR_TRIAL_PENDING};
+    strcpy(r2.prev, "ota_0");
+    strcpy(r2.next, "ota_1");
+    CHECK(bitair_trial_on_boot(&r2, "ota_0", false) == BITAIR_TRIAL_ACT_SAVE && r2.state == BITAIR_TRIAL_NOT_BOOTED);
+    CHECK(bitair_trial_on_boot(NULL, "ota_0", false) == BITAIR_TRIAL_ACT_NONE);
+
+    // Healthy for 10 min -> commit.
+    bitair_trial_rt_t rt = {0};
+    int64_t t = 0;
+    for (; t < 60 * S; t += S) CHECK(bitair_trial_tick(&rt, false, t) == BITAIR_TRIAL_TICK_WAIT);
+    bitair_trial_tick_t res = BITAIR_TRIAL_TICK_WAIT;
+    for (; t < 12 * 60 * S && res == BITAIR_TRIAL_TICK_WAIT; t += S) res = bitair_trial_tick(&rt, true, t);
+    CHECK(res == BITAIR_TRIAL_TICK_COMMIT);
+    CHECK(t >= 11 * 60 * S && t <= 11 * 60 * S + 2 * S);
+    // A dropout restarts the 10 min hold.
+    bitair_trial_rt_t rt2 = {0};
+    res = BITAIR_TRIAL_TICK_WAIT;
+    for (t = 0; t < 9 * 60 * S; t += S) res = bitair_trial_tick(&rt2, true, t);
+    CHECK(res == BITAIR_TRIAL_TICK_WAIT);
+    bitair_trial_tick(&rt2, false, t);
+    t += S;
+    for (; t < 18 * 60 * S; t += S) res = bitair_trial_tick(&rt2, true, t);
+    CHECK(res == BITAIR_TRIAL_TICK_WAIT);
+    // Never healthy -> roll back at the 30 min deadline.
+    bitair_trial_rt_t rt3 = {0};
+    res = BITAIR_TRIAL_TICK_WAIT;
+    for (t = 0; res == BITAIR_TRIAL_TICK_WAIT && t < 40 * 60 * S; t += S) res = bitair_trial_tick(&rt3, false, t);
+    CHECK(res == BITAIR_TRIAL_TICK_ROLLBACK);
+    CHECK(t >= 30 * 60 * S && t <= 30 * 60 * S + 2 * S);
+    // Healthy stretch running across the deadline may still finish.
+    bitair_trial_rt_t rt4 = {0};
+    res = BITAIR_TRIAL_TICK_WAIT;
+    for (t = 0; t < 25 * 60 * S; t += S) bitair_trial_tick(&rt4, false, t);
+    for (; res == BITAIR_TRIAL_TICK_WAIT && t < 40 * 60 * S; t += S) res = bitair_trial_tick(&rt4, true, t);
+    CHECK(res == BITAIR_TRIAL_TICK_COMMIT);
+    CHECK(strcmp(bitair_trial_state_name(BITAIR_TRIAL_PENDING), "trial") == 0);
+}
+
+static void test_repo(void)
+{
+    CHECK(bitair_repo_valid("vortexopenclaw/axeair"));
+    CHECK(bitair_repo_valid("Some-Owner/repo.name_2"));
+    CHECK(!bitair_repo_valid("ownerwithoutrepo"));
+    CHECK(!bitair_repo_valid("/axeair"));
+    CHECK(!bitair_repo_valid("owner/"));
+    CHECK(!bitair_repo_valid("a/b/c"));
+    CHECK(!bitair_repo_valid("owner/../x"));
+    CHECK(!bitair_repo_valid("owner/.."));
+    CHECK(!bitair_repo_valid("-owner/x"));
+    CHECK(!bitair_repo_valid("own er/x"));
+    CHECK(!bitair_repo_valid("owner/x?y"));
+    CHECK(!bitair_repo_valid("https://github.com/o/r"));
+    CHECK(!bitair_repo_valid(NULL));
+}
+
+int main(void)
+{
+    test_estimator();
+    test_preset_currents();
+    test_limiter_startup_and_ok();
+    test_limiter_sustained();
+    test_limiter_manual_over_limit();
+    test_limiter_core_power();
+    test_limiter_hard_trip();
+    test_limiter_trip_latch();
+    test_limiter_sensor_failure();
+    test_limiter_floor_pause();
+    test_limit_settings();
+    test_image_classify();
+    test_marker_scan();
+    test_slot_policy();
+    test_stock_pick();
+    test_trial();
+    test_repo();
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

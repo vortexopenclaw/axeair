@@ -109,7 +109,7 @@ jobs:
         id: package
         run: |
           ref="${{ inputs.release_tag || github.ref_name }}"
-          name="esp-miner-air-${ref//\//-}"
+          name="axeair-${ref//\//-}"
           mkdir -p dist
           cp build/esp-miner.bin dist/esp-miner.bin
           python3 -I tools/make_otadata.py --select ota_0 -o dist/otadata-select-ota0.bin
@@ -134,7 +134,7 @@ jobs:
         run: |
           base=$(tr -d ' \n' < UPSTREAM_VERSION)
           {
-            echo "ESP-Miner Air $TAG, based on upstream ESP-Miner $base."
+            echo "AxeAir $TAG: AxeOS-based firmware for the Heatbit Bitair, based on upstream ESP-Miner $base."
             echo
             echo "Install into the OTA slot the stock firmware does not use, and keep NVS: see the README."
             echo "Never write a merged image at 0x0. Check the files against SHA256SUMS."

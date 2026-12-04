@@ -11,6 +11,7 @@
 #include "asic_init.h"
 #include "asic_reset.h"
 #include "driver/uart.h"
+#include "bitair.h"
 
 #define POLL_RATE 100
 #define MAX_TEMP 90.0
@@ -64,6 +65,9 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE)
 
     // Restore voltage from NVS
     uint16_t voltage = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        bitair_power_apply_caps(NULL, &voltage); // fuse-safe input power limiter
+    }
     VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0);
 
     // Wait for voltage to stabilize before touching the ASIC
@@ -95,6 +99,9 @@ static float expected_hashrate(GlobalState * GLOBAL_STATE)
 void POWER_MANAGEMENT_init_frequency(GlobalState * GLOBAL_STATE)
 {
     float frequency = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        bitair_power_apply_caps(&frequency, NULL); // fuse-safe input power limiter
+    }
 
     GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value = frequency;
     GLOBAL_STATE->POWER_MANAGEMENT_MODULE.actual_frequency = 50.0;
@@ -142,6 +149,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
         // User pause, hardware fault, or all pools unreachable
         bool wants_stop = sys_module->mining_paused || sys_module->hardware_fault || sys_module->pools_unavailable;
+        // Bitair: hard input power trip pauses mining (the fan keeps running)
+        if (GLOBAL_STATE->DEVICE_CONFIG.bitair && bitair_power_wants_pause()) {
+            wants_stop = true;
+        }
         if (wants_stop && !is_paused) {
             mining_stop(GLOBAL_STATE);
             is_paused = true;
@@ -231,6 +242,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         float asic_frequency = GLOBAL_STATE->SELF_TEST_MODULE.is_active
                                  ? GLOBAL_STATE-> DEVICE_CONFIG.family.asic.default_frequency_mhz
                                  : nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+        // Bitair: the input power limiter caps manual and preset settings alike
+        if (GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->SELF_TEST_MODULE.is_active) {
+            bitair_power_apply_caps(&asic_frequency, &core_voltage);
+        }
 
         if (core_voltage != last_core_voltage) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);

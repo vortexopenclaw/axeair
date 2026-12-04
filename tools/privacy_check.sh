@@ -9,7 +9,9 @@
 # Generic checks (always on): private and public IPv4 addresses, MAC
 # addresses, Bitcoin-address-like strings, email addresses, personal paths.
 # Allowed: documentation addresses (RFC 5737, RFC 3849), *.invalid/example
-# hosts, noreply emails, and the regexes in tools/privacy_allowlist.txt.
+# hosts, noreply emails, and the regexes in tools/privacy_allowlist.txt. Literal
+# public identifiers in tools/privacy_public_ids.txt are ignored by the personal
+# patterns.
 #
 # Personal patterns (optional): one regex per line in .privacy-patterns.local
 # (gitignored) or the file named by $PRIVACY_PATTERNS_FILE. In CI, store them
@@ -46,7 +48,7 @@ if [ "$ALL" -eq 0 ] && ! git rev-parse -q --verify "$BASE^{commit}" >/dev/null; 
 fi
 
 PATTERNS_FILE=${PRIVACY_PATTERNS_FILE:-"$ROOT/.privacy-patterns.local"}
-export PC_BASE="$BASE" PC_ALL="$ALL" PC_WORKTREE="$WORKTREE" PC_PATTERNS="$PATTERNS_FILE" PC_ALLOW="$ROOT/tools/privacy_allowlist.txt"
+export PC_BASE="$BASE" PC_ALL="$ALL" PC_WORKTREE="$WORKTREE" PC_PATTERNS="$PATTERNS_FILE" PC_ALLOW="$ROOT/tools/privacy_allowlist.txt" PC_PUBLIC="$ROOT/tools/privacy_public_ids.txt"
 
 python3 -I - <<'PY'
 import ipaddress
@@ -70,6 +72,23 @@ if os.path.exists(os.environ["PC_ALLOW"]):
         line = line.rstrip("\n")
         if line and not line.startswith("#"):
             allow.append(re.compile(line))
+
+# Intentionally public identifiers (literal strings, e.g. the project's own
+# GitHub repository). They are removed from a line before the personal
+# patterns run, so anything else personal on the same line is still found.
+public_ids = []
+if os.path.exists(os.environ.get("PC_PUBLIC", "")):
+    for line in open(os.environ["PC_PUBLIC"], encoding="utf-8"):
+        line = line.strip()
+        if line and not line.startswith("#"):
+            public_ids.append(line)
+
+
+def strip_public(line):
+    for p in public_ids:
+        line = re.sub(re.escape(p), "", line, flags=re.I)
+    return line
+
 
 personal = []
 pf = os.environ["PC_PATTERNS"]
@@ -149,7 +168,7 @@ def scan_text(where, text):
         for kind, value in generic(line):
             report(loc, kind, value, False)
         for n, p in enumerate(personal, 1):
-            if p.search(line):
+            if p.search(strip_public(line)):
                 report(loc, f"personal pattern #{n}", "", True)
 
 
@@ -178,7 +197,7 @@ else:
             for kind, value in generic(line):
                 report(f"{cur}:{lineno}", kind, value, False)
             for n, p in enumerate(personal, 1):
-                if p.search(line):
+                if p.search(strip_public(line)):
                     report(f"{cur}:{lineno}", f"personal pattern #{n}", "", True)
             lineno += 1
     # Added file names and text chunks in added binaries (images).

@@ -1,6 +1,6 @@
 # Contributing
 
-ESP-Miner Air is provided **as is**. There is no support and no roadmap.
+AxeAir is provided **as is**. There is no support and no roadmap.
 
 - Issues and pull requests may never be read, answered, reviewed, or merged.
 - Questions go to [Discussions](../../discussions) if they are enabled. Nobody is obliged to answer.

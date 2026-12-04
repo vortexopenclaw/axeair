@@ -873,6 +873,13 @@ int TPS546_get_temperature(void)
     return temp;
 }
 
+static uint32_t s_read_fail_count;
+
+uint32_t TPS546_get_read_fail_count(void)
+{
+    return s_read_fail_count;
+}
+
 float TPS546_get_vin(void)
 {
     uint16_t u16_value = 0;
@@ -881,6 +888,7 @@ float TPS546_get_vin(void)
     /* Get voltage input (ULINEAR16) */
     if (smb_read_word(PMBUS_READ_VIN, &u16_value) != ESP_OK) {
         ESP_LOGE(TAG, "Could not read VIN");
+        s_read_fail_count++;
         return last_vin;
     } else {
         vin = slinear11_2_float(u16_value);
@@ -900,6 +908,7 @@ float TPS546_get_iout(void)
     /* Get current output (SLINEAR11) */
     if (smb_read_word(PMBUS_READ_IOUT, &u16_value) != ESP_OK) {
         ESP_LOGE(TAG, "Could not read Iout");
+        s_read_fail_count++;
         return last_iout;
     } else {
         iout = slinear11_2_float(u16_value);
@@ -920,6 +929,7 @@ float TPS546_get_vout(void)
     /* Get voltage output (ULINEAR16) */
     if (smb_read_word(PMBUS_READ_VOUT, &u16_value) != ESP_OK) {
         ESP_LOGE(TAG, "Could not read Vout");
+        s_read_fail_count++;
         return last_vout;
     } else {
         vout = ulinear16_2_float(u16_value);

@@ -1,0 +1,6 @@
+# Literal identifiers that are public on purpose. tools/privacy_check.sh removes
+# them from a line before applying the personal patterns. Keep this to the
+# project's own public names.
+
+# The project's GitHub repository, the default update source (docs/naming.md)
+vortexopenclaw/axeair

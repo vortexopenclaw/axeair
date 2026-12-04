@@ -25,6 +25,10 @@
 #include "cjson_utils.h"
 #include "bitair.h"
 #include "bitair_settings.h"
+#include "bitair_power.h"
+#include "bitair_ota.h"
+#include "bitair_ota_logic.h"
+#include "TPS546.h"
 #ifdef CONFIG_HEATBIT_CLOUD
 #include "heatbit_cloud.h"
 #endif
@@ -552,6 +556,206 @@ static void presets_poll(int64_t now)
 }
 
 // ---------------------------------------------------------------------------
+// Fuse-safe input power limiter (bitair_power.c, docs/power-safety.md)
+// ---------------------------------------------------------------------------
+#define LIM_LOG_LEN 10
+
+typedef struct {
+    int64_t us;
+    uint8_t ev;
+    uint8_t why;
+    float amps;
+    float mhz;
+} lim_log_t;
+
+static bitair_limiter_t s_lim;
+static bool s_lim_ready;
+static SemaphoreHandle_t s_lim_lock;
+static bitair_input_est_t s_est;
+static uint32_t s_tps_fail_seen;
+static int64_t s_lim_next_us;
+static lim_log_t s_lim_log[LIM_LOG_LEN];
+static int s_lim_log_head, s_lim_log_n;
+
+static void limiter_init(void)
+{
+    s_lim_lock = xSemaphoreCreateMutex();
+    bitair_limiter_init(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT),
+                        (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT));
+    s_tps_fail_seen = TPS546_get_read_fail_count();
+    s_lim_ready = s_lim_lock != NULL;
+}
+
+static void limiter_poll(int64_t now)
+{
+    GlobalState *g = s_global;
+    if (!s_lim_ready || g == NULL || now < s_lim_next_us) return;
+    s_lim_next_us = now + BITAIR_LIM_SAMPLE_US;
+
+    PowerManagementModule *pm = &g->POWER_MANAGEMENT_MODULE;
+    SystemModule *sys = &g->SYSTEM_MODULE;
+    uint32_t fails = TPS546_get_read_fail_count();
+    bool read_ok = fails == s_tps_fail_seen;
+    s_tps_fail_seen = fails;
+    bool running = g->ASIC_initalized && !sys->mining_paused && !sys->hardware_fault && !sys->pools_unavailable &&
+                   !sys->overheat_mode;
+    bitair_input_est_t est;
+    bitair_input_estimate(pm->core_voltage / 1000.0f, pm->current / 1000.0f, pm->voltage / 1000.0f, s_state.vbus_v,
+                          read_ok, running, &est);
+
+    bitair_lim_in_t in = {
+        .now_us = now,
+        .running = running,
+        .req_mhz = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
+        .req_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE),
+        .est_valid = est.valid,
+        .input_a = est.input_a,
+        .core_power_w = pm->power,
+    };
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    s_est = est;
+    bitair_limiter_set_limits(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT),
+                              (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT));
+    bitair_lim_event_t ev = bitair_limiter_update(&s_lim, &in);
+    float eff = bitair_limiter_effective_mhz(&s_lim, in.req_mhz);
+    uint16_t eff_mv = bitair_limiter_effective_mv(&s_lim, in.req_mv);
+    if (ev != BITAIR_LIM_EV_NONE) {
+        lim_log_t *e = &s_lim_log[s_lim_log_head];
+        e->us = now;
+        e->ev = (uint8_t)ev;
+        e->why = (uint8_t)s_lim.last_why;
+        e->amps = s_lim.raw_a;
+        e->mhz = eff;
+        s_lim_log_head = (s_lim_log_head + 1) % LIM_LOG_LEN;
+        if (s_lim_log_n < LIM_LOG_LEN) s_lim_log_n++;
+    }
+    float avg_a = s_lim.avg_a, raw_a = s_lim.raw_a, limit_a = s_lim.limit_a;
+    xSemaphoreGive(s_lim_lock);
+
+    if (ev != BITAIR_LIM_EV_NONE) {
+        if (ev == BITAIR_LIM_EV_TRIP || ev == BITAIR_LIM_EV_PAUSE || ev == BITAIR_LIM_EV_LATCH ||
+            ev == BITAIR_LIM_EV_SENSOR_FALLBACK) {
+            ESP_LOGE(TAG, "Power limiter %s (%s): input %.2f A raw, %.2f A avg, limit %.2f A, trip %.2f A -> %.0f MHz %u mV%s",
+                     bitair_lim_event_name(ev), bitair_lim_why_name(s_lim.last_why), raw_a, avg_a, limit_a,
+                     BITAIR_INPUT_TRIP_MA / 1000.0f, eff, eff_mv,
+                     bitair_limiter_wants_pause(&s_lim) ? ", mining paused, fan stays on" : "");
+        } else {
+            ESP_LOGW(TAG, "Power limiter %s (%s): input %.2f A avg, limit %.2f A -> %.0f MHz (requested %.0f MHz)",
+                     bitair_lim_event_name(ev), bitair_lim_why_name(s_lim.last_why), avg_a, limit_a, eff, in.req_mhz);
+        }
+    }
+}
+
+void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv)
+{
+    if (!s_lim_ready) return;
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    if (frequency_mhz) *frequency_mhz = bitair_limiter_effective_mhz(&s_lim, *frequency_mhz);
+    if (core_voltage_mv) *core_voltage_mv = bitair_limiter_effective_mv(&s_lim, *core_voltage_mv);
+    xSemaphoreGive(s_lim_lock);
+}
+
+bool bitair_power_wants_pause(void)
+{
+    if (!s_lim_ready) return false;
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    bool p = bitair_limiter_wants_pause(&s_lim);
+    xSemaphoreGive(s_lim_lock);
+    return p;
+}
+
+static bool power_tripped(void)
+{
+    if (!s_lim_ready) return false;
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    bool t = s_lim.trip_active || s_lim.pause || s_lim.latched;
+    xSemaphoreGive(s_lim_lock);
+    return t;
+}
+
+bool bitair_power_clear(void)
+{
+    if (!s_lim_ready) return false;
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    bool ok = bitair_limiter_clear(&s_lim, esp_timer_get_time());
+    xSemaphoreGive(s_lim_lock);
+    if (ok) ESP_LOGW(TAG, "Power limiter trip cleared by the user");
+    return ok;
+}
+
+static void power_add_json(cJSON *root)
+{
+    if (!s_lim_ready) return;
+    float req = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    uint16_t req_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+    bitair_input_est_t e = s_est;
+    bool have_avg = s_lim.s_n > 0;
+    float avg_a = s_lim.avg_a;
+    float avg_w = avg_a * (e.valid ? e.vbus_v : BITAIR_VBUS_FALLBACK_V);
+    cJSON_AddNumberToObject(root, "inputEstimateValid", e.valid ? 1 : 0);
+    cJSON_AddFloatToObject(root, "inputPowerEstimate", have_avg ? avg_w : (e.valid ? e.input_w : -1.0f));
+    cJSON_AddFloatToObject(root, "inputCurrentEstimate", have_avg ? avg_a : (e.valid ? e.input_a : -1.0f));
+    cJSON_AddFloatToObject(root, "inputPowerEstimateRaw", e.valid ? e.input_w : -1.0f);
+    cJSON_AddFloatToObject(root, "inputCurrentEstimateRaw", e.valid ? e.input_a : -1.0f);
+    cJSON_AddFloatToObject(root, "inputEstimateVbus", e.vbus_v);
+    cJSON_AddNumberToObject(root, "inputEstimateVbusAssumed", e.vbus_assumed ? 1 : 0);
+    cJSON_AddFloatToObject(root, "corePowerMeasured", e.valid ? e.core_w : -1.0f);
+    cJSON_AddFloatToObject(root, "inputCurrentLimit", s_lim.limit_a);
+    cJSON_AddNumberToObject(root, "inputCurrentLimitMa", (int)lroundf(s_lim.limit_a * 1000.0f));
+    cJSON_AddFloatToObject(root, "inputCurrentLimitDefault", BITAIR_INPUT_LIMIT_DEFAULT_MA / 1000.0f);
+    cJSON_AddFloatToObject(root, "inputCurrentLimitSpec", BITAIR_INPUT_LIMIT_SPEC_MA / 1000.0f);
+    cJSON_AddFloatToObject(root, "inputCurrentLimitMax", BITAIR_INPUT_LIMIT_MAX_MA / 1000.0f);
+    cJSON_AddFloatToObject(root, "inputCurrentTrip", BITAIR_INPUT_TRIP_MA / 1000.0f);
+    cJSON_AddFloatToObject(root, "inputFuseRating", BITAIR_FUSE_A);
+    cJSON_AddStringToObject(root, "powerLimiterState", bitair_lim_state_name(s_lim.state));
+    float eff = bitair_limiter_effective_mhz(&s_lim, req);
+    cJSON_AddFloatToObject(root, "frequencyEffective", eff);
+    cJSON_AddNumberToObject(root, "coreVoltageEffective", bitair_limiter_effective_mv(&s_lim, req_mv));
+    cJSON_AddFloatToObject(root, "powerLimiterFreqCap", eff < req ? eff : 0.0f);
+    cJSON_AddNumberToObject(root, "powerLimiterPaused", bitair_limiter_wants_pause(&s_lim) ? 1 : 0);
+    cJSON_AddNumberToObject(root, "powerLimiterStepDowns", s_lim.steps);
+    cJSON_AddNumberToObject(root, "powerLimiterTrips", s_lim.trips);
+    cJSON_AddStringToObject(root, "powerLimiterLastEvent", bitair_lim_event_name(s_lim.last_event));
+    cJSON_AddStringToObject(root, "powerLimiterLastReason", bitair_lim_why_name(s_lim.last_why));
+    cJSON_AddNumberToObject(root, "powerLimiterLastEventAgeS",
+                            s_lim.last_event_us ? (double)((now - s_lim.last_event_us) / 1000000LL) : -1);
+    cJSON_AddNumberToObject(root, "powerLimiterHoldoffS",
+                            s_lim.trip_until_us > now ? (double)((s_lim.trip_until_us - now) / 1000000LL) : 0);
+    xSemaphoreGive(s_lim_lock);
+}
+
+static cJSON *power_json(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) return NULL;
+    power_add_json(o);
+    cJSON_AddFloatToObject(o, "effVr", BITAIR_EFF_VR);
+    cJSON_AddFloatToObject(o, "effBuck", BITAIR_EFF_BUCK);
+    cJSON_AddFloatToObject(o, "overheadW", BITAIR_OVERHEAD_W);
+    cJSON_AddFloatToObject(o, "vbusFallbackV", BITAIR_VBUS_FALLBACK_V);
+    cJSON_AddFloatToObject(o, "presetTargetA", BITAIR_PRESET_TARGET_MA / 1000.0f);
+    cJSON *arr = cJSON_AddArrayToObject(o, "events");
+    if (s_lim_ready) {
+        int64_t now = esp_timer_get_time();
+        xSemaphoreTake(s_lim_lock, portMAX_DELAY);
+        for (int i = 0; i < s_lim_log_n; i++) {
+            const lim_log_t *e = &s_lim_log[(s_lim_log_head - 1 - i + LIM_LOG_LEN) % LIM_LOG_LEN];
+            cJSON *x = cJSON_CreateObject();
+            cJSON_AddStringToObject(x, "event", bitair_lim_event_name((bitair_lim_event_t)e->ev));
+            cJSON_AddStringToObject(x, "reason", bitair_lim_why_name((bitair_lim_why_t)e->why));
+            cJSON_AddFloatToObject(x, "inputCurrent", e->amps);
+            cJSON_AddFloatToObject(x, "frequency", e->mhz);
+            cJSON_AddNumberToObject(x, "ageS", (double)((now - e->us) / 1000000LL));
+            cJSON_AddItemToArray(arr, x);
+        }
+        xSemaphoreGive(s_lim_lock);
+    }
+    return o;
+}
+
+// ---------------------------------------------------------------------------
 // Purifier task
 // ---------------------------------------------------------------------------
 static void bitair_task(void *pv)
@@ -563,6 +767,8 @@ static void bitair_task(void *pv)
     filter_init(esp_timer_get_time());
     history_init(esp_timer_get_time());
     presets_init();
+    // Slot summary for the Update page (verifies the stock images once).
+    bitair_ota_refresh_slots();
 
     TickType_t wake = xTaskGetTickCount();
     while (1) {
@@ -601,12 +807,14 @@ static void bitair_task(void *pv)
             led_poll();
         }
         vbus_poll(now);
+        limiter_poll(now);
 
         if (now >= next_slow_us) {
             next_slow_us = now + SLOW_PERIOD_US;
             filter_poll(now);
             history_poll(now);
             presets_poll(now);
+            bitair_ota_trial_poll();
         }
 
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(TASK_PERIOD_MS));
@@ -636,6 +844,7 @@ esp_err_t bitair_init(GlobalState * GLOBAL_STATE)
         s_led_ok = led_init() == ESP_OK;
     }
     s_vbus_ok = ADC_init_aux_channel(BITAIR_VBUS_ADC_CHANNEL) == ESP_OK;
+    limiter_init();
 
     if (xTaskCreate(bitair_task, "bitair", 5120, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to create bitair task");
@@ -689,6 +898,11 @@ void bitair_fan_update(GlobalState * GLOBAL_STATE)
         reg = bitair_fan_apply_preset_min(reg, preset->min_fan, hashing, &reason);
     } else if (preset != NULL) {
         reg = bitair_fan_apply_preset_min(reg, preset->min_fan, hashing, NULL);
+    }
+    // Input power trip: mining may be paused, but the fan keeps running.
+    if (power_tripped() && reg < BITAIR_FAN_REG_AUTO) {
+        reg = BITAIR_FAN_REG_AUTO;
+        reason = BITAIR_FAN_REASON_POWER_TRIP;
     }
 
     if (reg != last_reg || (now - last_write_us) >= FAN_REFRESH_US) {
@@ -798,6 +1012,9 @@ void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE)
     char *uw = nvs_config_get_string(NVS_CONFIG_UNIT_WIND);
     cJSON_AddStringToObject(root, "unitWind", uw && strcmp(uw, "mph") == 0 ? "mph" : "kmh");
     free(uw);
+
+    power_add_json(root);
+    bitair_ota_add_json(root);
 }
 
 // ---------------------------------------------------------------------------
@@ -851,9 +1068,16 @@ static cJSON *presets_json(void)
         cJSON_AddNumberToObject(e, "expectedPowerW", p->expected_power_w);
         cJSON_AddNumberToObject(e, "expectedHashrate", p->expected_ghs);
         cJSON_AddBoolToObject(e, "beyondSpec", p->beyond_spec);
+        cJSON_AddNumberToObject(e, "expectedCoreW", p->expected_core_w);
+        cJSON_AddNumberToObject(e, "expectedInputA", p->expected_input_a);
         cJSON_AddItemToArray(arr, e);
     }
     cJSON_AddNumberToObject(o, "specPowerW", BITAIR_SPEC_POWER_W);
+    cJSON_AddNumberToObject(o, "specChipW", BITAIR_SPEC_CHIP_W);
+    cJSON_AddNumberToObject(o, "presetTargetA", BITAIR_PRESET_TARGET_MA / 1000.0);
+    cJSON_AddNumberToObject(o, "inputLimitDefaultA", BITAIR_INPUT_LIMIT_DEFAULT_MA / 1000.0);
+    cJSON_AddNumberToObject(o, "inputLimitMaxA", BITAIR_INPUT_LIMIT_MAX_MA / 1000.0);
+    cJSON_AddNumberToObject(o, "inputTripA", BITAIR_INPUT_TRIP_MA / 1000.0);
     cJSON_AddNumberToObject(o, "stepDownChipTemp", BITAIR_STEP_CHIP_TEMP_C);
     cJSON_AddNumberToObject(o, "stepDownVrTemp", BITAIR_STEP_VR_TEMP_C);
     cJSON_AddNumberToObject(o, "powerLimitMax", BITAIR_OC_POWER_LIMIT_MAX_W);
@@ -865,6 +1089,8 @@ cJSON *bitair_api_get(const char *what)
     if (what == NULL) return NULL;
     if (strcmp(what, "history") == 0) return history_json();
     if (strcmp(what, "presets") == 0) return presets_json();
+    if (strcmp(what, "power") == 0) return power_json();
+    if (strcmp(what, "ota") == 0) return bitair_ota_status_json();
 #ifdef CONFIG_HEATBIT_CLOUD
     if (strcmp(what, "heatbit") == 0) {
         cJSON *o = cJSON_CreateObject();
@@ -908,6 +1134,29 @@ bool bitair_validate_patch(const cJSON *root)
                 ok = false;
             }
         }
+    }
+    // Input current limit: up to 2.0 A freely, up to 2.25 A only with the
+    // explicit beyond-spec acknowledgement.
+    i = cJSON_GetObjectItem(root, "inputCurrentLimitMa");
+    if (i != NULL) {
+        const cJSON *ack = cJSON_GetObjectItem(root, "inputBeyondSpecAck");
+        bool acked = cJSON_IsTrue(ack) || (cJSON_IsNumber(ack) && ack->valueint == 1);
+        if (!cJSON_IsNumber(i) || !bitair_input_limit_valid(i->valueint, acked)) {
+            ESP_LOGW(TAG, "inputCurrentLimitMa refused (1000-2000 mA, up to 2250 mA with inputBeyondSpecAck)");
+            ok = false;
+        }
+    }
+    i = cJSON_GetObjectItem(root, "updateRepo");
+    if (i != NULL && !(cJSON_IsString(i) && bitair_repo_valid(i->valuestring))) {
+        ESP_LOGW(TAG, "updateRepo must be owner/repo");
+        ok = false;
+    }
+    // The web UI is embedded: the www partition is not used on Bitair builds.
+    i = cJSON_GetObjectItem(root, "useCustomWWW");
+    if (i != NULL && s_global != NULL && s_global->DEVICE_CONFIG.bitair &&
+        (cJSON_IsTrue(i) || (cJSON_IsNumber(i) && i->valueint != 0))) {
+        ESP_LOGW(TAG, "useCustomWWW is not supported on Bitair builds");
+        ok = false;
     }
     static const char *const temp_units[] = {"c", "f"};
     static const char *const wind_units[] = {"kmh", "mph"};

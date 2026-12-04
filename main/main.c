@@ -31,6 +31,7 @@
 #include "setup_ble.h"
 #include "esp_ota_ops.h"
 #include "bitair.h"
+#include "bitair_ota.h"
 #ifdef CONFIG_HEATBIT_CLOUD
 #include "heatbit_cloud.h"
 #endif
@@ -107,6 +108,9 @@ void app_main(void)
 
     // Check firmware version migration (resets useCustomWWW on update/downgrade)
     SYSTEM_check_firmware_migration();
+
+    // Bitair software update trial: count crash resets, roll back a crash loop
+    bitair_ota_boot_check();
 
     // Confirm app validity for OTA rollback
     const esp_partition_t *running = esp_ota_get_running_partition();

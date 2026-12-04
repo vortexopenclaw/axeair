@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { PurifierControlComponent } from './purifier-control.component';
 import { QualityPillComponent } from './quality-pill.component';
-import { BitairInfo, airQuality } from './bitair.models';
+import { BitairInfo, airQuality, limiterAlert } from './bitair.models';
 
 // Compact Air strip above the dashboard grid (Bitair only). Full controls
 // live on the Air page.
@@ -12,6 +12,14 @@ import { BitairInfo, airQuality } from './bitair.models';
   standalone: true,
   imports: [CommonModule, RouterModule, PurifierControlComponent, QualityPillComponent],
   template: `
+    @if (alert) {
+      <div class="card mb-3 power-alert" data-testid="summary-power-alert">
+        <i class="pi pi-exclamation-triangle text-red-500 mr-2"></i>
+        <span class="font-medium">Input power trip.</span>
+        {{ info.powerLimiterPaused === 1 ? 'Mining is paused' : 'Running at the Quiet preset' }}, the fan keeps running.
+        <a routerLink="/settings" class="text-primary ml-1">Details</a>
+      </div>
+    }
     <div class="card mb-3 bitair-summary" data-testid="purifier-card">
       <div class="flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-6">
         <div class="flex items-center gap-3 shrink-0">
@@ -33,9 +41,14 @@ import { BitairInfo, airQuality } from './bitair.models';
       </div>
     </div>
   `,
+  styles: [`.power-alert { border: 1px solid color-mix(in srgb, #ef4444 50%, transparent); }`],
 })
 export class BitairSummaryComponent {
   @Input() info!: BitairInfo;
+
+  get alert(): boolean {
+    return limiterAlert(this.info);
+  }
 
   get quality() {
     return this.info.airQuality ?? airQuality(this.info.airTVOC, this.info.airCO2);

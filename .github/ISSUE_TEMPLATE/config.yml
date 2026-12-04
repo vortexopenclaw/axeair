@@ -1,9 +1,9 @@
 # This project is provided as is. There is no issue support: see CONTRIBUTING.md.
-# Replace OWNER/REPO below after creating the repository.
+# Repository: keep in sync with CONFIG_BITAIR_UPDATE_REPO (docs/naming.md).
 blank_issues_enabled: false
 contact_links:
   - name: Questions and notes (Discussions, if enabled)
-    url: https://github.com/OWNER/REPO/discussions
+    url: https://github.com/vortexopenclaw/axeair/discussions
     about: Nobody is obliged to answer. Fork the project if you need a change.
   - name: General ESP-Miner and AxeOS questions
     url: https://github.com/bitaxeorg/ESP-Miner

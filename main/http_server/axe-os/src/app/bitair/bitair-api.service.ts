@@ -1,22 +1,53 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpEvent, HttpHeaders } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 import { Observable, of, timeout } from 'rxjs';
 import { environment } from 'src/environments/environment';
-import { BitairHistory, BitairPresets, HeatbitEndpoints } from './bitair.models';
+import { BitairHistory, BitairPower, BitairPresets, HeatbitEndpoints } from './bitair.models';
+
+export interface BitairOtaSlot {
+  label: string;
+  kind: 'stock' | 'ours' | 'other' | 'empty';
+  project: string;
+  version: string;
+  verified: boolean;
+  running: boolean;
+  otaTarget: boolean;
+}
+
+// GET /api/bitair/ota (docs/updates.md)
+export interface BitairOtaStatus {
+  slots: BitairOtaSlot[];
+  projectName: string;
+  updateRepo: string;
+  otaTarget: string;
+  otaTargetHoldsStock: number;
+  otaTargetVersion: string;
+  otaStockFallback: string;
+  otaPolicy: 'ok' | 'replace-stock-ack-required' | 'only-stock-copy' | 'bad-target';
+  stockSlot: string;
+  stockVersion: string;
+  otaTrialState?: string;
+}
 
 const API_TIMEOUT = 15000;
 
-const MOCK_PRESETS: BitairPresets = {
+// Same numbers as main/bitair/bitair_logic.c (estimates, see docs/power-safety.md).
+export const MOCK_PRESETS: BitairPresets = {
   presets: [
-    { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1100, minFanMode: 'silent', expectedPowerW: 15, expectedHashrate: 1071, beyondSpec: false },
-    { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1150, minFanMode: 'silent', expectedPowerW: 18.8, expectedHashrate: 1224, beyondSpec: false },
-    { id: 'performance', label: 'Performance', frequency: 650, coreVoltage: 1200, minFanMode: 'auto', expectedPowerW: 22.2, expectedHashrate: 1326, beyondSpec: false },
-    { id: 'max', label: 'Max', frequency: 700, coreVoltage: 1250, minFanMode: 'turbo', expectedPowerW: 25.9, expectedHashrate: 1428, beyondSpec: true },
+    { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1100, minFanMode: 'silent', expectedPowerW: 16.0, expectedHashrate: 1071, beyondSpec: false, expectedCoreW: 12.2, expectedInputA: 1.16 },
+    { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1150, minFanMode: 'silent', expectedPowerW: 18.8, expectedHashrate: 1224, beyondSpec: false, expectedCoreW: 15.2, expectedInputA: 1.42 },
+    { id: 'performance', label: 'Performance', frequency: 625, coreVoltage: 1175, minFanMode: 'auto', expectedPowerW: 20.0, expectedHashrate: 1275, beyondSpec: false, expectedCoreW: 16.5, expectedInputA: 1.54 },
+    { id: 'max', label: 'Max', frequency: 675, coreVoltage: 1225, minFanMode: 'turbo', expectedPowerW: 22.6, expectedHashrate: 1377, beyondSpec: true, expectedCoreW: 19.4, expectedInputA: 1.79 },
   ],
   specPowerW: 25,
+  specChipW: 17,
   stepDownChipTemp: 67,
   stepDownVrTemp: 80,
   powerLimitMax: 30,
+  presetTargetA: 1.8,
+  inputLimitDefaultA: 2.0,
+  inputLimitMaxA: 2.25,
+  inputTripA: 2.5,
 };
 
 // Bitair endpoints (GET /api/bitair/*) and PATCH /api/system for Bitair settings.
@@ -43,6 +74,36 @@ export class BitairApiService {
       return of({ intervalS: 120, count: 0 });
     }
     return this.http.get<BitairHistory>(`${uri}/api/bitair/history`).pipe(timeout(API_TIMEOUT));
+  }
+
+  public power(uri: string = ''): Observable<BitairPower> {
+    return this.http.get<BitairPower>(`${uri}/api/bitair/power`).pipe(timeout(API_TIMEOUT));
+  }
+
+  public powerClear(uri: string = ''): Observable<{ message: string }> {
+    return this.http.post<{ message: string }>(`${uri}/api/bitair/power-clear`, {}).pipe(timeout(API_TIMEOUT));
+  }
+
+  public otaStatus(uri: string = ''): Observable<BitairOtaStatus> {
+    return this.http.get<BitairOtaStatus>(`${uri}/api/bitair/ota`).pipe(timeout(API_TIMEOUT));
+  }
+
+  public returnToStock(uri: string = ''): Observable<{ message: string }> {
+    return this.http.post<{ message: string }>(`${uri}/api/bitair/return-to-stock`, { confirm: 'return-to-stock' })
+      .pipe(timeout(API_TIMEOUT));
+  }
+
+  // POST /api/system/OTA with the browser-verified checksum; the firmware
+  // checks it again and refuses a stock-copy replacement without replaceStock.
+  public uploadFirmware(blob: Blob, opts: { sha256?: string; replaceStock?: boolean }, uri: string = ''): Observable<HttpEvent<string>> {
+    let headers = new HttpHeaders({ 'Content-Type': 'application/octet-stream' });
+    if (opts.sha256) {
+      headers = headers.set('X-Image-SHA256', opts.sha256);
+    }
+    const q = opts.replaceStock ? '?replaceStock=1' : '';
+    return this.http.post(`${uri}/api/system/OTA${q}`, blob, {
+      headers, reportProgress: true, observe: 'events', responseType: 'text',
+    });
   }
 
   public heatbitEndpoints(uri: string = ''): Observable<HeatbitEndpoints> {

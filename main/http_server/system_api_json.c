@@ -20,6 +20,7 @@
 #include "stratum_v2_task.h"
 #include "asic.h"
 #include "bitair.h"
+#include "bitair_ota.h"
 #ifdef CONFIG_HEATBIT_CLOUD
 #include "heatbit_cloud.h"
 #endif
@@ -137,6 +138,8 @@ static void system_api_add_config(cJSON *root, GlobalState *g) {
     cJSON_AddStringToObject(root, "axeOSVersion", g->SYSTEM_MODULE.axeOSVersion ? g->SYSTEM_MODULE.axeOSVersion : "Unknown");
     cJSON_AddStringToObject(root, "idfVersion", esp_get_idf_version());
     cJSON_AddStringToObject(root, "boardVersion", g->DEVICE_CONFIG.board_version ? g->DEVICE_CONFIG.board_version : "Unknown");
+    // Fork name and update repository (main/bitair/bitair_project.h)
+    bitair_add_build_json(root);
 
     // Hardware Details
     cJSON_AddNumberToObject(root, "maxPower", g->DEVICE_CONFIG.family.max_power);

@@ -207,6 +207,9 @@ int TPS546_get_frequency(void);
 void TPS546_set_frequency(int);
 int TPS546_get_temperature(void);
 float TPS546_get_vin(void);
+// Total failed READ_VIN/IOUT/VOUT reads since boot (Bitair power limiter: a
+// change means the latest values may be stale).
+uint32_t TPS546_get_read_fail_count(void);
 float TPS546_get_iout(void);
 float TPS546_get_vout(void);
 esp_err_t TPS546_set_vout(float volts);

@@ -1,5 +1,6 @@
-ESP-Miner Air
-An ESP-Miner (AxeOS) fork with support for Bitair hardware.
+AxeAir
+AxeOS-based firmware for the Heatbit Bitair: an ESP-Miner (AxeOS) fork with
+support for Bitair hardware. (Earlier working name: ESP-Miner Air.)
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License version 3 (see LICENSE). It is
@@ -37,6 +38,12 @@ The ESP-Miner Air contributors modified ESP-Miner from September to December
 - Added the Air page, the dashboard air strip, the presets and Heatbit app link
   settings to the AxeOS web UI (main/http_server/axe-os/src/app/bitair/ and
   small hooks in the routing, menu, dashboard, and settings components).
+- Added fuse-safe input power limiting (estimator and limiter in
+  main/bitair/bitair_power.*, hooks in main/tasks/power_management_task.c and
+  a read-failure counter in main/power/TPS546.*), and updates from this
+  project's releases with a stock-copy slot policy, software trial, and
+  return to the Heatbit firmware (main/bitair/bitair_ota*,
+  main/http_server/http_server.*, main/main.c, the Update page).
 - Added host tests (test/bitair_host/, test/heatbit_host/), tools (tools/),
   documentation (readme.md, docs/, NOTICE, TRADEMARKS.md, CONTRIBUTING.md,
   MAINTAINING.md), and CI workflows (.github/). Upstream's workflows are

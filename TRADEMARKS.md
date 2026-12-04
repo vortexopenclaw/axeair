@@ -1,6 +1,6 @@
 # Trademarks and disclaimer
 
-ESP-Miner Air is not affiliated with, sponsored by, or endorsed by **Heatbit Inc.** or the **Bitaxe** project.
+AxeAir is not affiliated with, sponsored by, or endorsed by **Heatbit Inc.** or the **Bitaxe** project.
 
 - "Heatbit", "Bitair", and the Heatbit logo are trademarks of Heatbit Inc.
 - Bitaxe is a trademark of its respective owner. This firmware is not an official Bitaxe product.

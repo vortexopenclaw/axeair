@@ -114,6 +114,32 @@
         }
       </div>
 
+      <!-- Power (fuse-safe input limiting, docs/power-safety.md) -->
+      <div class="card" data-testid="air-power">
+        <div class="flex flex-wrap items-center gap-3 mb-2">
+          <h4 class="font-medium m-0 mr-auto">Power</h4>
+          <span class="text-sm" [ngClass]="limiterAlert(info) ? 'text-red-500' : info.powerLimiterState === 'limiting' || info.powerLimiterState === 'sensor-fallback' ? 'text-yellow-500' : 'text-secondary'"
+                data-testid="air-limiter-state">{{ limiterLabel(info.powerLimiterState) }}</span>
+        </div>
+        @if (limiterAlert(info)) {
+          <div class="text-red-500 text-sm mb-2" data-testid="air-power-alert">
+            Input power trip: {{ info.powerLimiterPaused === 1 ? 'mining paused' : 'running at the Quiet preset' }}. The fan keeps running.
+            See <a routerLink="/settings" class="text-primary">Settings</a>.
+          </div>
+        }
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm">
+          <div class="flex justify-between gap-2"><span class="text-secondary">Input (est.)</span>
+            <span data-testid="air-input">{{ (info.inputCurrentEstimate ?? -1) >= 0 ? (info.inputCurrentEstimate | number:'1.2-2') + ' A' : '--' }}
+              / {{ (info.inputCurrentLimit ?? 0) | number:'1.2-2' }} A</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Input power (est.)</span>
+            <span>{{ (info.inputPowerEstimate ?? -1) >= 0 ? (info.inputPowerEstimate | number:'1.1-1') + ' W' : '--' }}</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Core</span>
+            <span>{{ (info.corePowerMeasured ?? -1) >= 0 ? (info.corePowerMeasured | number:'1.1-1') + ' W' : '--' }}</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Frequency</span>
+            <span>{{ info.frequencyEffective ?? info.frequency }} MHz</span></div>
+        </div>
+      </div>
+
       <!-- Heatbit app -->
       <div class="card" data-testid="heatbit-app">
         <div class="flex flex-wrap items-center gap-3">

@@ -47,7 +47,15 @@ cJSON *bitair_api_get(const char *what);
 // the body. Returns false to reject the whole request.
 bool bitair_validate_patch(const cJSON *root);
 
-// Registers GET /api/bitair/* (main/bitair/bitair_http.c).
+// Fuse-safe input power limiter (docs/power-safety.md). Called by the power
+// management task: caps the requested frequency/voltage and pauses mining
+// after a hard trip. No-ops until bitair_init ran.
+void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv);
+bool bitair_power_wants_pause(void);
+// Clears a latched trip (POST /api/bitair/power-clear). True if one was cleared.
+bool bitair_power_clear(void);
+
+// Registers GET and POST /api/bitair/* (main/bitair/bitair_http.c).
 #include "esp_http_server.h"
 esp_err_t bitair_register_http(httpd_handle_t server);
 

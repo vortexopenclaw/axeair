@@ -7,12 +7,14 @@ import { LiveDataService } from '../../services/live-data.service';
 import { BitairInfo, BitairPreset } from '../../bitair/bitair.models';
 import { OcPresetsComponent } from '../../bitair/oc-presets.component';
 import { HeatbitSettingsComponent } from '../../bitair/heatbit-settings.component';
+import { PowerLimitsComponent } from '../../bitair/power-limits.component';
+import { ReturnToStockComponent } from '../../bitair/return-to-stock.component';
 
 @Component({
     selector: 'app-settings',
     templateUrl: './settings.component.html',
     standalone: true,
-    imports: [CommonModule, EditComponent, OcPresetsComponent, HeatbitSettingsComponent]
+    imports: [CommonModule, EditComponent, OcPresetsComponent, HeatbitSettingsComponent, PowerLimitsComponent, ReturnToStockComponent]
 })
 export class SettingsComponent implements AfterViewInit {
   form$!: Observable<FormGroup | null>;

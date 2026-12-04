@@ -57,6 +57,92 @@ export interface BitairFields {
   heatbitAppPoolUser?: string;
   heatbitPoolState?: string;
   heatbitRestartRequired?: number;
+  // Fork name and updates (docs/updates.md, docs/naming.md)
+  projectName?: string;
+  updateRepo?: string;
+  updateRepoDefault?: string;
+  otaTrialState?: 'none' | 'trial' | 'committed' | 'rolled-back' | 'not-booted';
+  otaTrialVersion?: string;
+  otaTrialPrev?: string;
+  otaTrialReason?: string;
+  otaTrialCrashes?: number;
+  otaTrialHealthyS?: number;
+  otaTrialHoldS?: number;
+  otaTrialDeadlineS?: number;
+  otaTarget?: string;
+  otaTargetHoldsStock?: number;
+  otaTargetVersion?: string;
+  otaStockFallback?: string;
+  otaPolicy?: string;
+  stockSlot?: string;
+  stockVersion?: string;
+  // Fuse-safe input power limiting (docs/power-safety.md)
+  inputEstimateValid?: number;
+  inputPowerEstimate?: number;
+  inputCurrentEstimate?: number;
+  inputPowerEstimateRaw?: number;
+  inputCurrentEstimateRaw?: number;
+  inputEstimateVbus?: number;
+  inputEstimateVbusAssumed?: number;
+  corePowerMeasured?: number;
+  inputCurrentLimit?: number;
+  inputCurrentLimitMa?: number;
+  inputCurrentLimitDefault?: number;
+  inputCurrentLimitSpec?: number;
+  inputCurrentLimitMax?: number;
+  inputCurrentTrip?: number;
+  inputFuseRating?: number;
+  powerLimiterState?: PowerLimiterState;
+  frequencyEffective?: number;
+  coreVoltageEffective?: number;
+  powerLimiterFreqCap?: number;
+  powerLimiterPaused?: number;
+  powerLimiterStepDowns?: number;
+  powerLimiterTrips?: number;
+  powerLimiterLastEvent?: string;
+  powerLimiterLastReason?: string;
+  powerLimiterLastEventAgeS?: number;
+  powerLimiterHoldoffS?: number;
+}
+
+export type PowerLimiterState = 'idle' | 'startup' | 'ok' | 'limiting' | 'tripped' | 'sensor-fallback' | 'latched';
+
+export interface BitairPowerEvent {
+  event: string;
+  reason: string;
+  inputCurrent: number;
+  frequency: number;
+  ageS: number;
+}
+
+export interface BitairPower extends BitairFields {
+  effVr: number;
+  effBuck: number;
+  overheadW: number;
+  vbusFallbackV: number;
+  presetTargetA: number;
+  events: BitairPowerEvent[];
+}
+
+export function isBitairBoard(info?: Partial<BitairInfo> | null): boolean {
+  return !!info && info.boardVersion === 'bitair';
+}
+
+export function limiterLabel(state?: string): string {
+  switch (state) {
+    case 'idle': return 'Idle (not mining)';
+    case 'startup': return 'Starting (grace period)';
+    case 'ok': return 'Within limits';
+    case 'limiting': return 'Limiting frequency';
+    case 'tripped': return 'Tripped';
+    case 'sensor-fallback': return 'Sensor fallback (Stock limits)';
+    case 'latched': return 'Stopped after repeated trips';
+    default: return state ?? 'Unknown';
+  }
+}
+
+export function limiterAlert(info?: Partial<BitairInfo> | null): boolean {
+  return !!info && (info.powerLimiterState === 'tripped' || info.powerLimiterState === 'latched');
 }
 
 export type BitairInfo = ISystemInfo & BitairFields;
@@ -70,14 +156,21 @@ export interface BitairPreset {
   expectedPowerW: number;
   expectedHashrate: number; // GH/s
   beyondSpec: boolean;
+  expectedCoreW?: number;    // VOUT x IOUT with margin
+  expectedInputA?: number;   // VBUS input current at 15 V with margin
 }
 
 export interface BitairPresets {
   presets: BitairPreset[];
   specPowerW: number;
+  specChipW?: number;
   stepDownChipTemp: number;
   stepDownVrTemp: number;
   powerLimitMax: number;
+  presetTargetA?: number;
+  inputLimitDefaultA?: number;
+  inputLimitMaxA?: number;
+  inputTripA?: number;
 }
 
 export interface BitairHistory {
@@ -133,6 +226,7 @@ export function fanOverrideLabel(reason?: string): string {
     case 'temp-unknown': return 'Turbo, ASIC temperature unknown';
     case 'overheat': return 'Turbo, overheat protection';
     case 'preset-min': return 'Preset minimum';
+    case 'power-trip': return 'Medium, input power trip';
     case 'none':
     case undefined:
     case '':

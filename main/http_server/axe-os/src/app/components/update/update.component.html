@@ -10,7 +10,8 @@
           <h3>Latest Release: <button class="btn text-sm ml-2" (click)="handleReleaseCheck()">Check</button></h3>
           <app-modal #privacyModal [headline]="'Privacy Warning'">
             <p>
-              Please note, this will connect to <strong>github.com</strong> to check for the latest release.
+              Please note, this will connect to <strong>github.com</strong> to check for the latest release
+              @if (bitair) { of <strong>{{ repo }}</strong> }.
             </p>
             <p class="flex items-center gap-2">
               <app-checkbox
@@ -35,6 +36,32 @@
                   <a style="text-decoration: underline;" target="_blank"
                 [href]="asset.browser_download_url">esp-miner.bin</a>
                 </div>
+                @if (bitair) {
+                  @if (latestSumsAsset$ | async; as sums) {
+                    <div>
+                      <a style="text-decoration: underline;" target="_blank" [href]="sums.browser_download_url">SHA256SUMS</a>
+                    </div>
+                    @if (latestRelease.tag_name !== (info$ | async)?.version) {
+                      <button class="btn mt-3" data-testid="install-release" [disabled]="verifyBusy"
+                              (click)="installFromRelease(latestRelease)">
+                        <i class="pi pi-download mr-2"></i>Install {{ latestRelease.tag_name }}
+                      </button>
+                    } @else {
+                      <div class="text-sm text-secondary mt-2">This version is installed.</div>
+                    }
+                  } @else {
+                    <span class="text-orange-500 block mt-2">No SHA256SUMS in this release: it cannot be verified and is not offered.</span>
+                  }
+                  @if (verifyStatus) {
+                    <div class="text-sm mt-2" data-testid="verify-status">{{ verifyStatus }}</div>
+                  }
+                  @if (manualDownload) {
+                    <div class="text-sm text-secondary mt-2" data-testid="manual-download">
+                      The browser blocked the direct download. Download esp-miner.bin and SHA256SUMS with the links above,
+                      then select both files under Update Firmware. They are checked before the upload.
+                    </div>
+                  }
+                }
             } @else {
                 <span class="text-orange-500 mb-3">
                   Firmware binaries are not yet available for this release. Please check back shortly.
@@ -57,12 +84,33 @@
         <label class="btn w-full text-center relative flex justify-center items-center gap-2 cursor-pointer my-2">
           <i class="pi pi-upload"></i>
           <span>Browse</span>
-          <input #firmwareUpload type="file" accept=".bin" (change)="onFileSelected($event, 'firmwareUpload')" class="hidden">
+          @if (bitair) {
+            <input #firmwareUpload type="file" multiple data-testid="firmware-input" (change)="onFileSelected($event, 'firmwareUpload')" class="hidden">
+          } @else {
+            <input #firmwareUpload type="file" accept=".bin" (change)="onFileSelected($event, 'firmwareUpload')" class="hidden">
+          }
         </label>
 
-        <small>(esp-miner.bin)</small>
+        @if (bitair) {
+          <small>(esp-miner.bin, plus SHA256SUMS from the same release to verify it)</small>
+          @let bi = $any(info$ | async);
+          <div class="text-xs text-secondary mt-3" data-testid="slot-policy">
+            Writes the inactive slot {{ bi?.otaTarget || '' }}. Only {{ projectName || 'this firmware' }} releases are accepted;
+            Heatbit stock images go through Settings &gt; Return to Heatbit firmware.
+            @if (bi?.otaTargetHoldsStock === 1 && bi?.otaStockFallback) {
+              <span class="text-orange-500">The next update replaces the Heatbit {{ bi?.otaTargetVersion }} copy in {{ bi?.otaTarget }}
+                ({{ bi?.otaStockFallback }} keeps a stock copy). You will be asked to confirm.</span>
+            }
+            @if (bi?.otaPolicy === 'only-stock-copy') {
+              <span class="text-red-500">{{ bi?.otaTarget }} holds the only Heatbit stock copy: updates are refused.</span>
+            }
+          </div>
+        } @else {
+          <small>(esp-miner.bin)</small>
+        }
       </div>
     </div>
+    @if (!bitair) {
     <div class="w-full lg:w-1/2 xl:w-1/3 px-2">
       <div class="card h-full">
         <h3>Custom Frontend</h3>
@@ -92,8 +140,48 @@
         }
       </div>
     </div>
+    } @else {
+    <div class="w-full lg:w-1/2 xl:w-1/3 px-2">
+      <div class="card h-full" data-testid="trial-card">
+        <h3>Update safety</h3>
+        @let ti = $any(info$ | async);
+        @if (ti?.otaTrialState === 'trial') {
+          <div class="text-yellow-500 mb-2">Version {{ ti?.otaTrialVersion }} is on trial.</div>
+          <p class="text-sm m-0">It becomes permanent after {{ trialMinutesLeft(ti) }} more minutes with Wi-Fi and the web UI up.
+            If that does not happen, or it crashes 3 times, the device returns to {{ ti?.otaTrialPrev }}.</p>
+        } @else if (ti?.otaTrialState === 'rolled-back') {
+          <div class="text-red-500 mb-2">The update to {{ ti?.otaTrialVersion }} was rolled back ({{ ti?.otaTrialReason }}).</div>
+        } @else if (ti?.otaTrialState === 'not-booted') {
+          <div class="text-red-500 mb-2">The update to {{ ti?.otaTrialVersion }} did not boot; the previous version kept running.</div>
+        } @else {
+          <p class="text-sm m-0">After an update the new version runs on trial for 10 minutes and returns to the previous
+            version on its own if Wi-Fi or the web UI do not come up.</p>
+        }
+        <p class="text-xs text-secondary mt-3 mb-0">Factory, NVS (settings), bootloader and partition table are never written.
+          The web UI is part of esp-miner.bin, so there is no separate www.bin.</p>
+      </div>
+    </div>
+    }
   </div>
 </div>
+
+<app-modal #stockModal [headline]="'Replace the Heatbit copy in ' + (otaStatus?.otaTarget || 'the inactive slot') + '?'">
+  <div data-testid="stock-confirm">
+    <p>
+      This update is written to <strong>{{ otaStatus?.otaTarget }}</strong>, which holds Heatbit stock firmware
+      <strong>{{ otaStatus?.otaTargetVersion }}</strong>. That copy will be replaced.
+    </p>
+    <p>
+      Heatbit stock firmware <strong>{{ otaStatus?.stockVersion }}</strong> stays in <strong>{{ otaStatus?.otaStockFallback }}</strong>,
+      so Settings &gt; Return to Heatbit firmware keeps working.
+      You are asked only once: after this, {{ otaStatus?.otaTarget }} holds this firmware.
+    </p>
+    <div class="flex gap-3 mt-5">
+      <button class="btn btn-danger" data-testid="stock-confirm-yes" (click)="confirmReplaceStock()">Replace and update</button>
+      <button class="btn btn-secondary" (click)="cancelReplaceStock()">Cancel</button>
+    </div>
+  </div>
+</app-modal>
 
 <app-modal #progressModal [headline]="'Updating ' + updateTarget" [closable]="updateStatus !== 'progress'">
   <div class="flex flex-col items-center justify-center p-4">

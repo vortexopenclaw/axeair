@@ -44,6 +44,7 @@ const char *bitair_fan_reason_name(bitair_fan_reason_t reason)
         case BITAIR_FAN_REASON_TEMP_UNKNOWN: return "temp-unknown";
         case BITAIR_FAN_REASON_OVERHEAT:     return "overheat";
         case BITAIR_FAN_REASON_PRESET_MIN:   return "preset-min";
+        case BITAIR_FAN_REASON_POWER_TRIP:   return "power-trip";
         case BITAIR_FAN_REASON_NONE:
         default:                             return "none";
     }
@@ -317,15 +318,19 @@ uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, boo
 }
 
 // ---------------------------------------------------------------------------
-// Overclock presets
-// Power estimates scale the measured stock point (600 MHz / 1150 mV, about
-// 18.8 W core in AxeOS) by f * V^2. Hashrate = frequency * 2040 cores.
+// Overclock presets (docs/overclock-presets.md, docs/power-safety.md)
+// Nominal core power scales the measured stock point (600 MHz / 1150 mV,
+// 18.8 W in AxeOS = 13.8 W core + 5 W offset) by f * V^2. The input current
+// adds 10 % to that and uses the estimator of bitair_power.c at 15 V. Every
+// preset stays at or below 1.8 A. Hashrate = frequency * 2040 cores.
+// Estimates, to be confirmed on hardware (tools/validate_power_presets.sh).
 // ---------------------------------------------------------------------------
 static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
-    {"quiet",       "Quiet",       525, 1100, BITAIR_FAN_SILENT, 15.0f, 1071.0f, false},
-    {"stock",       "Stock",       600, 1150, BITAIR_FAN_SILENT, 18.8f, 1224.0f, false},
-    {"performance", "Performance", 650, 1200, BITAIR_FAN_AUTO,   22.2f, 1326.0f, false},
-    {"max",         "Max",         700, 1250, BITAIR_FAN_TURBO,  25.9f, 1428.0f, true},
+    //  id             label          MHz   mV   min fan            AxeOS W  GH/s    beyond  core W  input A
+    {"quiet",       "Quiet",       525, 1100, BITAIR_FAN_SILENT, 16.0f, 1071.0f, false, 12.2f, 1.16f},
+    {"stock",       "Stock",       600, 1150, BITAIR_FAN_SILENT, 18.8f, 1224.0f, false, 15.2f, 1.42f},
+    {"performance", "Performance", 625, 1175, BITAIR_FAN_AUTO,   20.0f, 1275.0f, false, 16.5f, 1.54f},
+    {"max",         "Max",         675, 1225, BITAIR_FAN_TURBO,  22.6f, 1377.0f, true,  19.4f, 1.79f},
 };
 
 const bitair_preset_t *bitair_preset_get(int index)

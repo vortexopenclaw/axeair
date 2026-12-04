@@ -120,7 +120,7 @@ jobs:
           # The default branch is always upstream + patch set, so it moves by force.
           git push --force origin "HEAD:refs/heads/$DEFAULT"
           # The tag push starts build.yml, which builds again and publishes the release.
-          git tag -a "$TAG-air.1" -m "ESP-Miner Air $TAG-air.1 (upstream $TAG)"
+          git tag -a "$TAG-air.1" -m "AxeAir $TAG-air.1 (upstream $TAG)"
           git push origin "refs/tags/$TAG-air.1"
 
   report-failure:

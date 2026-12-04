@@ -9,9 +9,9 @@ only small hooks in upstream files.
 
 | Path | What |
 |---|---|
-| `main/bitair/` | Bitair board: purifier fan logic and safety rules, sensors, LED, VBUS, filter estimate, air history, presets and step-down, settings validation, `GET /api/bitair/*` |
+| `main/bitair/` | Bitair board: purifier fan logic and safety rules, sensors, LED, VBUS, filter estimate, air history, presets and step-down, input power estimator and limiter (`bitair_power.*`), update policy, trial and return to stock (`bitair_ota*`), project name and update repository (`bitair_project.h`), settings validation, `/api/bitair/*` |
 | `main/heatbit_cloud/` | Heatbit app link: protocol (ported, see NOTICE), runtime endpoints and allowlist, connection task |
-| `main/http_server/axe-os/src/app/bitair/` | Web UI: Air page, dashboard strip, presets, Heatbit app link settings, Open-Meteo client, and their tests |
+| `main/http_server/axe-os/src/app/bitair/` | Web UI: Air page, dashboard strip, presets, power limits, return to stock, update checks (SHA-256, image check), Heatbit app link settings, Open-Meteo client, and their tests |
 | `test/bitair_host/`, `test/heatbit_host/` | Host unit tests (no ESP-IDF needed) |
 | `tools/` (new files) | endpoint extractor, otadata maker, privacy check, sync script, mock API |
 | `docs/`, `TRADEMARKS.md`, `CONTRIBUTING.md`, `MAINTAINING.md`, `UPSTREAM_VERSION` | documentation and sync metadata |
@@ -26,19 +26,22 @@ only small hooks in upstream files.
 |---|---|
 | `CMakeLists.txt` | optional private `sdkconfig.defaults.heatbit` with a guard against OTA options |
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
-| `main/Kconfig.projbuild` | "Heatbit app link" menu (feature switch and optional private seeds) |
+| `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch and optional private seeds) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
 | `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table, one-time import of the stock Wi-Fi settings |
-| `main/main.c` | start the Bitair task and the Heatbit app link on Bitair boards |
+| `main/main.c` | update trial check right after NVS init; start the Bitair task and the Heatbit app link on Bitair boards |
+| `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
+| `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check) |
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
 | `main/thermal/*`, `main/tasks/fan_controller_task.c`, `main/display.c` | Bitair fan path, EMC2101 fan cap, ASIC diode grace time, no display |
-| `main/http_server/http_server.c` | one call to `bitair_validate_patch()` in PATCH `/api/system`, register `/api/bitair/*` |
-| `main/http_server/system_api_json.c` | add the Bitair and Heatbit fields to `/api/system/info` |
+| `main/http_server/http_server.c`, `http_server.h` | one call to `bitair_validate_patch()` in PATCH `/api/system`, register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported |
+| `main/http_server/system_api_json.c` | add `projectName`/`updateRepo` (all boards) and the Bitair and Heatbit fields to `/api/system/info` |
+| `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |
 | `axe-os/.../layout/app.menu.component.ts` | the Air menu entry, shown on Bitair only |
 | `axe-os/.../home/home.component.html` (+ spec) | the dashboard strip |
-| `axe-os/.../settings/settings.component.*` | presets above and the Heatbit app link section below the settings form |
+| `axe-os/.../settings/settings.component.*` | presets and power limits above, the Heatbit app link section and the danger zone (return to stock) below the settings form |
 | `.gitignore` | private files (`sdkconfig.defaults.heatbit`, `.privacy-patterns.local`, `build-*/`) |
 
 The Bitair API fields are deliberately not in `main/http_server/openapi.yaml` (a large upstream file). They are
@@ -57,6 +60,8 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 | `ledBrightness`, `nightMode` | 0 to 100, 0 or 1 |
 | `filterLifeHours`, `filterUsedHours` | 100 to 20000, hours (0 resets) |
 | `ocPreset`, `ocBeyondSpecAck`, `ocPowerLimit`, `ocAutoStepDown` | see [overclock-presets.md](overclock-presets.md) |
+| `inputCurrentLimitMa`, `inputBeyondSpecAck` | 1000 to 2000, up to 2250 with the acknowledgement, see [power-safety.md](power-safety.md) |
+| `updateRepo` | `owner/repo`, see [updates.md](updates.md) |
 | `weatherLat`, `weatherLon`, `weatherPlace` | -90 to 90, -180 to 180, up to 63 characters |
 | `unitTemp`, `unitWind` | `c` or `f`, `kmh` or `mph` |
 | `heatbitLink`, `heatbitPoolSync`, `heatbitMqtt`, `heatbitReportedVersion` | see [heatbit-app-link.md](heatbit-app-link.md) |
@@ -65,10 +70,11 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 ### Status (`/api/system/info` and the `/api/ws/live` stream)
 
 `purifierInputMode`, `purifierInputDuty`, `purifierInputPeriodUs`, `fanDutyReg`, `fanPercent`, `fanMaxPercent`,
-`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`), `fanTach`, `airSensorOk`,
+`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`, `power-trip`), `fanTach`, `airSensorOk`,
 `airCO2` (ppm), `airTVOC` (mg/m³), `airCH2O` (mg/m³), `airQuality`, `roomTemp`, `roomHumidity`, `inputVoltageVbus`,
 `filterRemainingPercent`, `ocPresetActive`, `ocStepDownReason`, `ocStepDownFrom`, `ocStepDownAgeS`, and the
-`heatbit*` link status fields. Unavailable sensor values are `-1`.
+`heatbit*` link status fields, the input power fields of [power-safety.md](power-safety.md), and the `ota*`/`stock*`
+update fields of [updates.md](updates.md). Unavailable sensor values are `-1`.
 
 ### Endpoints
 
@@ -76,11 +82,14 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
   for gaps, 2-minute averages for up to 24 h.
 - `GET /api/bitair/presets`: the preset table and step-down limits.
 - `GET /api/bitair/heatbit`: the Heatbit endpoint settings and whether they are complete.
+- `GET /api/bitair/power`, `POST /api/bitair/power-clear`: see [power-safety.md](power-safety.md).
+- `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock`: see [updates.md](updates.md).
 
 ## NVS keys added
 
 All in namespace `main`: `pfan_mode`, `pfan_manual`, `led_bright`, `night_mode`, `hb_link`, `hb_pool_sync`,
 `hb_mqtt`, `hb_rep_ver`, `hb_work_mode`, `hb_power`, `hb_api_url`, `hb_metrics_p`, `hb_config_p`, `hb_ws_url`,
 `hb_mqtt_host`, `hb_mqtt_port`, `hb_topic_tel`, `hb_topic_cmd`, `flt_life_h`, `flt_used_h`, `oc_preset`,
-`oc_pwr_limit`, `oc_stepdown`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, and `hb_migrated` (one-time
-import marker). The stock firmware's namespaces (`device`, `device_state`, and others) are read, never written.
+`oc_pwr_limit`, `oc_stepdown`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, `update_repo`,
+`in_cur_lim_ma`, and `hb_migrated` (one-time import marker). Namespace `bitair_ota`, key `trial`: the update trial
+record (written synchronously). The stock firmware's namespaces (`device`, `device_state`, and others) are read, never written.

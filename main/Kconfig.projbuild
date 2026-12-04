@@ -215,6 +215,26 @@ menu "Stratum Configuration"
 
 endmenu
 
+menu "Project name and updates (Bitair builds)"
+
+    config BITAIR_PROJECT_NAME
+        string "Project name shown in the web UI"
+        default "AxeAir"
+        help
+            The name of this fork as the web UI shows it (Update page,
+            Return to Heatbit firmware). See docs/naming.md for the other
+            places the name appears.
+
+    config BITAIR_UPDATE_REPO
+        string "GitHub repository for updates (owner/repo)"
+        default "vortexopenclaw/axeair"
+        help
+            The Update page checks this repository's releases and only offers
+            their esp-miner.bin, verified against SHA256SUMS. Owners can
+            override it at runtime with the updateRepo setting.
+
+endmenu
+
 menu "Heatbit app link (Bitair)"
 
     config HEATBIT_CLOUD

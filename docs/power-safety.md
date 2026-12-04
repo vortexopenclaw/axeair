@@ -1,0 +1,132 @@
+# Power safety: staying far from the input fuse
+
+Bitair only. AxeAir limits the estimated **input current** of the mining board, for presets and for manual
+frequency and voltage alike, so the unit never gets close to its 3 A input fuse or overloads the power adapter.
+
+## The hardware
+
+| Part | Fact | Source |
+|---|---|---|
+| Input | 15 V nominal (USB-PD, "15V Type C" port on the purifier), into the mining board on CN1 pins 1-2 (VBUS) | mainboard schematic, readme |
+| Fuse F1 | 3 A, 32 V, on the VBUS input: about 45 W at 15 V | `Power_15_5.kicad_sch` (F1 "3A 32V"), mainboard readme (CN1 VBUS "protected by fuse F1") |
+| 5 V rail | NDP1415QF buck converter from VBUS; only switches on above about 12 V | `Power_15_5.kicad_sch` ("Uon=12V") |
+| Core regulator | TPS546D24A, 5 V in, ~1.2 V out to the BM1370, reports READ_VIN, READ_VOUT, READ_IOUT | `power.kicad_sch` |
+| VBUS sense | GPIO6, divider 51 k / 12 k (V = pin mV x 63 / 12) | readme, `esp32.kicad_sch` |
+| Input current sensor | none | |
+| Heatbit spec | 25 W total at max mode, mining chip 17 W | Heatbit product data |
+| Adapter | rating unknown; assumed to be good for about 30 W | |
+
+The TPS546D24A data sheet lists **READ_IIN as not supported** (it reads 0000h), so the regulator's input current
+cannot be read. The estimate therefore starts from the regulator's output power.
+
+### Is the purifier fan on this fuse? No.
+
+`fan.kicad_sch` holds only the EMC2101 and its `FAN_PWM` output. The only fan-related pins on the system connector
+CN1 are pin 10 `FAN_PWM` (EMC2101 PWM, 10 kΩ pull-up to 5 V) and pin 8 `FAN` (the purifier's mode request into
+GPIO40). CN1 has no fan supply pin: its pins are VBUS, VBUS, GND, GND, SCL, LED, SDA, FAN, B, FAN_PWM. The fan motor
+is therefore powered on the purifier side, before the mining board, and its current does **not** flow through F1.
+It does load the adapter, which is one reason the default limit leaves headroom (see below). The display LED line
+(GPIO41) is a logic signal as well; the LED itself is powered on the purifier side.
+
+## The estimate
+
+```
+P_core  = READ_VOUT x READ_IOUT                         (TPS546 output, what AxeOS calls power minus its 5 W offset)
+P_input = P_core / 0.85 / 0.90 + 1.5 W
+I_input = P_input / V_vbus      (V_vbus from GPIO6; 12 V if the reading is missing or outside 9-22 V)
+```
+
+| Term | Value | Why |
+|---|---|---|
+| 0.85 | TPS546D24A efficiency | The data sheet curves at 5 V in and about 1 V out show roughly 88-90 % at 10-20 A. 0.85 is deliberately lower. |
+| 0.90 | NDP1415QF 15 V to 5 V efficiency | A typical synchronous buck at 5-6 A is 92-95 %. 0.90 is deliberately lower. |
+| 1.5 W | everything else on the board | ESP32-S3 with Wi-Fi, EMC2101, sensors, 3.3 V LDO loss. |
+| 12 V fallback | divider when VBUS is unknown | The 5 V buck does not run below about 12 V, so the real VBUS is higher and the real current lower. |
+
+The estimate is reported twice: raw (every 0.5 s) and as a 5-second moving average.
+
+Check against measurements on this hardware (core W measured by the regulator):
+
+| Point | Core | Estimated input | At 15 V |
+|---|---|---|---|
+| Stock 600 MHz / 1150 mV (AxeOS 18.8 W) | 13.8 W | 19.5 W | 1.30 A |
+| 600 / 1240 (other firmware) | 16.5 W | 23.1 W | 1.54 A |
+| 700 / 1250 (other firmware) | 20.0 W | 27.6 W | 1.84 A |
+| 800 / 1265 (other firmware) | 23.6 W | 32.3 W | 2.16 A |
+
+The other firmware showed its own "wall" estimates of 26-29 W, 32-33 W, and about 38 W (2.6 A) for the last three
+points. Those include losses outside this board (the fan, the adapter) and use that firmware's own model, which is
+not public. The gap is the estimator's main uncertainty: **assume the real board current may be up to about 15 %
+higher than shown until it is measured** with a USB-C power meter. The limits below are chosen with that margin.
+
+### Uncertainty, in short
+
+- No current sensor: every number is an estimate built on two assumed efficiencies.
+- The efficiency assumptions are conservative (lower than the data sheets), which pushes the estimate up.
+- TPS546 current readings have an offset of a few percent at light load.
+- The fan and the adapter's own losses are not on F1 and are not included, but they matter for the adapter.
+- Temperature: a hotter chip draws more current at the same settings. The limiter measures, so it follows this.
+
+## The limits
+
+| Limit | Default | Behaviour |
+|---|---|---|
+| Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz; repeats every 8 s while still above. Back up one step after 60 s below limit - 0.15 A. |
+| User setting | 1.0 to 2.0 A freely; up to **2.25 A** (75 % of the fuse) only with the beyond-spec acknowledgement | PATCH `inputCurrentLimitMa`, plus `inputBeyondSpecAck: 1` above 2000 |
+| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1100 mV). If it is still above 2.5 A 2 s later, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
+| Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. |
+| Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip. |
+| Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. The preset step-down on chip/VR temperature stays as before. |
+| TPS546 current warn/fault | 35 A / 40 A | Unchanged (regulator protection). |
+| Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1150 mV) until they are valid again for 30 s. |
+| Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. |
+
+The limiter never changes your saved settings. It caps what is applied, and the UI shows both the set and the
+effective frequency (`frequency` and `frequencyEffective`). A new manual setting or preset drops the cap and the
+limiter checks the new setting from scratch.
+
+## Presets
+
+Every preset's estimated input current is at or below **1.8 A**, leaving room under the 2.0 A limit. Estimates scale
+the measured stock point by f x V² and add 10 % (which also covers the reference points above). **To be confirmed on
+hardware** with `tools/validate_power_presets.sh`.
+
+| Preset | Frequency | Voltage | Fan at least | Hashrate (est.) | AxeOS power (est.) | Core with margin | Input at 15 V (est.) |
+|---|---|---|---|---|---|---|---|
+| Quiet | 525 MHz | 1100 mV | Light | 1.07 TH/s | 16.0 W | 12.2 W | 1.16 A |
+| Stock | 600 MHz | 1150 mV | Light | 1.22 TH/s | 18.8 W (measured) | 15.2 W | 1.42 A |
+| Performance | 625 MHz | 1175 mV | Medium | 1.28 TH/s | 20.0 W | 16.5 W | 1.54 A |
+| Max | 675 MHz | 1225 mV | Turbo | 1.38 TH/s | 22.6 W | 19.4 W | 1.79 A |
+
+Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. The former Max (700 MHz /
+1250 mV, measured at 20 W core, about 1.84 A) and Performance (650 / 1200) were lowered to fit 1.8 A.
+
+With the VBUS reading missing (12 V assumed) Max would read 2.24 A and be limited: that is intended.
+
+## API
+
+`/api/system/info` (and the live websocket): `inputPowerEstimate`, `inputCurrentEstimate` (5 s average),
+`inputPowerEstimateRaw`, `inputCurrentEstimateRaw`, `inputEstimateValid`, `inputEstimateVbus`,
+`inputEstimateVbusAssumed`, `corePowerMeasured`, `inputCurrentLimit`, `inputCurrentLimitMa`,
+`inputCurrentLimitDefault`, `inputCurrentLimitSpec`, `inputCurrentLimitMax`, `inputCurrentTrip`, `inputFuseRating`,
+`powerLimiterState` (`idle`, `startup`, `ok`, `limiting`, `tripped`, `sensor-fallback`, `latched`),
+`frequencyEffective`, `coreVoltageEffective`, `powerLimiterFreqCap`, `powerLimiterPaused`, `powerLimiterStepDowns`,
+`powerLimiterTrips`, `powerLimiterLastEvent`, `powerLimiterLastReason`, `powerLimiterLastEventAgeS`,
+`powerLimiterHoldoffS`.
+
+`GET /api/bitair/power`: the same plus the model constants and the last 10 limiter events.
+`POST /api/bitair/power-clear`: clears a trip or latch.
+
+## Code and tests
+
+- `main/bitair/bitair_power.c`: estimator and limiter state machine, no ESP-IDF dependencies.
+- `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
+- `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
+  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A.
+
+## On-device validation
+
+`tools/validate_power_presets.sh <device-ip>` steps through every preset (about 3 minutes each), logs hashrate, core
+power, the input estimate, chip and VR temperatures, limiter state, and step-downs to a CSV, and returns to Stock if
+the input estimate passes 2.0 A or the chip 67 °C. Run it with a USB-C power meter between the adapter and the unit
+to measure the real input current next to the estimate.

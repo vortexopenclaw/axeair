@@ -46,6 +46,7 @@
 #include "cjson_utils.h"
 #include "utils.h"
 #include "bitair.h"
+#include "bitair_ota.h"
 
 static const char * TAG = "http_server";
 static const char * CORS_TAG = "CORS";
@@ -1667,6 +1668,12 @@ esp_err_t POST_WWW_update(httpd_req_t * req)
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
     }
 
+    // Bitair builds embed the web UI and never write the www partition.
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        HTTP_send_json_error(req, "403 Forbidden", "Not used on Bitair builds: the web UI is embedded in esp-miner.bin");
+        return ESP_FAIL;
+    }
+
     wifi_mode_t mode;
     esp_wifi_get_mode(&mode);
     if (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA)
@@ -1751,6 +1758,11 @@ esp_err_t POST_OTA_update(httpd_req_t * req)
 {
     if (is_network_allowed(req) != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
+    }
+
+    // Bitair: only images of this firmware, stock-copy slot policy, software trial (main/bitair/bitair_ota.c)
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        return bitair_ota_upload(req, GLOBAL_STATE);
     }
 
     wifi_mode_t mode;
@@ -1858,7 +1870,7 @@ esp_err_t start_rest_server(GlobalState * global_state)
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8192;
     config.max_open_sockets = 20;
-    config.max_uri_handlers = 26; // +1 for /api/bitair/*
+    config.max_uri_handlers = 27; // +2 for GET/POST /api/bitair/*
     config.close_fn = websocket_close_fn;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;

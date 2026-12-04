@@ -21,6 +21,8 @@
 
 #include "sdkconfig.h"
 #include "bitair_settings.h"
+#include "bitair_project.h"
+#include "bitair_power.h"
 
 #define NVS_CONFIG_NAMESPACE "main"
 #define NVS_STR_LIMIT (4000 - 1) // See nvs_set_str
@@ -164,6 +166,10 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_WEATHER_PLACE]                         = {.nvs_key_name = "wx_place",        .type = TYPE_STR,   .default_value = {.str = ""},                                          .rest_name = "weatherPlace",                       .min = 0,  .max = 63},
     [NVS_CONFIG_UNIT_TEMP]                             = {.nvs_key_name = "unit_temp",       .type = TYPE_STR,   .default_value = {.str = "c"},                                         .rest_name = "unitTemp",                           .min = 1,  .max = 1},
     [NVS_CONFIG_UNIT_WIND]                             = {.nvs_key_name = "unit_wind",       .type = TYPE_STR,   .default_value = {.str = "kmh"},                                       .rest_name = "unitWind",                           .min = 2,  .max = 3},
+    // Update repository (owner/repo on GitHub), default from Kconfig BITAIR_UPDATE_REPO
+    [NVS_CONFIG_UPDATE_REPO]                           = {.nvs_key_name = "update_repo",     .type = TYPE_STR,   .default_value = {.str = BITAIR_UPDATE_REPO_DEFAULT},                  .rest_name = "updateRepo",                         .min = 3,  .max = 100},
+    // Sustained input current limit in mA (above 2000 needs inputBeyondSpecAck, docs/power-safety.md)
+    [NVS_CONFIG_INPUT_CURRENT_LIMIT]                   = {.nvs_key_name = "in_cur_lim_ma",   .type = TYPE_U16,   .default_value = {.u16 = BITAIR_INPUT_LIMIT_DEFAULT_MA},              .rest_name = "inputCurrentLimitMa",                .min = BITAIR_INPUT_LIMIT_MIN_MA, .max = BITAIR_INPUT_LIMIT_MAX_MA},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)

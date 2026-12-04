@@ -30,8 +30,11 @@ source stays available.
 3. Optional: add the secret **`PRIVACY_PATTERNS`** with your personal patterns (one regex per line, like
    `.privacy-patterns.local`). CI then checks them too, without publishing them.
 4. Settings > Actions > General: allow GitHub Actions, and set workflow permissions to "Read and write".
-5. Replace `OWNER/REPO` in `.github/ISSUE_TEMPLATE/config.yml`.
-6. Tag the first release: `git tag -a v2.15.4-air.1 -m "ESP-Miner Air v2.15.4-air.1" && git push origin v2.15.4-air.1`.
+5. `.github/ISSUE_TEMPLATE/config.yml` points to `vortexopenclaw/axeair`; change it if the repository differs.
+6. Tag the first release: `git tag -a v2.15.4-air.1 -m "AxeAir v2.15.4-air.1" && git push origin v2.15.4-air.1`.
+7. The repository must match `CONFIG_BITAIR_UPDATE_REPO` (default `vortexopenclaw/axeair`), because the Update page
+   of installed units checks that repository's releases. Each release must keep the asset names `esp-miner.bin` and
+   `SHA256SUMS` (see [docs/updates.md](docs/updates.md)). Renaming is described in [docs/naming.md](docs/naming.md).
 
 ## Recommended GitHub settings
 

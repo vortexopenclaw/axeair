@@ -88,16 +88,54 @@ def bitair_info(heatbit_on, configured):
 PRESETS = {
     "presets": [
         {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1100, "minFanMode": "silent",
-         "expectedPowerW": 15.0, "expectedHashrate": 1071, "beyondSpec": False},
+         "expectedPowerW": 16.0, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 12.2, "expectedInputA": 1.16},
         {"id": "stock", "label": "Stock", "frequency": 600, "coreVoltage": 1150, "minFanMode": "silent",
-         "expectedPowerW": 18.8, "expectedHashrate": 1224, "beyondSpec": False},
-        {"id": "performance", "label": "Performance", "frequency": 650, "coreVoltage": 1200, "minFanMode": "auto",
-         "expectedPowerW": 22.2, "expectedHashrate": 1326, "beyondSpec": False},
-        {"id": "max", "label": "Max", "frequency": 700, "coreVoltage": 1250, "minFanMode": "turbo",
-         "expectedPowerW": 25.9, "expectedHashrate": 1428, "beyondSpec": True},
+         "expectedPowerW": 18.8, "expectedHashrate": 1224, "beyondSpec": False, "expectedCoreW": 15.2, "expectedInputA": 1.42},
+        {"id": "performance", "label": "Performance", "frequency": 625, "coreVoltage": 1175, "minFanMode": "auto",
+         "expectedPowerW": 20.0, "expectedHashrate": 1275, "beyondSpec": False, "expectedCoreW": 16.5, "expectedInputA": 1.54},
+        {"id": "max", "label": "Max", "frequency": 675, "coreVoltage": 1225, "minFanMode": "turbo",
+         "expectedPowerW": 22.6, "expectedHashrate": 1377, "beyondSpec": True, "expectedCoreW": 19.4, "expectedInputA": 1.79},
     ],
-    "specPowerW": 25, "stepDownChipTemp": 67, "stepDownVrTemp": 80, "powerLimitMax": 30,
+    "specPowerW": 25, "specChipW": 17, "stepDownChipTemp": 67, "stepDownVrTemp": 80, "powerLimitMax": 30,
+    "presetTargetA": 1.8, "inputLimitDefaultA": 2.0, "inputLimitMaxA": 2.25, "inputTripA": 2.5,
 }
+
+
+def power_fields(info):
+    """Input power estimate like main/bitair/bitair_power.c (f * V^2 from the stock point)."""
+    f, mv = float(info.get("frequency", 600)), float(info.get("coreVoltage", 1150))
+    core = 13.8 * (f / 600) * (mv / 1150) ** 2 * random.uniform(0.98, 1.02)
+    p_in = core / 0.85 / 0.90 + 1.5
+    vbus = 15.0
+    limit = info.get("inputCurrentLimitMa", 2000) / 1000
+    return {
+        "inputEstimateValid": 1, "inputPowerEstimate": round(p_in, 2), "inputCurrentEstimate": round(p_in / vbus, 3),
+        "inputPowerEstimateRaw": round(p_in, 2), "inputCurrentEstimateRaw": round(p_in / vbus, 3),
+        "inputEstimateVbus": vbus, "inputEstimateVbusAssumed": 0, "corePowerMeasured": round(core, 2),
+        "inputCurrentLimit": limit, "inputCurrentLimitMa": int(limit * 1000), "inputCurrentLimitDefault": 2.0,
+        "inputCurrentLimitSpec": 2.0, "inputCurrentLimitMax": 2.25, "inputCurrentTrip": 2.5, "inputFuseRating": 3.0,
+        "powerLimiterState": "ok", "frequencyEffective": f, "coreVoltageEffective": int(mv), "powerLimiterFreqCap": 0,
+        "powerLimiterPaused": 0, "powerLimiterStepDowns": 0, "powerLimiterTrips": 0, "powerLimiterLastEvent": "none",
+        "powerLimiterLastReason": "none", "powerLimiterLastEventAgeS": -1, "powerLimiterHoldoffS": 0,
+        "power": round(core + 5, 2),
+    }
+
+
+OTA = {
+    "projectName": "AxeAir", "updateRepo": "vortexopenclaw/axeair", "updateRepoDefault": "vortexopenclaw/axeair",
+    "otaTarget": "ota_1", "otaTargetHoldsStock": 1, "otaTargetVersion": "0.0.38", "otaStockFallback": "factory",
+    "otaPolicy": "replace-stock-ack-required", "stockSlot": "ota_1", "stockVersion": "0.0.38",
+    "otaTrialState": "none", "otaTrialVersion": "", "otaTrialPrev": "", "otaTrialReason": "", "otaTrialCrashes": 0,
+    "otaTrialHealthyS": 0, "otaTrialHoldS": 600, "otaTrialDeadlineS": -1,
+}
+OTA_SLOTS = [
+    {"label": "factory", "kind": "stock", "project": "bitair-miner", "version": "0.0.30", "verified": True,
+     "running": False, "otaTarget": False},
+    {"label": "ota_0", "kind": "ours", "project": "esp-miner", "version": "v2.15.4-air.1", "verified": True,
+     "running": True, "otaTarget": False},
+    {"label": "ota_1", "kind": "stock", "project": "bitair-miner", "version": "0.0.38", "verified": True,
+     "running": False, "otaTarget": True},
+]
 
 
 def history():
@@ -120,6 +158,8 @@ class State:
         self.bitair = board == "bitair"
         if self.bitair:
             self.info.update(bitair_info(heatbit_on, configured))
+            self.info.update(OTA)
+            self.info["inputCurrentLimitMa"] = 2000
         empty = not configured
         self.endpoints = {
             "heatbitApiUrl": "" if empty else "https://api.example.invalid",
@@ -153,7 +193,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/system/info":
             info = dict(st.info)
             info["uptimeSeconds"] = int(time.time() - START) + 3600
-            info["hashRate"] = round(1200 + random.uniform(-25, 25), 1)
+            info["hashRate"] = round(info.get("frequency", 600) * 2.0 + random.uniform(-25, 25), 1)
+            if st.bitair:
+                info.update(power_fields(info))
             return self.send_json(info)
         if path == "/api/system/asic":
             return self.send_json({"ASICModel": "BM1370", "deviceModel": "Gamma", "swarmColor": "blue", "asicCount": 1,
@@ -174,6 +216,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(history())
             if what == "presets":
                 return self.send_json(PRESETS)
+            if what == "power":
+                return self.send_json(dict(power_fields(st.info), effVr=0.85, effBuck=0.90, overheadW=1.5,
+                                           vbusFallbackV=12.0, presetTargetA=1.8, events=[]))
+            if what == "ota":
+                return self.send_json(dict(OTA, slots=OTA_SLOTS))
             if what == "heatbit":
                 return self.send_json(dict(st.endpoints, heatbitConfigured=st.info.get("heatbitConfigured", 0),
                                            heatbitMqttConfigured=st.info.get("heatbitMqttConfigured", 0)))
@@ -192,6 +239,9 @@ class Handler(BaseHTTPRequestHandler):
                 st.info[k] = v
         if st.bitair and "ocPreset" in body:
             st.info["ocPresetActive"] = body["ocPreset"]
+            for p in PRESETS["presets"]:
+                if p["id"] == body["ocPreset"]:
+                    st.info["frequency"], st.info["coreVoltage"] = p["frequency"], p["coreVoltage"]
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()

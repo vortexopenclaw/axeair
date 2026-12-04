@@ -4,16 +4,21 @@ Bitair only. **Settings > Performance presets** offers four presets. Each sets t
 and a minimum fan mode. Manual frequency and core voltage stay available in the regular AxeOS form below the presets,
 exactly as in AxeOS. Changing them by hand switches the preset to **Custom**.
 
-| Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Expected core power |
-|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1100 mV | Light | about 1.07 TH/s | about 15 W |
-| Stock | 600 MHz | 1150 mV | Light | about 1.22 TH/s | about 19 W |
-| Performance | 650 MHz | 1200 mV | Medium | about 1.33 TH/s | about 22 W |
-| Max (beyond spec) | 700 MHz | 1250 mV | Turbo | about 1.43 TH/s | about 26 W |
+| Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
+|---|---|---|---|---|---|---|
+| Quiet | 525 MHz | 1100 mV | Light | about 1.07 TH/s | about 16 W | 1.16 A |
+| Stock | 600 MHz | 1150 mV | Light | about 1.22 TH/s | about 19 W | 1.42 A |
+| Performance | 625 MHz | 1175 mV | Medium | about 1.28 TH/s | about 20 W | 1.54 A |
+| Max (beyond spec) | 675 MHz | 1225 mV | Turbo | about 1.38 TH/s | about 23 W | 1.79 A |
 
-"Core power" is the power AxeOS shows, which is also what the Heatbit app shows as miner consumption. Heatbit's spec
-for the unit is 25 W. Max is above it, so the UI marks it and asks for confirmation, and the API refuses
-`{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`.
+"Power in AxeOS" is the power AxeOS shows (regulator output plus a fixed 5 W), which is also what the Heatbit app
+shows as miner consumption. The input current is the estimated current from the 15 V input with a 10 % margin; every
+preset stays at or below 1.8 A, under the 2.0 A input limit (see [power-safety.md](power-safety.md)). All values are
+estimates to be confirmed on hardware with `tools/validate_power_presets.sh`.
+
+Heatbit's spec is 25 W total and 17 W for the mining chip. Max is above the chip spec, so the UI marks it and asks for
+confirmation, and the API refuses `{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`. Max and
+Performance were lowered from 700/1250 and 650/1200 so that no preset relies on beyond-spec input power.
 
 ## Where the numbers come from
 
@@ -22,7 +27,7 @@ for the unit is 25 W. Max is above it, so the UI marks it and asks for confirmat
 - Power estimates scale the measured stock point by frequency times voltage squared.
 - Reference measurements from another firmware on the same hardware: 700 MHz and 1250 mV ran at 1.43 TH/s with the
   regulator at 63 to 65 °C. 800 MHz and 1265 mV ran at 1.62 TH/s with the regulator at 73 °C and about 38 W at the
-  wall, close to the 3 A input fuse at 15 V. That is why Max stops at 700 MHz.
+  wall, close to the 3 A input fuse at 15 V. Max now stops at 675 MHz / 1225 mV to keep the input at 1.8 A or less.
 
 Your unit may differ. Watch the temperatures after you change presets.
 
@@ -37,6 +42,8 @@ All upstream and Bitair safety rules stay on with every preset:
   preset to Custom.
 - The fan output stays capped at the hardware maximum (register 0x2F, about 75 % PWM).
 - The TPS546 current limits (35 A warning, 40 A fault) are unchanged.
+- The input power limiter (2.0 A sustained, 2.5 A hard trip) applies on top, to presets and manual settings alike.
+  See [power-safety.md](power-safety.md).
 
 ## Automatic step-down
 
