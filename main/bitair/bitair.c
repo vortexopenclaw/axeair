@@ -1168,7 +1168,7 @@ void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE)
 
     cJSON_AddFloatToObject(root, "inputVoltageVbus", s_state.vbus_v);
 
-    // Formaldehyde: TPM300A word 2 / 1000, the scale the stock firmware uses (unverified).
+    // Formaldehyde: TPM300A word 2 / 1000, the scale the stock firmware uses.
     cJSON_AddFloatToObject(root, "airCH2O", air ? s_state.air_ch2o_raw / 1000.0f : -1.0f);
     cJSON_AddStringToObject(root, "airQuality",
                             bitair_air_quality_name(air ? bitair_air_quality(s_state.air_tvoc_raw / 1000.0f, s_state.air_co2)

@@ -22,8 +22,7 @@ everyday action (fan mode), and the Air page holds the rest, like AxeOS's Pool, 
   | Fair | TVOC above 0.6 mg/m³ or CO₂ above 1000 ppm |
   | Moderate | everything else |
 
-- **CO₂, TVOC, and formaldehyde** with rating bars. Formaldehyde uses the air sensor's third channel with the scale
-  the stock firmware uses. It is not verified against a reference meter.
+- **CO₂, TVOC, and formaldehyde** with rating bars.
 - **Room temperature and humidity** from the AHT20 sensor. The temperature follows the °C/°F setting.
 - **Purifier**: fan mode (Off, Light, Medium, Turbo, Manual, Temp target), manual speed (0 to 75 %, the hardware
   maximum), status tiles (fan output, the mode the purifier's own controls request, safety override, and VBUS

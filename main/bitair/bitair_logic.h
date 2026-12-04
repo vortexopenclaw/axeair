@@ -139,7 +139,7 @@ typedef struct {
 
 typedef struct {
     uint16_t tvoc_raw; // w1, TVOC in ug/m3 (stock firmware reports w1 / 1000 as mg/m3)
-    uint16_t ch2o_raw; // w2, formaldehyde raw (unverified scale)
+    uint16_t ch2o_raw; // w2, formaldehyde raw
     uint16_t co2_ppm;  // w3, CO2 equivalent in ppm
 } bitair_tpm300a_reading_t;
 
