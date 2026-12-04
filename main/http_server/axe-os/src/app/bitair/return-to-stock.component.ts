@@ -35,6 +35,11 @@ import { BitairInfo } from './bitair.models';
           <p class="text-sm mt-0">
             The Heatbit firmware has no local web page. Coming back to {{ name }} needs USB (see the README).
           </p>
+          <p class="text-sm mt-0 text-red-500" data-testid="rts-efuse-warning">
+            Don't let the Heatbit firmware install a Heatbit update. A production update can permanently burn an eFuse
+            key and encrypt the identity data in NVS. eFuses can't be reset, so after that {{ name }} can't run on this
+            unit again.
+          </p>
           <div class="flex gap-2">
             <button type="button" class="btn btn-danger" data-testid="rts-yes" [disabled]="busy" (click)="go()">Restart into Heatbit firmware</button>
             <button type="button" class="btn btn-secondary" (click)="confirming = false">Cancel</button>

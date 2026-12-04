@@ -38,6 +38,7 @@ describe('ReturnToStockComponent', () => {
     fixture.detectChanges();
     http.expectNone('/api/bitair/return-to-stock');
     expect(el.querySelector('[data-testid="rts-confirm"]')?.textContent).toContain('USB');
+    expect(el.querySelector('[data-testid="rts-efuse-warning"]')?.textContent).toContain('eFuse');
     (el.querySelector('[data-testid="rts-yes"]') as HTMLButtonElement).click();
     const req = http.expectOne('/api/bitair/return-to-stock');
     expect(req.request.body).toEqual({ confirm: 'return-to-stock' });

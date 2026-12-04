@@ -24,6 +24,7 @@
 #include "connect.h"
 #include "bitair_ota.h"
 #include "bitair_ota_logic.h"
+#include "bitair_lock.h"
 #include "bitair_project.h"
 
 static const char *TAG = "bitair_ota";
@@ -459,6 +460,11 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
         char v[8];
         return_to_stock = httpd_query_key_value(query, "returnToStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
         replace_stock = httpd_query_key_value(query, "replaceStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
+    }
+    if (bitair_lock_blocks_ota() && !return_to_stock) {
+        // The bootloader only starts signed images behind Secure Boot.
+        return fail(req, NULL, "409 Conflict",
+                    "Secure Boot is on in this chip's eFuses, so an unsigned AxeAir image would not start. Not installed");
     }
     uint8_t want_sha[32];
     bool check_sha = false;

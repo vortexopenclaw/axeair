@@ -180,6 +180,76 @@ static void make_frame(uint8_t f[9], uint16_t w1, uint16_t w2, uint16_t w3)
     f[8] = s;
 }
 
+// Purifier button changes within the 2 s rate limit are deferred, not lost.
+static void test_input_apply(void)
+{
+    const int64_t I = 2000000;
+    bitair_input_apply_t a;
+    bitair_fan_mode_t out;
+    bitair_input_apply_init(&a);
+    // First change: written at once.
+    out = BITAIR_FAN_UNKNOWN;
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_AUTO, BITAIR_FAN_SILENT, 10 * I, I, &out) == BITAIR_INPUT_APPLY_WRITE);
+    CHECK(out == BITAIR_FAN_AUTO);
+    // Second press 0.5 s later: deferred. The settings cache may still show the old mode.
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_TURBO, BITAIR_FAN_SILENT, 10 * I + 500000, I, &out) ==
+          BITAIR_INPUT_APPLY_DEFERRED);
+    CHECK(a.pending == BITAIR_FAN_TURBO);
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_AUTO, 10 * I + 1900000, I, &out) == BITAIR_INPUT_APPLY_NONE);
+    // After the interval: the deferred change is written (cache now shows our own write).
+    out = BITAIR_FAN_UNKNOWN;
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_AUTO, 11 * I, I, &out) == BITAIR_INPUT_APPLY_WRITE);
+    CHECK(out == BITAIR_FAN_TURBO && a.pending == BITAIR_FAN_UNKNOWN);
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_TURBO, 12 * I, I, &out) == BITAIR_INPUT_APPLY_NONE);
+    // The cache still lagging at the base value also counts as unchanged.
+    bitair_input_apply_init(&a);
+    bitair_input_apply_change(&a, BITAIR_FAN_AUTO, BITAIR_FAN_SILENT, 10 * I, I, &out);
+    bitair_input_apply_change(&a, BITAIR_FAN_TURBO, BITAIR_FAN_SILENT, 10 * I + 100000, I, &out);
+    out = BITAIR_FAN_UNKNOWN;
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_SILENT, 11 * I, I, &out) == BITAIR_INPUT_APPLY_WRITE && out == BITAIR_FAN_TURBO);
+    // Three quick presses: the newest one wins, the base stays the first one.
+    bitair_input_apply_init(&a);
+    bitair_input_apply_change(&a, BITAIR_FAN_AUTO, BITAIR_FAN_SILENT, 10 * I, I, &out);
+    bitair_input_apply_change(&a, BITAIR_FAN_TURBO, BITAIR_FAN_SILENT, 10 * I + 300000, I, &out);
+    bitair_input_apply_change(&a, BITAIR_FAN_OFF, BITAIR_FAN_AUTO, 10 * I + 600000, I, &out);
+    CHECK(a.base == BITAIR_FAN_SILENT && a.pending == BITAIR_FAN_OFF);
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_AUTO, 11 * I, I, &out) == BITAIR_INPUT_APPLY_WRITE && out == BITAIR_FAN_OFF);
+    // A web/app change made meanwhile wins: the pending change is dropped.
+    bitair_input_apply_init(&a);
+    bitair_input_apply_change(&a, BITAIR_FAN_AUTO, BITAIR_FAN_SILENT, 10 * I, I, &out);
+    bitair_input_apply_change(&a, BITAIR_FAN_TURBO, BITAIR_FAN_AUTO, 10 * I + 500000, I, &out);
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_MANUAL, 11 * I, I, &out) == BITAIR_INPUT_APPLY_SUPERSEDED);
+    CHECK(a.pending == BITAIR_FAN_UNKNOWN);
+    CHECK(bitair_input_apply_poll(&a, BITAIR_FAN_MANUAL, 12 * I, I, &out) == BITAIR_INPUT_APPLY_NONE);
+    // A later button press is applied normally again.
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_SILENT, BITAIR_FAN_MANUAL, 13 * I, I, &out) == BITAIR_INPUT_APPLY_WRITE &&
+          out == BITAIR_FAN_SILENT);
+    // "unknown" (and web-only modes) are never written and do not cancel a pending change.
+    bitair_input_apply_init(&a);
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_UNKNOWN, BITAIR_FAN_AUTO, 10 * I, I, &out) == BITAIR_INPUT_APPLY_IGNORED);
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_MANUAL, BITAIR_FAN_AUTO, 10 * I, I, &out) == BITAIR_INPUT_APPLY_IGNORED);
+    CHECK(a.last_write_us == 0);
+    bitair_input_apply_change(&a, BITAIR_FAN_AUTO, BITAIR_FAN_SILENT, 10 * I, I, &out);
+    bitair_input_apply_change(&a, BITAIR_FAN_TURBO, BITAIR_FAN_SILENT, 10 * I + 100000, I, &out);
+    CHECK(bitair_input_apply_change(&a, BITAIR_FAN_UNKNOWN, BITAIR_FAN_AUTO, 10 * I + 200000, I, &out) == BITAIR_INPUT_APPLY_IGNORED);
+    CHECK(a.pending == BITAIR_FAN_TURBO);
+    // Exhaustive: whatever is written is a real purifier mode.
+    for (int m = 0; m <= BITAIR_FAN_UNKNOWN; m++) {
+        for (int s = 0; s <= BITAIR_FAN_UNKNOWN; s++) {
+            bitair_input_apply_init(&a);
+            bitair_input_apply_change(&a, BITAIR_FAN_SILENT, BITAIR_FAN_OFF, 10 * I, I, &out);
+            out = BITAIR_FAN_UNKNOWN;
+            bitair_input_apply_action_t r = bitair_input_apply_change(&a, (bitair_fan_mode_t)m, (bitair_fan_mode_t)s, 10 * I + 1, I, &out);
+            if (r == BITAIR_INPUT_APPLY_WRITE) CHECK(0);
+            r = bitair_input_apply_poll(&a, (bitair_fan_mode_t)s, 12 * I, I, &out);
+            if (r == BITAIR_INPUT_APPLY_WRITE) {
+                CHECK(out != BITAIR_FAN_UNKNOWN && strcmp(bitair_fan_mode_name(out), "unknown") != 0);
+                CHECK(out <= BITAIR_FAN_TURBO);
+            }
+        }
+    }
+}
+
 static void test_tpm300a(void)
 {
     bitair_tpm300a_parser_t p;
@@ -857,6 +927,7 @@ int main(void)
     test_duty_classify();
     test_duty_from_edges();
     test_debounce();
+    test_input_apply();
     test_tpm300a();
     test_aht20();
     test_led();

@@ -64,6 +64,10 @@ def bitair_info(heatbit_on, configured):
     return {
         "purifierFanMode": "auto", "purifierManualFanPercent": 56, "purifierInputMode": "auto",
         "purifierInputDuty": 74.0, "purifierInputPeriodUs": 50.0, "purifierOffState": "none", "purifierOffPaused": 0,
+        "chipLockState": "unlocked", "chipLockReason": "none", "chipLocked": 0, "chipSecureBoot": 0,
+        "chipFlashEncryption": 0, "chipNvsKey": 0, "chipNvsKeyBlock": -1, "chipNvsState": "plain",
+        "chipLockMessage": "Chip unlocked: Secure Boot and Flash Encryption are off.", "chipLockBlocksMining": 0,
+        "chipLockBlocksUpdates": 0,
         "fanDutyReg": 35, "fanPercent": 55.6,
         "fanMaxPercent": 74.6, "fanOverride": "none", "fanTach": 0, "airSensorOk": 1, "airCO2": 642,
         "airTVOC": 0.184, "airCH2O": 0.012, "airQuality": "moderate", "roomTemp": 21.4, "roomHumidity": 41.0,

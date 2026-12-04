@@ -313,8 +313,12 @@ static void test_limiter_hard_trip(void)
     CHECK(bitair_limiter_effective_mv(&s.l, 1200) == BITAIR_LIM_TRIP_MV);
     CHECK(bitair_limiter_effective_mhz(&s.l, 500) == 500.0f);   // never raises
     CHECK(!bitair_limiter_wants_pause(&s.l));
-    // Still above the trip level at Quiet for 2 s more: pause mining.
+    // Still above the trip level while the step-down settles: no escalation yet.
     sim_run(&s, 2500 * MS, true, 2.6f);
+    CHECK(s.pauses == 0);
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+    // Still above it after the settle time plus the 2 s hold: pause mining.
+    sim_run(&s, 8 * S, true, 2.6f);
     CHECK(s.pauses == 1);
     CHECK(bitair_limiter_wants_pause(&s.l));
     CHECK(s.l.state == BITAIR_LIM_TRIPPED);
@@ -392,6 +396,101 @@ static void test_limiter_floor_pause(void)
     CHECK(s.steps == 2);                 // 450 -> 425 -> 400
     CHECK(s.pauses == 1);
     CHECK(bitair_limiter_wants_pause(&s.l));
+}
+
+// A recoverable trip must not become a pause just because the current is
+// still falling while the frequency ramps down to Quiet.
+static void test_limiter_trip_escalation_settles(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    sim_run(&s, 31 * S, true, 1.5f);
+    // Trip after the 2 s hold.
+    for (int i = 0; i < 40 && s.trips == 0; i++) sim_step(&s, true, 2.7f, 18.0f);
+    CHECK(s.trips == 1);
+    int64_t trip_t = s.l.trip_at_us;
+    CHECK(trip_t != 0);
+    // The current stays above the trip level for most of the settle time.
+    while (s.t < trip_t + BITAIR_LIM_STEP_SETTLE_US - 500 * MS) sim_step(&s, true, 2.7f, 18.0f);
+    CHECK(s.pauses == 0 && s.latches == 0);
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+    // Then it falls below the trip level: capped at Quiet, never paused.
+    sim_run(&s, 60 * S, true, 1.2f);
+    CHECK(s.pauses == 0);
+    CHECK(s.l.trip_active && !bitair_limiter_wants_pause(&s.l));
+    CHECK(s.l.state == BITAIR_LIM_TRIPPED);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == BITAIR_LIM_TRIP_MHZ);
+    // The hold-off ends normally.
+    sim_run(&s, 10 * 60 * S, true, 1.2f);
+    CHECK(!s.l.trip_active && s.l.trip_at_us == 0);
+    CHECK(s.pauses == 0 && s.latches == 0);
+
+    // Short spikes during the settle time do not count toward the escalation hold.
+    sim_t s2;
+    sim_init(&s2, 2000, 675, 1225);
+    sim_run(&s2, 31 * S, true, 1.5f);
+    for (int i = 0; i < 40 && s2.trips == 0; i++) sim_step(&s2, true, 2.7f, 18.0f);
+    trip_t = s2.l.trip_at_us;
+    while (s2.t < trip_t + BITAIR_LIM_STEP_SETTLE_US) sim_step(&s2, true, 2.7f, 18.0f);
+    // 1.5 s more above the trip level after settling: still short of the hold.
+    sim_run(&s2, 1500 * MS, true, 2.7f);
+    CHECK(s2.pauses == 0);
+    sim_run(&s2, 1 * S, true, 2.7f);
+    CHECK(s2.pauses == 1);
+}
+
+// The trip and fallback caps sit on the measured voltage curve's safe side.
+static void test_limiter_trip_voltage(void)
+{
+    CHECK(BITAIR_LIM_TRIP_MV == bitair_curve_mv(BITAIR_LIM_TRIP_MHZ));
+    const bitair_preset_t *quiet = bitair_preset_get(0);
+    CHECK(quiet && quiet->frequency_mhz == BITAIR_LIM_TRIP_MHZ && quiet->core_voltage_mv == BITAIR_LIM_TRIP_MV);
+    const bitair_preset_t *stock = bitair_preset_get(1);
+    CHECK(stock && stock->frequency_mhz == BITAIR_LIM_FALLBACK_MHZ && stock->core_voltage_mv == BITAIR_LIM_FALLBACK_MV);
+    CHECK(BITAIR_LIM_FALLBACK_MV <= bitair_curve_mv(BITAIR_LIM_FALLBACK_MHZ));
+    // The trip cap never raises a lower request.
+    bitair_limiter_t l;
+    bitair_limiter_init(&l, 2000, 0);
+    l.trip_active = true;
+    CHECK(bitair_limiter_effective_mv(&l, 1225) == 1150);
+    CHECK(bitair_limiter_effective_mv(&l, 1100) == 1100);
+}
+
+// Over the limit even at 400 MHz, again and again: the floor pauses count as
+// trips and latch instead of restarting at full power forever.
+static void test_limiter_floor_pause_latches(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 450, 1300);
+    sim_run(&s, 31 * S, true, 1.0f);
+    for (int64_t end = s.t + 45 * 60 * S; s.t < end;) {
+        sim_step(&s, true, bitair_limiter_wants_pause(&s.l) ? 0.1f : 2.3f, 10.0f);
+    }
+    CHECK(s.pauses == BITAIR_LIM_TRIP_LATCH_COUNT - 1);
+    CHECK(s.latches == 1);
+    CHECK(s.l.latched);
+    CHECK(s.l.state == BITAIR_LIM_LATCHED);
+    CHECK(s.l.last_event == BITAIR_LIM_EV_LATCH);
+    CHECK(s.l.last_why == BITAIR_LIM_WHY_INPUT_CURRENT);
+    CHECK(s.l.trips == BITAIR_LIM_TRIP_LATCH_COUNT);
+    // Stays paused until cleared.
+    sim_run(&s, 2 * 3600 * S, true, 0.1f);
+    CHECK(bitair_limiter_wants_pause(&s.l));
+    CHECK(s.latches == 1);
+    CHECK(bitair_limiter_clear(&s.l, s.t));
+    CHECK(!bitair_limiter_wants_pause(&s.l));
+
+    // Floor pauses and hard trips share the latch count.
+    sim_t s2;
+    sim_init(&s2, 2000, 450, 1300);
+    sim_run(&s2, 31 * S, true, 1.0f);
+    sim_run(&s2, 60 * S, true, 2.3f);           // floor pause 1
+    CHECK(s2.pauses == 1 && s2.latches == 0);
+    sim_run(&s2, 11 * 60 * S, true, 1.0f);      // resumes
+    CHECK(!bitair_limiter_wants_pause(&s2.l));
+    sim_run(&s2, 31 * S, true, 1.0f);
+    sim_run(&s2, 2500 * MS, true, 2.7f);        // hard trip 2
+    CHECK(s2.trips == 1 && s2.latches == 0);
 }
 
 static void test_limit_settings(void)
@@ -616,6 +715,9 @@ int main(void)
     test_limiter_trip_latch();
     test_limiter_sensor_failure();
     test_limiter_floor_pause();
+    test_limiter_floor_pause_latches();
+    test_limiter_trip_escalation_settles();
+    test_limiter_trip_voltage();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();

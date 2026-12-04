@@ -221,6 +221,61 @@ bitair_input_event_t bitair_input_debounce_feed(bitair_input_debounce_t *d, bita
     return BITAIR_INPUT_EVENT_CHANGED;
 }
 
+void bitair_input_apply_init(bitair_input_apply_t *a)
+{
+    a->last_write_us = 0;
+    a->written = BITAIR_FAN_UNKNOWN;
+    a->pending = BITAIR_FAN_UNKNOWN;
+    a->base = BITAIR_FAN_UNKNOWN;
+}
+
+static bool input_mode_writable(bitair_fan_mode_t m)
+{
+    // The purifier input only ever requests off/silent/auto/turbo.
+    return m == BITAIR_FAN_OFF || m == BITAIR_FAN_SILENT || m == BITAIR_FAN_AUTO || m == BITAIR_FAN_TURBO;
+}
+
+static bitair_input_apply_action_t input_write(bitair_input_apply_t *a, bitair_fan_mode_t m, int64_t now_us,
+                                               bitair_fan_mode_t *out)
+{
+    a->last_write_us = now_us != 0 ? now_us : 1;
+    a->written = m;
+    a->pending = BITAIR_FAN_UNKNOWN;
+    a->base = BITAIR_FAN_UNKNOWN;
+    if (out) *out = m;
+    return BITAIR_INPUT_APPLY_WRITE;
+}
+
+bitair_input_apply_action_t bitair_input_apply_change(bitair_input_apply_t *a, bitair_fan_mode_t mode,
+                                                      bitair_fan_mode_t setting, int64_t now_us,
+                                                      int64_t min_interval_us, bitair_fan_mode_t *out)
+{
+    if (!input_mode_writable(mode)) return BITAIR_INPUT_APPLY_IGNORED;
+    if (a->last_write_us == 0 || now_us - a->last_write_us >= min_interval_us) {
+        return input_write(a, mode, now_us, out);
+    }
+    // Too soon: keep it. The base is the setting before the first deferred
+    // change, so a later web/app change can be told apart from our own.
+    if (a->pending == BITAIR_FAN_UNKNOWN) a->base = setting;
+    a->pending = mode;
+    return BITAIR_INPUT_APPLY_DEFERRED;
+}
+
+bitair_input_apply_action_t bitair_input_apply_poll(bitair_input_apply_t *a, bitair_fan_mode_t setting, int64_t now_us,
+                                                    int64_t min_interval_us, bitair_fan_mode_t *out)
+{
+    if (a->pending == BITAIR_FAN_UNKNOWN) return BITAIR_INPUT_APPLY_NONE;
+    if (a->last_write_us != 0 && now_us - a->last_write_us < min_interval_us) return BITAIR_INPUT_APPLY_NONE;
+    // The settings cache can lag our own write, so either value means nobody
+    // else changed the setting. Anything else is a newer web or app change.
+    if (setting != a->base && setting != a->written) {
+        a->pending = BITAIR_FAN_UNKNOWN;
+        a->base = BITAIR_FAN_UNKNOWN;
+        return BITAIR_INPUT_APPLY_SUPERSEDED;
+    }
+    return input_write(a, a->pending, now_us, out);
+}
+
 void bitair_tpm300a_parser_init(bitair_tpm300a_parser_t *p)
 {
     memset(p, 0, sizeof(*p));

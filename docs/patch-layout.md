@@ -9,7 +9,7 @@ only small hooks in upstream files.
 
 | Path | What |
 |---|---|
-| `main/bitair/` | Bitair board: purifier fan logic and safety rules, sensors, LED, VBUS, filter estimate, air history, presets and step-down, input power estimator and limiter (`bitair_power.*`), update policy, trial and return to stock (`bitair_ota*`), project name and update repository (`bitair_project.h`), settings validation, `/api/bitair/*` |
+| `main/bitair/` | Bitair board: purifier fan logic and safety rules, sensors, LED, VBUS, filter estimate, air history, presets and step-down, input power estimator and limiter (`bitair_power.*`), update policy, trial and return to stock (`bitair_ota*`), boot-time chip lock check (`bitair_lock*`, see [chip-lock.md](chip-lock.md)), project name and update repository (`bitair_project.h`), settings validation, `/api/bitair/*` |
 | `main/heatbit_cloud/` | Heatbit app link: protocol (ported, see NOTICE), runtime endpoints and allowlist, connection task |
 | `main/http_server/axe-os/src/app/bitair/` | Web UI: Air page, dashboard strip, presets, power limits, return to stock, update checks (SHA-256, image check), Heatbit app link settings, Open-Meteo client, and their tests |
 | `test/bitair_host/`, `test/heatbit_host/` | Host unit tests (no ESP-IDF needed) |

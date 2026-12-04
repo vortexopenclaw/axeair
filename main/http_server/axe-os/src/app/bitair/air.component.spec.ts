@@ -65,6 +65,28 @@ describe('AirComponent', () => {
     expect(el.querySelector('[data-testid="purifier-tiles"]')?.textContent).toContain('cooling down after Off');
   });
 
+  it('shows the chip lock state on the Air page', () => {
+    setup({ ...BITAIR, chipLockState: 'unlocked', chipLocked: 0, chipSecureBoot: 0, chipFlashEncryption: 0, chipNvsKey: 0,
+            chipNvsKeyBlock: -1, chipNvsState: 'plain', chipLockMessage: 'Chip unlocked' });
+    http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="chip-lock-state"]')?.textContent).toContain('Unlocked');
+    expect(el.querySelector('[data-testid="chip-secure-boot"]')?.textContent).toContain('Off');
+    expect(el.querySelector('[data-testid="chip-nvs-state"]')?.textContent).toContain('Not encrypted');
+    expect(el.querySelector('[data-testid="air-chip-locked"]')).toBeNull();
+  });
+
+  it('warns when the chip is locked', () => {
+    setup({ ...BITAIR, chipLockState: 'locked', chipLocked: 1, chipLockReason: 'secure-boot', chipSecureBoot: 1,
+            chipFlashEncryption: 0, chipNvsKey: 1, chipNvsKeyBlock: 3, chipNvsState: 'plain',
+            chipLockMessage: 'Secure Boot is on in this chip\'s eFuses.' });
+    http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="chip-lock-state"]')?.textContent).toContain('Locked');
+    expect(el.querySelector('[data-testid="chip-nvs-key"]')?.textContent).toContain('block 3');
+    expect(el.querySelector('[data-testid="air-chip-locked"]')?.textContent).toContain('Secure Boot is on');
+  });
+
   it('keeps the Heatbit app section collapsed and locked until it is set up', async () => {
     setup(BITAIR);
     http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
@@ -125,6 +147,21 @@ describe('BitairSummaryComponent', () => {
     fixture.componentInstance.info = { ...BITAIR } as any;
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="summary-purifier-off"]')).toBeNull();
+  });
+
+  it('shows a locked chip in the Air strip', () => {
+    TestBed.configureTestingModule({
+      imports: [BitairSummaryComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+    });
+    const fixture = TestBed.createComponent(BitairSummaryComponent);
+    fixture.componentInstance.info = { ...BITAIR, chipLocked: 1, chipLockMessage: 'Flash Encryption is on' } as any;
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="summary-chip-locked"]')?.textContent).toContain('Flash Encryption is on');
+    fixture.componentInstance.info = { ...BITAIR, chipLocked: 0 } as any;
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="summary-chip-locked"]')).toBeNull();
   });
 
   it('shows the room temperature in Fahrenheit when chosen', () => {

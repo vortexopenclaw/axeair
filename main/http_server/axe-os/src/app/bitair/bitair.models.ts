@@ -115,6 +115,18 @@ export interface BitairFields {
   powerLimiterLastReason?: string;
   powerLimiterLastEventAgeS?: number;
   powerLimiterHoldoffS?: number;
+  // Chip lock state read at boot (docs/chip-lock.md)
+  chipLockState?: 'unlocked' | 'locked' | 'nvs-encrypted';
+  chipLockReason?: string;      // none | secure-boot | flash-encryption | nvs-key | nvs-encrypted
+  chipLockMessage?: string;
+  chipLocked?: number;
+  chipSecureBoot?: number;
+  chipFlashEncryption?: number;
+  chipNvsKey?: number;          // an eFuse key block holds an NVS (HMAC) key
+  chipNvsKeyBlock?: number;
+  chipNvsState?: 'empty' | 'plain' | 'encrypted' | 'unknown';
+  chipLockBlocksMining?: number;
+  chipLockBlocksUpdates?: number;
 }
 
 export type PowerLimiterState = 'idle' | 'startup' | 'ok' | 'limiting' | 'tripped' | 'sensor-fallback' | 'latched';
@@ -182,6 +194,26 @@ export function frequencyLimitLabel(info?: Partial<BitairInfo> | null): string {
   const mhz = info.frequencyLimitMhz ?? 0;
   if (!(mhz > 0) || !info.frequencyLimitReason || info.frequencyLimitReason === 'none') return '';
   return `Limited to ${Math.round(mhz * 10) / 10} MHz (${frequencyLimitReasonLabel(info.frequencyLimitReason)})`;
+}
+
+// True when the firmware found Secure Boot, Flash Encryption or an NVS
+// encryption key in the eFuses and kept mining and the app link off.
+export function chipLocked(info?: Partial<BitairInfo> | null): boolean {
+  return !!info && info.chipLocked === 1;
+}
+
+export function chipLockLabel(info?: Partial<BitairInfo> | null): string {
+  if (!info || info.chipLockState === undefined) return 'Unknown';
+  return info.chipLocked === 1 ? 'Locked' : 'Unlocked';
+}
+
+export function chipNvsLabel(state?: string): string {
+  switch (state) {
+    case 'plain': return 'Not encrypted';
+    case 'empty': return 'Empty';
+    case 'encrypted': return 'Encrypted';
+    default: return 'Unknown';
+  }
 }
 
 export function limiterAlert(info?: Partial<BitairInfo> | null): boolean {

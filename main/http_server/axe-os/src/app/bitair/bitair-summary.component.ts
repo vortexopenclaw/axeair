@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { PurifierControlComponent } from './purifier-control.component';
 import { QualityPillComponent } from './quality-pill.component';
-import { BitairInfo, airQuality, formatRoomTemp, frequencyLimitLabel, limiterAlert, purifierOffDetail, purifierOffLabel } from './bitair.models';
+import { BitairInfo, airQuality, chipLocked, formatRoomTemp, frequencyLimitLabel, limiterAlert, purifierOffDetail, purifierOffLabel } from './bitair.models';
 
 // Compact Air strip above the dashboard grid (Bitair only). Full controls
 // live on the Air page.
@@ -12,6 +12,14 @@ import { BitairInfo, airQuality, formatRoomTemp, frequencyLimitLabel, limiterAle
   standalone: true,
   imports: [CommonModule, RouterModule, PurifierControlComponent, QualityPillComponent],
   template: `
+    @if (locked) {
+      <div class="card mb-3 power-alert" data-testid="summary-chip-locked">
+        <i class="pi pi-lock text-red-500 mr-2"></i>
+        <span class="font-medium">Chip locked.</span>
+        {{ info.chipLockMessage || 'Mining and the Heatbit app link are off on this unit.' }}
+        <a routerLink="/air" class="text-primary ml-1">Details</a>
+      </div>
+    }
     @if (alert) {
       <div class="card mb-3 power-alert" data-testid="summary-power-alert">
         <i class="pi pi-exclamation-triangle text-red-500 mr-2"></i>
@@ -57,6 +65,10 @@ import { BitairInfo, airQuality, formatRoomTemp, frequencyLimitLabel, limiterAle
 })
 export class BitairSummaryComponent {
   @Input() info!: BitairInfo;
+
+  get locked(): boolean {
+    return chipLocked(this.info);
+  }
 
   get alert(): boolean {
     return limiterAlert(this.info);

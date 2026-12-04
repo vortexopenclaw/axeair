@@ -177,6 +177,16 @@ static void record_trip(bitair_limiter_t *l, int64_t now)
     l->trips++;
 }
 
+// Latches (mining paused until the user clears it) once enough trips fall
+// inside the latch window. Returns true when it latched.
+static bool latch_if_repeated(bitair_limiter_t *l, int64_t now)
+{
+    if (recent_trips(l, now) < BITAIR_LIM_TRIP_LATCH_COUNT) return false;
+    l->latched = true;
+    l->pause = true;
+    return true;
+}
+
 bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_in_t *in)
 {
     const int64_t now = in->now_us;
@@ -203,6 +213,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         l->trip_until_us = 0;
         l->trip_active = false;
         l->trip_since_us = 0;
+        l->trip_at_us = 0;
         bool was_paused = l->pause;
         l->pause = false;
         filter_reset(l);
@@ -261,19 +272,22 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     filter_push(l, in->input_a, in->core_power_w);
     int64_t up = now - l->running_since_us;
 
-    // Hard trip on the raw value.
-    if (up >= BITAIR_LIM_TRIP_GRACE_US && in->input_a > l->trip_a) {
+    // Hard trip on the raw value. After a first-stage trip the frequency and
+    // voltage ramp down to Quiet and the regulator current follows slowly, so
+    // the escalation hold only starts once the step-down settle time is over.
+    bool trip_settling = l->trip_active && l->trip_at_us != 0 &&
+                         now - l->trip_at_us < BITAIR_LIM_STEP_SETTLE_US;
+    if (up >= BITAIR_LIM_TRIP_GRACE_US && in->input_a > l->trip_a && !trip_settling) {
         if (l->trip_since_us == 0) l->trip_since_us = now;
         if (now - l->trip_since_us >= BITAIR_LIM_TRIP_HOLD_US) {
-            l->trip_since_us = now;   // the next escalation needs another full hold
             if (!l->trip_active) {
                 record_trip(l, now);
                 l->trip_active = true;
+                l->trip_at_us = now;
+                l->trip_since_us = 0;     // the escalation needs its own full hold after the settle time
                 l->trip_until_us = now + BITAIR_LIM_TRIP_HOLDOFF_US;
                 l->over_since_us = 0;
-                if (recent_trips(l, now) >= BITAIR_LIM_TRIP_LATCH_COUNT) {
-                    l->latched = true;
-                    l->pause = true;
+                if (latch_if_repeated(l, now)) {
                     ev = emit(l, BITAIR_LIM_EV_LATCH, BITAIR_LIM_WHY_TRIP, now);
                 } else {
                     ev = emit(l, BITAIR_LIM_EV_TRIP, BITAIR_LIM_WHY_TRIP, now);
@@ -281,6 +295,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
             } else {
                 // Still above the trip level at Quiet: stop mining.
                 l->pause = true;
+                l->trip_since_us = 0;
                 l->trip_until_us = now + BITAIR_LIM_TRIP_HOLDOFF_US;
                 ev = emit(l, BITAIR_LIM_EV_PAUSE, BITAIR_LIM_WHY_TRIP, now);
             }
@@ -317,11 +332,19 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
             if (next < BITAIR_LIM_MIN_MHZ) {
                 // Over the limit even at the lowest frequency (very high
                 // voltage, or a fault): pause mining for the hold-off time.
+                // This counts as a trip, so repeated floor pauses latch
+                // instead of restarting at full power over and over.
                 record_trip(l, now);
                 l->pause = true;
                 l->trip_active = true;
+                l->trip_at_us = now;
+                l->trip_since_us = 0;
                 l->trip_until_us = now + BITAIR_LIM_TRIP_HOLDOFF_US;
-                ev = emit(l, BITAIR_LIM_EV_PAUSE, why, now);
+                if (latch_if_repeated(l, now)) {
+                    ev = emit(l, BITAIR_LIM_EV_LATCH, why, now);
+                } else {
+                    ev = emit(l, BITAIR_LIM_EV_PAUSE, why, now);
+                }
             } else {
                 l->cap_mhz = next;
                 l->steps++;
@@ -389,6 +412,7 @@ bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us)
     l->trip_active = false;
     l->trip_until_us = 0;
     l->trip_since_us = 0;
+    l->trip_at_us = 0;
     memset(l->trip_times, 0, sizeof(l->trip_times));
     l->running_since_us = 0;   // a fresh start-up grace
     filter_reset(l);

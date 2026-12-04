@@ -32,6 +32,7 @@
 #include "esp_ota_ops.h"
 #include "bitair.h"
 #include "bitair_ota.h"
+#include "bitair_lock.h"
 #ifdef CONFIG_HEATBIT_CLOUD
 #include "heatbit_cloud.h"
 #endif
@@ -99,6 +100,14 @@ void app_main(void)
     vTaskDelay(100 / portTICK_PERIOD_MS);
     // Init ADC
     ADC_init();
+
+    // Chip lock check (read only), before anything opens NVS: on a chip whose
+    // NVS was encrypted by Heatbit firmware, opening it as plain NVS would
+    // erase the device identity for good.
+    bitair_lock_check_early();
+    if (bitair_lock_blocks_nvs()) {
+        bitair_lock_halt();
+    }
 
     // initialize the ESP32 NVS
     if (nvs_config_init() != ESP_OK) {
@@ -193,7 +202,9 @@ void app_main(void)
         start_rest_server(&GLOBAL_STATE);
 #ifdef CONFIG_HEATBIT_CLOUD
         // Heatbit app link: idle (no network traffic) until heatbitLink is enabled.
-        if (GLOBAL_STATE.DEVICE_CONFIG.bitair && heatbit_cloud_start(&GLOBAL_STATE) != ESP_OK) {
+        if (GLOBAL_STATE.DEVICE_CONFIG.bitair && bitair_lock_blocks_mining()) {
+            ESP_LOGW(TAG, "Heatbit app link not started: the chip is locked");
+        } else if (GLOBAL_STATE.DEVICE_CONFIG.bitair && heatbit_cloud_start(&GLOBAL_STATE) != ESP_OK) {
             ESP_LOGE(TAG, "Heatbit app link failed to start");
         }
 #endif
@@ -225,6 +236,13 @@ void app_main(void)
 
     // Connected to WiFi: tear down the setup BLE service to free the radio.
     setup_ble_stop();
+
+    // Locked Bitair: no ASIC start and no pool connection. The web UI and the
+    // API stay up and show why (chipLock* in /api/system/info).
+    if (GLOBAL_STATE.DEVICE_CONFIG.bitair && bitair_lock_blocks_mining()) {
+        ESP_LOGE(TAG, "Mining not started: %s", bitair_lock_message(bitair_lock_get()));
+        return;
+    }
 
     queue_init(&GLOBAL_STATE.stratum_queue);
 

@@ -28,6 +28,7 @@
 #include "bitair_power.h"
 #include "bitair_ota.h"
 #include "bitair_ota_logic.h"
+#include "bitair_lock.h"
 #include "TPS546.h"
 #ifdef CONFIG_HEATBIT_CLOUD
 #include "heatbit_cloud.h"
@@ -626,7 +627,11 @@ static void limiter_poll(int64_t now)
         s_lim_log_head = (s_lim_log_head + 1) % LIM_LOG_LEN;
         if (s_lim_log_n < LIM_LOG_LEN) s_lim_log_n++;
     }
+    // Copy everything the log lines need before unlocking: other tasks
+    // (power-clear from httpd) change s_lim under the lock.
     float avg_a = s_lim.avg_a, raw_a = s_lim.raw_a, limit_a = s_lim.limit_a;
+    bitair_lim_why_t why = s_lim.last_why;
+    bool paused = bitair_limiter_wants_pause(&s_lim);
     xSemaphoreGive(s_lim_lock);
 
     if (th_ev != BITAIR_THERMAL_EV_NONE) {
@@ -645,12 +650,11 @@ static void limiter_poll(int64_t now)
         if (ev == BITAIR_LIM_EV_TRIP || ev == BITAIR_LIM_EV_PAUSE || ev == BITAIR_LIM_EV_LATCH ||
             ev == BITAIR_LIM_EV_SENSOR_FALLBACK) {
             ESP_LOGE(TAG, "Power limiter %s (%s): input %.2f A raw, %.2f A avg, limit %.2f A, trip %.2f A -> %.0f MHz %u mV%s",
-                     bitair_lim_event_name(ev), bitair_lim_why_name(s_lim.last_why), raw_a, avg_a, limit_a,
-                     BITAIR_INPUT_TRIP_MA / 1000.0f, eff, eff_mv,
-                     bitair_limiter_wants_pause(&s_lim) ? ", mining paused, fan stays on" : "");
+                     bitair_lim_event_name(ev), bitair_lim_why_name(why), raw_a, avg_a, limit_a,
+                     BITAIR_INPUT_TRIP_MA / 1000.0f, eff, eff_mv, paused ? ", mining paused, fan stays on" : "");
         } else {
             ESP_LOGW(TAG, "Power limiter %s (%s): input %.2f A avg, limit %.2f A -> %.0f MHz (requested %.0f MHz)",
-                     bitair_lim_event_name(ev), bitair_lim_why_name(s_lim.last_why), avg_a, limit_a, eff, in.req_mhz);
+                     bitair_lim_event_name(ev), bitair_lim_why_name(why), avg_a, limit_a, eff, in.req_mhz);
         }
     }
 }
@@ -668,6 +672,8 @@ void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv)
 
 bool bitair_power_wants_pause(void)
 {
+    // A locked chip never mines: keeps the core rail off and the ASIC in reset.
+    if (bitair_lock_blocks_mining()) return true;
     if (!s_lim_ready) return false;
     xSemaphoreTake(s_lim_lock, portMAX_DELAY);
     bool p = bitair_limiter_wants_pause(&s_lim);
@@ -782,11 +788,20 @@ static cJSON *power_json(void)
 // ---------------------------------------------------------------------------
 // Purifier task
 // ---------------------------------------------------------------------------
+static bitair_fan_mode_t fan_mode_setting(void)
+{
+    char *s = nvs_config_get_string(NVS_CONFIG_PURIFIER_FAN_MODE);
+    bitair_fan_mode_t m = bitair_fan_mode_from_name(s);
+    free(s);
+    return m;
+}
+
 static void bitair_task(void *pv)
 {
     bitair_input_debounce_t deb;
     bitair_input_debounce_init(&deb);
-    int64_t last_apply_us = 0;
+    bitair_input_apply_t apply;
+    bitair_input_apply_init(&apply);
     int64_t next_slow_us = 0;
     filter_init(esp_timer_get_time());
     history_init(esp_timer_get_time());
@@ -807,14 +822,36 @@ static void bitair_task(void *pv)
                 if (ev == BITAIR_INPUT_EVENT_BASELINE) {
                     ESP_LOGI(TAG, "Purifier input baseline: %s (duty %.1f%%, period %.1f us%s)",
                              name, s_state.input_duty, s_state.input_period_us, s_state.input_active ? "" : ", static");
-                } else if (now - last_apply_us < INPUT_APPLY_MIN_INTERVAL_US) {
-                    ESP_LOGW(TAG, "Purifier input changed to %s too quickly, not applied", name);
                 } else {
-                    // A purifier-side change is a user request; the latest change from
-                    // the purifier or the web UI wins.
-                    ESP_LOGI(TAG, "Purifier input requested fan mode %s (duty %.1f%%), applying", name, s_state.input_duty);
-                    nvs_config_set_string(NVS_CONFIG_PURIFIER_FAN_MODE, name);
-                    last_apply_us = now;
+                    // A purifier-side change is a user request. The latest change from
+                    // the purifier, the web UI or the app wins.
+                    bitair_fan_mode_t out = BITAIR_FAN_UNKNOWN;
+                    bitair_input_apply_action_t act = bitair_input_apply_change(
+                        &apply, deb.accepted, fan_mode_setting(), now, INPUT_APPLY_MIN_INTERVAL_US, &out);
+                    if (act == BITAIR_INPUT_APPLY_WRITE) {
+                        ESP_LOGI(TAG, "Purifier input requested fan mode %s (duty %.1f%%), applying", name,
+                                 s_state.input_duty);
+                        nvs_config_set_string(NVS_CONFIG_PURIFIER_FAN_MODE, bitair_fan_mode_name(out));
+                    } else if (act == BITAIR_INPUT_APPLY_DEFERRED) {
+                        ESP_LOGI(TAG, "Purifier input requested fan mode %s soon after the last change, applying shortly",
+                                 name);
+                    } else if (act == BITAIR_INPUT_APPLY_IGNORED) {
+                        ESP_LOGW(TAG, "Purifier input reads %s (duty %.1f%%), fan mode left unchanged", name,
+                                 s_state.input_duty);
+                    }
+                }
+            }
+            if (apply.pending != BITAIR_FAN_UNKNOWN) {
+                // Re-read the setting: a web or app change made meanwhile wins.
+                bitair_fan_mode_t out = BITAIR_FAN_UNKNOWN;
+                bitair_input_apply_action_t act =
+                    bitair_input_apply_poll(&apply, fan_mode_setting(), now, INPUT_APPLY_MIN_INTERVAL_US, &out);
+                if (act == BITAIR_INPUT_APPLY_WRITE) {
+                    ESP_LOGI(TAG, "Purifier input requested fan mode %s, applying the deferred change",
+                             bitair_fan_mode_name(out));
+                    nvs_config_set_string(NVS_CONFIG_PURIFIER_FAN_MODE, bitair_fan_mode_name(out));
+                } else if (act == BITAIR_INPUT_APPLY_SUPERSEDED) {
+                    ESP_LOGI(TAG, "Purifier input change dropped: the fan mode was changed from the web UI or app meanwhile");
                 }
             }
         }
@@ -1044,6 +1081,9 @@ void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE)
     cJSON_AddFloatToObject(root, "purifierInputPeriodUs", s_state.input_period_us);
     cJSON_AddStringToObject(root, "purifierOffState", bitair_off_phase_name((bitair_off_phase_t)s_state.off_phase));
     cJSON_AddNumberToObject(root, "purifierOffPaused", s_state.off_paused ? 1 : 0);
+
+    // Secure Boot / Flash Encryption / NVS encryption (bitair_lock.c)
+    bitair_lock_add_json(root);
 
     cJSON_AddNumberToObject(root, "fanDutyReg", s_state.fan_reg);
     cJSON_AddFloatToObject(root, "fanPercent", bitair_fan_reg_to_percent(s_state.fan_reg));

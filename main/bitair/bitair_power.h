@@ -57,9 +57,17 @@
 #define BITAIR_LIM_HYST_A               0.15f
 #define BITAIR_LIM_HYST_W               1.0f
 #define BITAIR_LIM_MIN_MHZ              400.0f
-#define BITAIR_LIM_TRIP_MHZ             525.0f  // Quiet preset
-#define BITAIR_LIM_TRIP_MV              1100
-#define BITAIR_LIM_FALLBACK_MHZ         600.0f  // Stock preset
+// Trip cap = the Quiet preset, 525 MHz at the measured curve voltage
+// (bitair_curve_mv(525) = 1150 mV). 525 MHz at 1100 mV hashed badly with a
+// high error rate, so the safe state must not undervolt. A host test keeps
+// this equal to the curve.
+#define BITAIR_LIM_TRIP_MHZ             525.0f
+#define BITAIR_LIM_TRIP_MV              1150
+// Sensor fallback = the Stock preset (600 MHz / 1150 mV). The curve asks for
+// 1200 mV at 600 MHz for clean hashing, but with the readings untrusted the
+// fallback keeps the lower, known power of the Stock preset. It only lowers
+// the voltage, it never raises it.
+#define BITAIR_LIM_FALLBACK_MHZ         600.0f
 #define BITAIR_LIM_FALLBACK_MV          1150
 
 // ---------------------------------------------------------------------------
@@ -147,7 +155,8 @@ typedef struct {
     int64_t over_since_us;
     int64_t below_since_us;
     int64_t last_step_us;
-    int64_t trip_since_us;
+    int64_t trip_since_us;     // raw current above the trip level since
+    int64_t trip_at_us;        // first-stage trip time (escalation waits for the step-down to settle)
     int64_t trip_until_us;
     int64_t bad_since_us;
     int64_t good_since_us;

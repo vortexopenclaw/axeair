@@ -18,7 +18,7 @@ import { BitairApiService } from './bitair-api.service';
 import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weatherIcon, weatherText } from './open-meteo.service';
 import {
   AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
-  airQuality, celsiusTo, formatRoomTemp, frequencyLimitLabel, isBitair, limiterAlert, limiterLabel, usAqiCategory
+  airQuality, celsiusTo, chipLockLabel, chipLocked, chipNvsLabel, formatRoomTemp, frequencyLimitLabel, isBitair, limiterAlert, limiterLabel, usAqiCategory
 } from './bitair.models';
 
 // US EPA breakpoints (2024) for the outdoor particulate bars.
@@ -61,6 +61,8 @@ const HISTORY_REFRESH_MS = 2 * 60 * 1000;
       font-size: .8rem; font-weight: 500; border: 1px solid var(--color-border-content); color: var(--color-text-secondary);
     }
     .status-pill.ok { color: #22c55e; border-color: color-mix(in srgb, #22c55e 45%, transparent); background: color-mix(in srgb, #22c55e 14%, transparent); }
+    .status-pill.bad { color: #ef4444; border-color: color-mix(in srgb, #ef4444 45%, transparent); background: color-mix(in srgb, #ef4444 14%, transparent); }
+    .lock-alert { border: 1px solid color-mix(in srgb, #ef4444 50%, transparent); }
     .status-pill.warn { color: #eab308; border-color: color-mix(in srgb, #eab308 45%, transparent); background: color-mix(in srgb, #eab308 14%, transparent); }
   `]
 })
@@ -68,6 +70,9 @@ export class AirComponent implements OnInit, OnDestroy {
   public readonly limiterAlert = limiterAlert;
   public readonly limiterLabel = limiterLabel;
   public readonly frequencyLimitLabel = frequencyLimitLabel;
+  public readonly chipLocked = chipLocked;
+  public readonly chipLockLabel = chipLockLabel;
+  public readonly chipNvsLabel = chipNvsLabel;
 
   public info$: Observable<BitairInfo>;
   public tab: 'indoor' | 'outdoor' = 'indoor';

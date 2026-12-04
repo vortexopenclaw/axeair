@@ -10,6 +10,13 @@
       <app-segmented class="w-64" [options]="tabs" [value]="tab" ariaLabel="Indoor or outdoor" (valueChange)="setTab($event)" />
     </div>
 
+    @if (chipLocked(info)) {
+      <div class="card lock-alert" data-testid="air-chip-locked">
+        <i class="pi pi-lock text-red-500 mr-2"></i>
+        <span class="font-medium">Chip locked.</span> {{ info.chipLockMessage }}
+      </div>
+    }
+
     @if (tab === 'indoor') {
       <!-- Overall status -->
       @let q = quality(info);
@@ -186,6 +193,32 @@
           </div>
           <p class="text-xs text-secondary mt-3 mb-0">The app gets a status update every 10 seconds, so its CO₂ and TVOC can lag this page slightly.</p>
         }
+      </div>
+
+      <!-- Chip lock (Secure Boot, Flash Encryption, NVS encryption; docs/chip-lock.md) -->
+      <div class="card" data-testid="chip-lock">
+        <div class="flex flex-wrap items-center gap-3 mb-2">
+          <h4 class="font-medium m-0 mr-auto">Chip lock</h4>
+          <span class="status-pill" data-testid="chip-lock-state" [ngClass]="chipLocked(info) ? 'bad' : info.chipLockState ? 'ok' : ''">{{ chipLockLabel(info) }}</span>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm">
+          <div class="flex justify-between gap-2"><span class="text-secondary">Secure Boot</span>
+            <span data-testid="chip-secure-boot">{{ info.chipSecureBoot === 1 ? 'On' : info.chipSecureBoot === 0 ? 'Off' : '--' }}</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Flash Encryption</span>
+            <span data-testid="chip-flash-enc">{{ info.chipFlashEncryption === 1 ? 'On' : info.chipFlashEncryption === 0 ? 'Off' : '--' }}</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">NVS key (eFuse)</span>
+            <span data-testid="chip-nvs-key">{{ info.chipNvsKey === 1 ? 'Burned (block ' + info.chipNvsKeyBlock + ')' : info.chipNvsKey === 0 ? 'None' : '--' }}</span></div>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Settings storage</span>
+            <span data-testid="chip-nvs-state">{{ chipNvsLabel(info.chipNvsState) }}</span></div>
+        </div>
+        <p class="text-xs text-secondary mt-3 mb-0">
+          @if (chipLocked(info)) {
+            Mining and the Heatbit app link stay off on a locked unit.
+          } @else {
+            Read from the eFuses at boot.
+          }
+          Heatbit firmware updates can lock a unit for good, so keep the unit off them.
+        </p>
       </div>
     }
 

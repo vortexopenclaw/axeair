@@ -1,33 +1,34 @@
 # AxeAir
 
-AxeAir is AxeOS-based firmware for the **Heatbit Bitair**, the air purifier with a built-in Bitcoin miner. It is a
-fork of [ESP-Miner](https://github.com/bitaxeorg/ESP-Miner) (AxeOS) that keeps everything AxeOS does and adds purifier
-controls, indoor and outdoor air pages, fuse-safe power limits, performance presets, safe updates from this
-project's releases, and an optional link to the official Heatbit phone app.
+AxeAir is unofficial, AxeOS-based firmware for the **Heatbit Bitair**, the air purifier with a built-in Bitcoin
+miner. It's a fork of [ESP-Miner](https://github.com/bitaxeorg/ESP-Miner) (AxeOS). It keeps everything AxeOS does and
+adds purifier controls, indoor and outdoor air pages, fuse-safe power limits, performance presets, safe updates from
+this project's releases, and an optional link to the official Heatbit phone app.
 
-> Provided as is, without support. See [Support](#support).
+> Unofficial and provided as is, without support. See [Support](#support).
 >
 > Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project. "Heatbit" and "Bitair" are trademarks of
 > Heatbit Inc. and are used here only to describe compatibility. See [TRADEMARKS.md](TRADEMARKS.md).
+
+> **Stay off Heatbit cloud updates.** If your unit ever runs the Heatbit firmware again, don't let it install a
+> Heatbit update. A Heatbit production update can permanently burn an eFuse HMAC key and encrypt the identity data in
+> NVS. eFuses can't be reset, so after that AxeAir can't run on the unit again. See [docs/chip-lock.md](docs/chip-lock.md).
 
 ## What it adds
 
 - **Air page** (Bitair only, in the menu): indoor status (Good, Moderate, Fair, or Poor), CO₂ and TVOC with rating
   bars, formaldehyde, room temperature and humidity, 24 h history charts, purifier fan modes, display LED and night
-  mode, a HEPA filter life estimate, and outdoor weather and air quality. See [docs/air.md](docs/air.md).
+  mode, a HEPA filter life estimate, outdoor weather and air quality, and the chip lock state. See
+  [docs/air.md](docs/air.md).
 - **Dashboard strip**: air status and one-tap fan modes above the regular AxeOS dashboard.
-- **Fuse-safe power limits**: the estimated input current stays under 2.0 A (the input fuse is 3 A), for presets and
-  manual settings alike, with a hard trip at 2.5 A. See [docs/power-safety.md](docs/power-safety.md).
-- **Performance presets** (Settings): Quiet, Stock, Performance, and Max, each estimated at 1.8 A input or less, with
-  an automatic step-down on high temperature or power. Manual frequency and voltage control stays as in AxeOS. See
-  [docs/overclock-presets.md](docs/overclock-presets.md).
-- **Updates** from this project's GitHub releases, checked against `SHA256SUMS`, with a software trial and rollback,
-  and never at the cost of the last Heatbit stock copy. **Return to Heatbit firmware** in Settings. See
+- **Fuse-safe power limits** and **performance presets**, described [below](#presets-and-the-fuse-safe-power-limiter).
+- **Updates** from this project's GitHub releases, checked against `SHA256SUMS`, with a software trial and rollback.
+  An update never costs you the last Heatbit stock copy. **Return to Heatbit firmware** is in Settings. See
   [docs/updates.md](docs/updates.md).
 - **Heatbit app link** (optional, off by default): lets the official Heatbit app monitor and control your own unit.
   No server addresses are built in. See [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
-On other boards the firmware behaves like upstream ESP-Miner: none of the Bitair UI is shown. For everything else
+On other boards the firmware behaves like upstream ESP-Miner and none of the Bitair UI is shown. For everything else
 (API, mDNS, recovery page, development container), see the
 [upstream README](https://github.com/bitaxeorg/ESP-Miner#readme).
 
@@ -35,22 +36,34 @@ On other boards the firmware behaves like upstream ESP-Miner: none of the Bitair
 
 | Hardware | Status |
 |---|---|
-| Bitair mainboard (ESP32-S3, BM1370, TPS546, EMC2101, TPM300A, AHT20) | Supported, board version `bitair` |
+| Bitair mainboard (ESP32-S3, BM1370, TPS546, EMC2101, TPM300A, AHT20), **unlocked** | Supported, board version `bitair` |
+| Bitair with Secure Boot, Flash Encryption, or an NVS key in its eFuses | **Not supported** |
 | Other ESP-Miner boards | Upstream behaviour, not tested by this fork |
 
+Unlocked means Secure Boot off, Flash Encryption off, and no NVS encryption key burned. Check this before you install
+(step 2 below). The firmware checks it again at every boot. On a locked unit it keeps the ASIC off and doesn't start
+the Heatbit app link, and it shows why on the dashboard and the Air page. If the NVS on a locked unit is encrypted, it
+stops before touching NVS at all, so the device identity is never wiped. Details: [docs/chip-lock.md](docs/chip-lock.md).
+
 The Bitair mainboard design is published by Heatbit under CERN-OHL-S-2.0
-([bitair-mainboard](https://github.com/heatbitinc/bitair-mainboard)). It is not part of this repository.
+([bitair-mainboard](https://github.com/heatbitinc/bitair-mainboard)). It isn't part of this repository.
 
 ## Install
 
 Read all of this first. You flash over USB, at your own risk.
 
-You need [esptool](https://docs.espressif.com/projects/esptool/) and a data connection to the ESP32-S3 (on the Bitair,
-the internal USB-C on the mainboard, because the external 15 V port only carries power). The steps below never erase the
-NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
+**What you need**
+
+- [esptool](https://docs.espressif.com/projects/esptool/) (it includes `espefuse`).
+- A USB data cable to the **internal USB-C port on the mainboard**. It carries data only and can't power the unit. The
+  external 15 V port carries power only and has no data connection to the ESP32-S3.
+- The unit **powered normally** from its own 15 V adapter the whole time. The board's 5 V supply only starts at about
+  12 V, so a computer's USB port alone won't run it.
+
+The steps below never erase the NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
 
 1. **Back up the whole flash** and keep the file somewhere safe. It contains your Wi-Fi password and the device
-   identity, so do not share it.
+   identity, so don't share it.
 
    ```sh
    esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 my_bitair_backup.bin
@@ -58,16 +71,30 @@ NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
    shasum -a 256 my_bitair_backup*.bin    # the two reads must match
    ```
 
-2. **Find the free slot.** The stock firmware runs from one OTA slot. This firmware goes into the other one:
+2. **Check the lock state.** This only reads the eFuses:
+
+   ```sh
+   espefuse --chip esp32s3 -p PORT summary
+   ```
+
+   | Field | Must read |
+   |---|---|
+   | `SECURE_BOOT_EN` | `False` |
+   | `SPI_BOOT_CRYPT_CNT` | `Disable` (`0b000`) |
+   | `KEY_PURPOSE_0` to `KEY_PURPOSE_5` | `USER` (none of them `HMAC_UP`) |
+
+   If anything differs, stop here. AxeAir won't run on that unit.
+
+3. **Find the free slot.** The stock firmware runs from one OTA slot. AxeAir goes into the other one:
 
    ```sh
    python3 -I tools/make_otadata.py --backup my_bitair_backup.bin -o otadata-install.bin
    ```
 
-   It prints the slot the stock firmware uses and the exact write command. If stock runs from `ota_1`, this
-   firmware goes into `ota_0` at `0x710000`.
+   It prints the slot the stock firmware uses and the exact write command. If stock runs from `ota_1`, AxeAir goes
+   into `ota_0` at `0x710000`.
 
-3. **Write only the app slot and otadata** (here for `ota_0`):
+4. **Write only the app slot and otadata** (here for `ota_0`):
 
    ```sh
    esptool --chip esp32s3 -p PORT write-flash --flash-mode keep --flash-freq keep --flash-size keep \
@@ -75,40 +102,72 @@ NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
    esptool --chip esp32s3 -p PORT verify-flash 0x710000 esp-miner.bin 0xf10000 otadata-install.bin
    ```
 
-   Do not write a merged or factory image at `0x0`: it would erase NVS. The release also has
-   `otadata-select-ota0.bin` and `otadata-select-ota1.bin` if you already know which slot you need.
+   Don't write a merged or factory image at `0x0`, because it would erase NVS. Never write the bootloader or touch
+   the eFuses. The release also has `otadata-select-ota0.bin` and `otadata-select-ota1.bin` if you already know which
+   slot you need.
 
-4. Power-cycle the unit. It joins your Wi-Fi with the credentials the stock firmware stored. Open
-   `http://<device-ip>/` and set your pool.
+5. Power-cycle the unit. It joins your Wi-Fi with the credentials the stock firmware stored. Open
+   `http://<device-ip>/`, set your pool, and check that the Air page shows **Chip lock: Unlocked**.
 
-`esp-miner.bin` embeds the web UI. There is no separate `www.bin`.
+`esp-miner.bin` embeds the web UI. There's no separate `www.bin`.
 
 ### Updating
 
-Use the Update page: **Check** shows the latest release of this project, **Install** downloads `esp-miner.bin` and
-`SHA256SUMS` and verifies them in the browser (or select both files you downloaded yourself). Only builds of this
-firmware are accepted. The update goes into the other OTA slot. The first time, that slot holds the newer Heatbit
-copy: the page asks once before replacing it, because the factory slot keeps a Heatbit copy for Return to Heatbit
-firmware. If the inactive slot holds the only stock copy left, the update is refused. Each update runs on trial and
-returns to the previous version by itself if Wi-Fi and the web UI are not up for 10 minutes. Details:
-[docs/updates.md](docs/updates.md).
-
-You can also install a newer `esp-miner.bin` over USB into the running slot with the command above.
+After the first install, updates go over Wi-Fi. Use the Update page: **Check** shows the latest release of this
+project, and **Install** downloads `esp-miner.bin` and `SHA256SUMS` and verifies them in the browser (or select both
+files you downloaded yourself). Only builds of this firmware are accepted. The update goes into the other OTA slot. The
+first time, that slot holds the newer Heatbit copy, so the page asks once before replacing it. The factory slot keeps
+a Heatbit copy for Return to Heatbit firmware. If the inactive slot holds the only stock copy left, the update is
+refused. Each update runs on trial and goes back to the previous version by itself if Wi-Fi and the web UI aren't up
+within 10 minutes. Details: [docs/updates.md](docs/updates.md).
 
 ### Return to stock
 
 - Without USB: Settings > Danger zone > **Return to Heatbit firmware**. It boots the Heatbit copy in an OTA slot, or
-  factory if that is the only one left, and keeps your settings. The Heatbit firmware has no local web page, so coming
-  back to AxeAir then needs USB (write `otadata-select-ota0.bin` or `-ota1.bin` for the AxeAir slot at `0xf10000`).
+  factory if that's the only one left, and keeps your settings. The Heatbit firmware has no local web page, so coming
+  back to AxeAir needs USB (write `otadata-select-ota0.bin` or `-ota1.bin` for the AxeAir slot at `0xf10000`).
 - Over USB: restore your backup with
   `esptool --chip esp32s3 -p PORT write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 my_bitair_backup.bin`,
   then `esptool --chip esp32s3 -p PORT verify-flash 0x0 my_bitair_backup.bin`.
 
+While the Heatbit firmware runs, stay off Heatbit cloud updates (see the warning at the top). If you want to come
+back to AxeAir later, don't leave the Heatbit firmware online for long and don't accept firmware updates in the
+Heatbit app.
+
+## Presets and the fuse-safe power limiter
+
+The Bitair's input fuse is rated 3 A at 15 V. The board has no input current sensor, so AxeAir estimates the input
+current from the core regulator's output, with conservative efficiency numbers. On one unit the estimate read about
+15 to 20 % higher than a wall meter.
+
+- **Sustained limit**: 2.0 A by default (about 67 % of the fuse). Above it, the frequency steps down 25 MHz at a time
+  and steps back up once the current has stayed lower for a minute. Up to 2.25 A is allowed with an explicit
+  acknowledgement.
+- **Hard trip**: 2.5 A for 2 seconds caps the unit at the Quiet preset (525 MHz at 1150 mV) for 10 minutes. If the
+  current stays that high after the step-down has settled, mining pauses. Three trips in an hour latch the pause until
+  you clear it in Settings. A unit that's still over the limit at the lowest frequency counts as a trip too.
+- **Sensor fallback**: if the regulator readings go bad, the unit runs at the Stock preset until they're good again.
+- **Thermal step-down**: 25 MHz down when the chip reaches its limit (67 °C by default) or the regulator reaches
+  80 °C, with the voltage following a measured curve.
+
+| Preset | Frequency | Core voltage | Minimum fan |
+|---|---|---|---|
+| Quiet | 525 MHz | 1150 mV | Light |
+| Stock (default) | 600 MHz | 1150 mV | Light |
+| Performance | 650 MHz | 1200 mV | Medium |
+| Max | 675 MHz | 1225 mV | Turbo |
+
+Every preset is estimated at 1.8 A input or less. Max is above the stock spec and asks for a confirmation first.
+Manual frequency and voltage control stays as in AxeOS, and the limiter covers manual settings the same way. Measured
+numbers: [docs/overclock-presets.md](docs/overclock-presets.md). The power model and its uncertainty:
+[docs/power-safety.md](docs/power-safety.md).
+
 ## Heatbit app link
 
-Optional and off by default. It uses the identity the stock firmware stored on your device, it is meant for owners'
-own devices, and Heatbit firmware updates are blocked. You copy the server settings from your own stock firmware
-backup with `tools/extract_heatbit_endpoints.py`. Full guide: [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
+Optional and off by default. It uses the identity the stock firmware stored on your device, and it's meant for
+owners' own devices. The app link never installs Heatbit firmware updates. You copy the server settings from your own
+stock firmware backup with `tools/extract_heatbit_endpoints.py`. Full guide:
+[docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
 ## Privacy
 
@@ -126,7 +185,7 @@ Same as upstream: ESP-IDF v6.0.2 and Node.js 22 or later.
 ```sh
 git submodule update --init
 idf.py build                       # firmware with the embedded web UI
-sh test/bitair_host/run.sh         # Bitair logic, power limiter and update policy host tests
+sh test/bitair_host/run.sh         # Bitair logic, power limiter, update policy and chip lock host tests
 sh test/heatbit_host/run.sh        # Heatbit app link host tests
 cd main/http_server/axe-os && npm ci && npm test
 tools/privacy_check.sh             # no personal data in the patch set
@@ -137,7 +196,7 @@ UI development against a fake device: run `python3 -I tools/mock_api/bitair_mock
 `main/http_server/axe-os`.
 
 How the fork is organized and kept in sync with upstream: [docs/patch-layout.md](docs/patch-layout.md) and
-[MAINTAINING.md](MAINTAINING.md). The project name and update repository are build settings; every place the name
+[MAINTAINING.md](MAINTAINING.md). The project name and update repository are build settings. Every place the name
 appears is listed in [docs/naming.md](docs/naming.md).
 
 ## Support
@@ -151,12 +210,12 @@ GPL-3.0, like upstream ESP-Miner. See [LICENSE](LICENSE) and [NOTICE](NOTICE) fo
 from Heatbit's GPL-3.0 Bitair firmware, third-party components, and data attribution.
 
 Binaries are published as GitHub Releases next to the tagged source they were built from, and each release attaches
-the matching source archive. That is how this project provides the GPL corresponding source.
+the matching source archive. That's how this project provides the GPL corresponding source.
 
 ## Trademarks
 
 "Heatbit", "Bitair", and the Heatbit logo are trademarks of Heatbit Inc. Bitaxe is a trademark of its respective
-owner. This firmware is not made or endorsed by Heatbit Inc. or by the Bitaxe project. It identifies itself with
+owner. This firmware isn't made or endorsed by Heatbit Inc. or by the Bitaxe project. It identifies itself with
 upstream ESP-Miner names (hostname, Bluetooth name, and pool user agent `bitaxe/...`), never with Heatbit names. See
 [TRADEMARKS.md](TRADEMARKS.md).
 

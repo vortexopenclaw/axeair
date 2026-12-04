@@ -44,8 +44,14 @@ jobs:
       - id: latest
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
-          tag="${{ inputs.tag }}"
+          tag="$TAG_INPUT"
+          case "$tag" in
+            ''|v[0-9]*) ;;
+            *) echo "Invalid tag: $tag" >&2; exit 1 ;;
+          esac
+          case "$tag" in *[!A-Za-z0-9._-]*) echo "Invalid tag: $tag" >&2; exit 1 ;; esac
           [ -n "$tag" ] || tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
           current=$(tr -d ' \n' < UPSTREAM_VERSION)
           echo "upstream latest: $tag, fork base: $current"

@@ -92,6 +92,36 @@ typedef struct {
 void bitair_input_debounce_init(bitair_input_debounce_t *d);
 bitair_input_event_t bitair_input_debounce_feed(bitair_input_debounce_t *d, bitair_fan_mode_t sample, int required_samples);
 
+// Applying purifier-button changes to the fan mode setting. Changes are
+// rate limited: one that arrives within min_interval of the last write is
+// kept as pending and written once the interval has passed, unless the
+// setting was changed by someone else (web UI, Heatbit app) meanwhile. The
+// newest change wins. "unknown" is never written.
+typedef enum {
+    BITAIR_INPUT_APPLY_NONE = 0,
+    BITAIR_INPUT_APPLY_WRITE,       // write *out to the fan mode setting now
+    BITAIR_INPUT_APPLY_DEFERRED,    // too soon after the last write: pending
+    BITAIR_INPUT_APPLY_SUPERSEDED,  // pending change dropped: newer web/app change
+    BITAIR_INPUT_APPLY_IGNORED,     // not a writable mode
+} bitair_input_apply_action_t;
+
+typedef struct {
+    int64_t last_write_us;          // 0 = never
+    bitair_fan_mode_t written;      // last mode written by this path, UNKNOWN = none
+    bitair_fan_mode_t pending;      // UNKNOWN = none
+    bitair_fan_mode_t base;         // setting when the pending change was queued
+} bitair_input_apply_t;
+
+void bitair_input_apply_init(bitair_input_apply_t *a);
+// An accepted input change (BITAIR_INPUT_EVENT_CHANGED). setting = the fan
+// mode setting as read now.
+bitair_input_apply_action_t bitair_input_apply_change(bitair_input_apply_t *a, bitair_fan_mode_t mode,
+                                                      bitair_fan_mode_t setting, int64_t now_us,
+                                                      int64_t min_interval_us, bitair_fan_mode_t *out);
+// Called every poll: writes a pending change once the interval has passed.
+bitair_input_apply_action_t bitair_input_apply_poll(bitair_input_apply_t *a, bitair_fan_mode_t setting, int64_t now_us,
+                                                    int64_t min_interval_us, bitair_fan_mode_t *out);
+
 // TPM300A TVOC/CO2 sensor stream parser (9-byte frames: 2C E4 w1 w2 w3 sum)
 typedef struct {
     uint8_t buf[9];

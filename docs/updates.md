@@ -107,6 +107,14 @@ Settings > Danger zone > **Return to Heatbit firmware**, or `POST /api/bitair/re
 The Heatbit firmware has no local web page, so coming back to AxeAir needs USB (write otadata selecting the AxeAir
 slot, see the README). The same action is still available as `POST /api/system/boot {"partition":"<slot>"}`.
 
+**Warning.** Keep the Heatbit firmware away from Heatbit cloud updates. A Heatbit production update can permanently
+burn an eFuse HMAC key and re-encrypt the identity data in NVS with it. eFuses can't be reset. After that, AxeAir
+refuses to start on the unit (see [chip-lock.md](chip-lock.md)), and only Heatbit's own firmware can read the
+identity again.
+
+Web updates are refused on a unit with Secure Boot on, because the bootloader would only start a signed image.
+Return to Heatbit firmware still works there.
+
 ## Trial and rollback
 
 The Heatbit bootloader stays (AxeAir is never written over it), and ESP-IDF's bootloader rollback is not enabled in
