@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { PurifierControlComponent } from './purifier-control.component';
 import { QualityPillComponent } from './quality-pill.component';
-import { BitairInfo, airQuality, limiterAlert } from './bitair.models';
+import { BitairInfo, airQuality, formatRoomTemp, limiterAlert, purifierOffDetail, purifierOffLabel } from './bitair.models';
 
 // Compact Air strip above the dashboard grid (Bitair only). Full controls
 // live on the Air page.
@@ -26,10 +26,17 @@ import { BitairInfo, airQuality, limiterAlert } from './bitair.models';
           <span class="text-lg font-medium">Air</span>
           <app-quality-pill [quality]="quality" />
         </div>
+        @if (offLabel) {
+          <div class="flex items-center gap-2 text-sm text-yellow-500 shrink-0" data-testid="summary-purifier-off">
+            <i class="pi pi-pause-circle"></i>
+            <span>{{ offLabel }}</span>
+            <span class="text-secondary">· {{ offDetail }}</span>
+          </div>
+        }
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm shrink-0">
           <span><span class="text-secondary">CO₂</span> {{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span>
           <span><span class="text-secondary">TVOC</span> {{ (info.airTVOC ?? -1) >= 0 ? (info.airTVOC | number:'1.2-2') + ' mg/m³' : '--' }}</span>
-          <span><span class="text-secondary">Room</span> {{ (info.roomTemp ?? -1) > -1 ? (info.roomTemp | number:'1.1-1') + ' °C' : '--' }}
+          <span data-testid="summary-room"><span class="text-secondary">Room</span> {{ roomTemp }}
             · {{ (info.roomHumidity ?? -1) >= 0 ? (info.roomHumidity | number:'1.0-0') + ' %' : '--' }}</span>
         </div>
         <div class="flex-1 min-w-0 lg:max-w-md lg:ml-auto">
@@ -48,6 +55,18 @@ export class BitairSummaryComponent {
 
   get alert(): boolean {
     return limiterAlert(this.info);
+  }
+
+  get roomTemp(): string {
+    return formatRoomTemp(this.info);
+  }
+
+  get offLabel(): string {
+    return purifierOffLabel(this.info);
+  }
+
+  get offDetail(): string {
+    return purifierOffDetail(this.info);
   }
 
   get quality() {

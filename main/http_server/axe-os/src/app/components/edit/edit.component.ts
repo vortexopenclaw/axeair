@@ -19,6 +19,11 @@ import { SliderComponent } from '../slider/slider.component';
 const DISPLAY_TIMEOUT_STEPS = [0, 1, 2, 5, 15, 30, 60, 60 * 2, 60 * 4, 60* 8, -1];
 const STATS_FREQUENCY_STEPS = [0, 1, 2, 5, 10, 30, 60, 60 * 2, 60 * 6, 60 * 14, 60 * 28, 60 * 60];
 
+// Bitair boards have no display connected.
+export function boardHasDisplay(boardVersion?: string): boolean {
+  return boardVersion !== 'bitair';
+}
+
 @Component({
     selector: 'app-edit',
     templateUrl: './edit.component.html',
@@ -57,6 +62,8 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
 
   public displays = ["NONE", "SSD1306 (128x32)", "SSD1309 (128x64)", "SH1107 (64x128)", "SH1107 (128x128)"];
   public rotations = [0, 90, 180, 270];
+  // Bitair boards have no display connected: the Display section is hidden.
+  public hasDisplay = true;
   public displayTimeoutControl: FormControl;
   public statsFrequencyControl: FormControl;
   public statsLimit: number = 720;
@@ -161,6 +168,7 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
       this.defaultVoltage = asic.defaultVoltage;
       this.voltageOptions = asic.voltageOptions;
       this.statsLimit = info.statsLimit || 720;
+      this.hasDisplay = boardHasDisplay((info as { boardVersion?: string }).boardVersion);
 
       // Check if overclock is enabled in NVS
       if (info.overclockEnabled) {

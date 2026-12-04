@@ -330,6 +330,31 @@ void hb_backoff_reset(hb_backoff_t *b);
  * -> "auto", anything else -> "auto". */
 const char *hb_app_fan_mode(const char *axeos_mode);
 
+/* ------------------------------------------------------------------------
+ * App power flag and the mining pause (heatbit_cloud.c apply_power_state).
+ * ------------------------------------------------------------------------ */
+/* The app wants mining paused while it has the unit off or in air_purifier. */
+bool hb_cloud_wants_pause(bool app_power_on, const char *work_mode);
+
+typedef enum {
+    HB_PAUSE_KEEP = 0,
+    HB_PAUSE_SET,     /* set SYSTEM_MODULE.mining_paused */
+    HB_PAUSE_CLEAR,   /* clear it */
+} hb_pause_action_t;
+
+/* from_command: an app command may resume a pause set elsewhere. Otherwise
+ * only a pause this link set (*we_paused) is released, and never while a
+ * pool switch holds its own pause (pool_idle false). Updates *we_paused. */
+hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool from_command, bool pool_idle,
+                                      bool *we_paused);
+
+/* The app's Off always sets the AxeOS fan mode to off too. When the local
+ * fan mode is anything else (AxeOS, the purifier buttons, or a restart after
+ * a change), the unit was turned back on locally: the app power flag must
+ * return to on, or cloud_wants_pause() would keep mining paused. NULL means
+ * the default mode (auto). */
+bool hb_app_power_restore(bool app_power_on, const char *axeos_mode);
+
 #ifdef __cplusplus
 }
 #endif

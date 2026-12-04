@@ -160,6 +160,7 @@ static bool s_security_ready;
 static volatile bool s_power = true;
 static char s_work_mode[24] = "heater";
 static char s_fan_pending[24];
+static volatile bool s_link_active;
 static int64_t s_fan_pending_us;
 
 #ifdef CONFIG_HEATBIT_CLOUD_MQTT
@@ -409,7 +410,7 @@ static bool cloud_wants_pause(void)
 {
     char wm[24];
     current_work_mode(wm, sizeof(wm));
-    return !app_power_on() || strcmp(wm, "air_purifier") == 0;
+    return hb_cloud_wants_pause(app_power_on(), wm);
 }
 
 /* Uses the AxeOS pause path (SYSTEM_MODULE.mining_paused, as POST
@@ -418,20 +419,40 @@ static bool cloud_wants_pause(void)
 static void apply_power_state(bool from_command)
 {
     SystemModule *sys = &s_gs->SYSTEM_MODULE;
-    bool want_pause = cloud_wants_pause();
-    if (want_pause) {
-        if (!sys->mining_paused) {
-            sys->mining_paused = true;
-            ESP_LOGI(TAG, "mining paused by the Heatbit app");
-        }
-        s_we_paused = true;
-    } else if (sys->mining_paused && (from_command || s_we_paused) && s_pool_state == POOL_IDLE) {
+    bool we = s_we_paused;
+    hb_pause_action_t act = hb_power_pause_eval(cloud_wants_pause(), sys->mining_paused, from_command,
+                                                s_pool_state == POOL_IDLE, &we);
+    s_we_paused = we;
+    if (act == HB_PAUSE_SET) {
+        sys->mining_paused = true;
+        ESP_LOGI(TAG, "mining paused by the Heatbit app");
+    } else if (act == HB_PAUSE_CLEAR) {
         sys->mining_paused = false;
-        s_we_paused = false;
         ESP_LOGI(TAG, "mining resumed by the Heatbit app");
-    } else if (!sys->mining_paused) {
-        s_we_paused = false;
     }
+}
+
+/* The local fan mode left Off (AxeOS, the purifier buttons, or a restart
+ * after such a change) while the app had the unit off: the unit is on again,
+ * so the app power flag returns to on. Runs with the link on or off, so an
+ * old app Off can't pause mining when the link is turned on later. */
+static void sync_local_power(bool link_on)
+{
+    char m[24];
+    axeos_fan_mode(m, sizeof(m));
+    if (!hb_app_power_restore(app_power_on(), m)) {
+        return;
+    }
+    set_power(true);
+    ESP_LOGI(TAG, "unit turned on locally (fan mode %s): app power flag back on", m);
+    if (link_on) {
+        apply_power_state(true);
+    }
+}
+
+bool heatbit_cloud_holds_pause(void)
+{
+    return s_gs != NULL && s_link_active && cloud_wants_pause();
 }
 
 static void release_pause(void)
@@ -1278,6 +1299,8 @@ static void heatbit_cloud_task(void *arg)
 
     for (;;) {
         track_counters();
+        sync_local_power(link_was_on);
+        s_link_active = link_was_on;
         if (now_us() >= next_reload) {
             next_reload = now_us() + ENDPOINT_RELOAD_US;
             if (endpoints_reload() && link_was_on) {
@@ -1295,6 +1318,7 @@ static void heatbit_cloud_task(void *arg)
                 teardown_network();
                 release_pause();
                 link_was_on = false;
+                s_link_active = false;
             }
             set_status("disabled");
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -1313,6 +1337,7 @@ static void heatbit_cloud_task(void *arg)
         }
         if (!link_was_on) {
             link_was_on = true;
+            s_link_active = true;
             apply_power_state(false);   /* restore the app's on/off and work mode */
             next_status = next_rest = next_mqtt = 0;
             s_ws_next_attempt_us = 0;

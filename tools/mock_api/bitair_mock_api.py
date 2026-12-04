@@ -63,7 +63,8 @@ def base_info(board):
 def bitair_info(heatbit_on, configured):
     return {
         "purifierFanMode": "auto", "purifierManualFanPercent": 56, "purifierInputMode": "auto",
-        "purifierInputDuty": 74.0, "purifierInputPeriodUs": 50.0, "fanDutyReg": 35, "fanPercent": 55.6,
+        "purifierInputDuty": 74.0, "purifierInputPeriodUs": 50.0, "purifierOffState": "none", "purifierOffPaused": 0,
+        "fanDutyReg": 35, "fanPercent": 55.6,
         "fanMaxPercent": 74.6, "fanOverride": "none", "fanTach": 0, "airSensorOk": 1, "airCO2": 642,
         "airTVOC": 0.184, "airCH2O": 0.012, "airQuality": "moderate", "roomTemp": 21.4, "roomHumidity": 41.0,
         "ledBrightness": 80, "nightMode": 0, "inputVoltageVbus": 15.02,
@@ -237,6 +238,13 @@ class Handler(BaseHTTPRequestHandler):
                 st.endpoints[k] = v
             elif k not in ("ocBeyondSpecAck",):
                 st.info[k] = v
+        if st.bitair and "purifierFanMode" in body:
+            # Purifier Off pauses mining (cooldown at Light, then fan off): docs/air.md
+            off = body["purifierFanMode"] == "off"
+            st.info["purifierOffState"] = "cooldown" if off else "none"
+            st.info["purifierOffPaused"] = 1 if off else 0
+            st.info["miningPaused"] = off
+            st.info["fanOverride"] = "off-cooldown" if off else "none"
         if st.bitair and "ocPreset" in body:
             st.info["ocPresetActive"] = body["ocPreset"]
             for p in PRESETS["presets"]:

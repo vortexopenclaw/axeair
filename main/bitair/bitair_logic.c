@@ -45,6 +45,7 @@ const char *bitair_fan_reason_name(bitair_fan_reason_t reason)
         case BITAIR_FAN_REASON_OVERHEAT:     return "overheat";
         case BITAIR_FAN_REASON_PRESET_MIN:   return "preset-min";
         case BITAIR_FAN_REASON_POWER_TRIP:   return "power-trip";
+        case BITAIR_FAN_REASON_OFF_COOLDOWN: return "off-cooldown";
         case BITAIR_FAN_REASON_NONE:
         default:                             return "none";
     }
@@ -411,6 +412,99 @@ int bitair_stepdown_eval(bitair_stepdown_t *st, int preset_index, float chip_tem
     st->last_step_us = now_us;
     st->over_since_us = 0;
     return preset_index - 1;
+}
+
+// ---------------------------------------------------------------------------
+// Purifier Off: pause mining, cool down at Light, then stop the fan
+// ---------------------------------------------------------------------------
+void bitair_off_init(bitair_off_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->phase = BITAIR_OFF_NONE;
+    s->last_chip = -1.0f;
+    s->last_vr = -1.0f;
+}
+
+const char *bitair_off_phase_name(bitair_off_phase_t phase)
+{
+    switch (phase) {
+        case BITAIR_OFF_COOLDOWN: return "cooldown";
+        case BITAIR_OFF_STOPPED:  return "off";
+        case BITAIR_OFF_NONE:
+        default:                  return "none";
+    }
+}
+
+static void off_start_cooldown(bitair_off_t *s, int64_t now_us)
+{
+    s->phase = BITAIR_OFF_COOLDOWN;
+    s->since_us = now_us;
+}
+
+bitair_off_action_t bitair_off_update(bitair_off_t *s, const bitair_off_in_t *in, bitair_off_event_t *event)
+{
+    bitair_off_event_t ev = BITAIR_OFF_EV_NONE;
+    bitair_off_action_t act = BITAIR_OFF_ACT_NONE;
+
+    if (!in->mode_off) {
+        if (s->phase != BITAIR_OFF_NONE) {
+            // Release only our own pause. A pause from the API, the app link or
+            // the pool switch stays with its owner.
+            if (s->we_paused && in->mining_paused && !in->keep_paused) {
+                act = BITAIR_OFF_ACT_RESUME;
+            }
+            bitair_off_init(s);
+            ev = BITAIR_OFF_EV_EXIT;
+        }
+        if (event) *event = ev;
+        return act;
+    }
+
+    if (s->phase == BITAIR_OFF_NONE) {
+        bitair_off_init(s);
+        off_start_cooldown(s, in->now_us);
+        ev = BITAIR_OFF_EV_ENTER;
+    } else if (s->phase == BITAIR_OFF_STOPPED && in->asic_hashing) {
+        // Someone released the pause and the ASIC came back: cool down again.
+        off_start_cooldown(s, in->now_us);
+        ev = BITAIR_OFF_EV_REHEAT;
+    }
+
+    // Off keeps mining paused. Re-assert when another owner released its pause.
+    if (!in->mining_paused) {
+        act = BITAIR_OFF_ACT_PAUSE;
+        s->we_paused = true;
+    }
+
+    // The chip diode is only valid while the ASIC is initialized. The
+    // regulator sensor stays readable with the core rail off.
+    if (in->asic_hashing && temp_valid(in->chip_temp)) {
+        s->last_chip = in->chip_temp;
+    }
+    if (temp_valid(in->vr_temp)) {
+        s->last_vr = in->vr_temp;
+    }
+
+    if (s->phase == BITAIR_OFF_COOLDOWN) {
+        int64_t elapsed = in->now_us - s->since_us;
+        bool chip_ok = !(s->last_chip > 0.0f) || s->last_chip < BITAIR_OFF_CHIP_COOL_C;
+        bool vr_ok = !(s->last_vr > 0.0f) || s->last_vr < BITAIR_OFF_VR_COOL_C;
+        bool cooled = elapsed >= BITAIR_OFF_MIN_COOL_US && !in->asic_hashing && chip_ok && vr_ok;
+        if (cooled || elapsed >= BITAIR_OFF_MAX_COOL_US) {
+            s->phase = BITAIR_OFF_STOPPED;
+            ev = BITAIR_OFF_EV_COOLED;
+        }
+    }
+
+    if (event) *event = ev;
+    return act;
+}
+
+uint8_t bitair_off_fan_floor(uint8_t reg, const bitair_off_t *s, bool *raised)
+{
+    bool r = s != NULL && s->phase == BITAIR_OFF_COOLDOWN && reg < BITAIR_FAN_REG_SILENT;
+    if (raised) *raised = r;
+    return r ? BITAIR_FAN_REG_SILENT : cap_reg(reg);
 }
 
 // ---------------------------------------------------------------------------

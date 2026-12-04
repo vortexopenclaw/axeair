@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "hb_protocol.h"
+#include "bitair_logic.h"
 
 static int s_failures;
 static int s_checks;
@@ -460,6 +461,182 @@ static void test_backoff_and_fan(void)
     CHECK_STR(hb_app_fan_mode(NULL), "auto");
 }
 
+/* ------------------------------------------------------------------------
+ * App Off and the purifier Off logic (bitair_logic.c) together. Models the
+ * heatbit_cloud.c handlers: fan_mode command, apply_power_state,
+ * sync_local_power, release_pause, and the Bitair fan task.
+ * ------------------------------------------------------------------------ */
+typedef struct {
+    bool power;              /* app power flag */
+    char work_mode[16];
+    bool app_we_paused;
+    bool link;
+    char mode[16];           /* AxeOS purifierFanMode */
+    bool mining_paused;
+    bool hashing;
+    bitair_off_t off;
+    int64_t t;
+} sim_t;
+
+static void sim_init(sim_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->power = true;
+    snprintf(s->work_mode, sizeof(s->work_mode), "heater");
+    s->link = true;
+    snprintf(s->mode, sizeof(s->mode), "auto");
+    s->hashing = true;
+    bitair_off_init(&s->off);
+    s->t = 1000000000LL;
+}
+
+static void sim_apply_power_state(sim_t *s, bool from_command)
+{
+    hb_pause_action_t a = hb_power_pause_eval(hb_cloud_wants_pause(s->power, s->work_mode), s->mining_paused,
+                                              from_command, true, &s->app_we_paused);
+    if (a == HB_PAUSE_SET) s->mining_paused = true;
+    if (a == HB_PAUSE_CLEAR) s->mining_paused = false;
+}
+
+static void sim_app_fan(sim_t *s, const char *fan)
+{
+    if (strcmp(fan, "off") == 0) {
+        s->power = false;
+        sim_apply_power_state(s, true);
+        snprintf(s->mode, sizeof(s->mode), "off");
+    } else {
+        snprintf(s->mode, sizeof(s->mode), "%s", fan);
+        s->power = true;
+        sim_apply_power_state(s, true);
+    }
+}
+
+static const char *sim_app_reported_fan(const sim_t *s)
+{
+    return s->power ? hb_app_fan_mode(s->mode) : "off";
+}
+
+/* One second: the cloud task (sync_local_power) and the Bitair fan task. */
+static void sim_tick(sim_t *s)
+{
+    s->t += 1000000LL;
+    if (hb_app_power_restore(s->power, s->mode)) {
+        s->power = true;
+        if (s->link) sim_apply_power_state(s, true);
+    }
+    bitair_off_in_t in = {
+        .now_us = s->t, .mode_off = strcmp(s->mode, "off") == 0, .mining_paused = s->mining_paused,
+        .asic_hashing = s->hashing, .chip_temp = s->hashing ? 44.0f : -1.0f, .vr_temp = 48.0f,
+        .keep_paused = s->link && hb_cloud_wants_pause(s->power, s->work_mode),
+    };
+    bitair_off_event_t ev;
+    bitair_off_action_t a = bitair_off_update(&s->off, &in, &ev);
+    if (a == BITAIR_OFF_ACT_PAUSE) s->mining_paused = true;
+    if (a == BITAIR_OFF_ACT_RESUME) s->mining_paused = false;
+    s->hashing = !s->mining_paused;
+}
+
+static void sim_ticks(sim_t *s, int n)
+{
+    for (int i = 0; i < n; i++) sim_tick(s);
+}
+
+static void test_off_interplay(void)
+{
+    sim_t s;
+
+    CHECK(hb_cloud_wants_pause(false, "heater"));
+    CHECK(hb_cloud_wants_pause(true, "air_purifier"));
+    CHECK(!hb_cloud_wants_pause(true, "heater"));
+    CHECK(!hb_cloud_wants_pause(true, NULL));
+    CHECK(hb_app_power_restore(false, "auto"));
+    CHECK(hb_app_power_restore(false, NULL));
+    CHECK(!hb_app_power_restore(false, "off"));
+    CHECK(!hb_app_power_restore(true, "auto"));
+
+    /* App Off: app link pauses, the fan cools down, then stops. App resumes. */
+    sim_init(&s);
+    sim_app_fan(&s, "off");
+    CHECK(s.mining_paused && s.app_we_paused && !s.power);
+    sim_tick(&s);
+    CHECK(s.off.phase == BITAIR_OFF_COOLDOWN && !s.off.we_paused && !s.hashing);
+    CHECK_STR(sim_app_reported_fan(&s), "off");
+    sim_ticks(&s, 40);
+    CHECK(s.off.phase == BITAIR_OFF_STOPPED && s.mining_paused && !s.power);   /* power stays off */
+    sim_app_fan(&s, "silent");
+    CHECK(!s.mining_paused && s.power);
+    sim_tick(&s);
+    CHECK(s.off.phase == BITAIR_OFF_NONE && s.hashing);
+    CHECK_STR(sim_app_reported_fan(&s), "silent");
+
+    /* App Off, then AxeOS (or the purifier buttons) picks Auto: the app power
+     * flag returns to on and mining resumes. */
+    sim_init(&s);
+    sim_app_fan(&s, "off");
+    sim_ticks(&s, 40);
+    snprintf(s.mode, sizeof(s.mode), "auto");
+    sim_tick(&s);
+    CHECK(s.power && !s.mining_paused && !s.app_we_paused && s.off.phase == BITAIR_OFF_NONE);
+    sim_tick(&s);
+    CHECK(s.hashing);
+    CHECK_STR(sim_app_reported_fan(&s), "auto");
+
+    /* AxeOS Off: the app sees fan_mode off (power flag stays on), the app's
+     * Light resumes. */
+    sim_init(&s);
+    snprintf(s.mode, sizeof(s.mode), "off");
+    sim_tick(&s);
+    CHECK(s.mining_paused && s.off.we_paused && s.power);
+    CHECK_STR(sim_app_reported_fan(&s), "off");
+    sim_ticks(&s, 40);
+    sim_app_fan(&s, "silent");
+    CHECK(!s.mining_paused);
+    sim_tick(&s);
+    CHECK(!s.mining_paused && s.hashing && s.off.phase == BITAIR_OFF_NONE);
+
+    /* AxeOS Off, then app Off, then AxeOS Auto: resumes once. */
+    sim_init(&s);
+    snprintf(s.mode, sizeof(s.mode), "off");
+    sim_tick(&s);
+    sim_app_fan(&s, "off");
+    CHECK(s.app_we_paused && s.mining_paused);
+    sim_ticks(&s, 5);
+    snprintf(s.mode, sizeof(s.mode), "auto");
+    sim_tick(&s);
+    CHECK(s.power && !s.mining_paused);
+
+    /* App in air_purifier (fan only): leaving the local Off keeps that pause. */
+    sim_init(&s);
+    snprintf(s.mode, sizeof(s.mode), "off");
+    sim_tick(&s);
+    CHECK(s.off.we_paused);
+    snprintf(s.work_mode, sizeof(s.work_mode), "air_purifier");
+    sim_apply_power_state(&s, true);
+    CHECK(s.app_we_paused && s.mining_paused);
+    snprintf(s.mode, sizeof(s.mode), "auto");
+    sim_tick(&s);
+    CHECK(s.mining_paused && s.off.phase == BITAIR_OFF_NONE);
+
+    /* App Off, link turned off (release_pause): the local Off keeps mining
+     * paused. A local mode change while the link is off restores the power
+     * flag without touching the pause, so turning the link on later does not
+     * pause mining again. */
+    sim_init(&s);
+    sim_app_fan(&s, "off");
+    sim_ticks(&s, 5);
+    s.link = false;
+    s.mining_paused = false;           /* release_pause() */
+    s.app_we_paused = false;
+    sim_tick(&s);
+    CHECK(s.mining_paused && s.off.we_paused);
+    snprintf(s.mode, sizeof(s.mode), "turbo");
+    sim_tick(&s);
+    CHECK(s.power && !s.mining_paused);
+    s.link = true;
+    sim_apply_power_state(&s, false);  /* link on: restore the app state */
+    CHECK(!s.mining_paused);
+}
+
 int main(int argc, char **argv)
 {
     const char *token_file = argc > 1 ? argv[1] : "hb_tokens.txt";
@@ -473,6 +650,7 @@ int main(int argc, char **argv)
     test_telemetry();
     test_allowlist();
     test_backoff_and_fan();
+    test_off_interplay();
     printf("hb_protocol host tests: %d checks, %d failures\n", s_checks, s_failures);
     return s_failures == 0 ? 0 : 1;
 }

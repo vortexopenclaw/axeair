@@ -46,6 +46,25 @@ On the device (`POST /api/system/OTA`, `main/bitair/bitair_ota.c`):
 The marker (`ESP-MINER-BITAIR-OTA-IMAGE-V1`) does not contain the project name, so updates keep working across a
 rename.
 
+## Updating from the web UI
+
+After the first install over USB, every update goes over Wi-Fi from the **Update** page. USB is only needed for
+recovery.
+
+1. Open **Update**. The page lists the newest release of the update repository.
+2. Click **Install**. The browser downloads `esp-miner.bin` and `SHA256SUMS`, compares the checksum, and uploads the
+   image. If the browser can't download the files itself, download both from the release page and select them
+   together under **Update Firmware**.
+3. The first update on a unit that still has the Heatbit copy in the inactive slot (usually `ota_1`) asks you to
+   confirm replacing it. Factory keeps a Heatbit copy, so **Return to Heatbit firmware** still works afterwards.
+   Later updates don't ask again.
+4. The device restarts into the new version on trial. Keep it powered and on Wi-Fi for 10 minutes. The Update page
+   shows the trial and then **committed**. If the new version crashes or can't reach Wi-Fi, the device returns to the
+   previous version by itself (see [Trial and rollback](#trial-and-rollback)).
+
+Settings, Wi-Fi, and the pool are kept. The upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after
+the confirmation in step 3. Scripts and tools must send the same confirmation.
+
 ## Slot policy
 
 ```

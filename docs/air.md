@@ -27,12 +27,42 @@ everyday action (fan mode), and the Air page holds the rest, like AxeOS's Pool, 
 - **Room temperature and humidity** from the AHT20 sensor. The temperature follows the °C/°F setting.
 - **Purifier**: fan mode (Off, Light, Medium, Turbo, Manual, Temp target), manual speed (0 to 75 %, the hardware
   maximum), status tiles (fan output, the mode the purifier's own controls request, safety override, and VBUS
-  voltage), display LED brightness, and night mode (LED off).
+  voltage), display LED brightness, and night mode (LED off). Off pauses mining, see [Off](#off).
 - **HEPA filter** life estimate (below).
 - **Last 24 hours** charts: CO₂, TVOC, room temperature and humidity, and fan speed, as 2-minute averages kept in RAM.
   They start empty after a restart.
 - **Heatbit app** section: link toggle, status, and last command. It stays collapsed while the link is off. See
   [heatbit-app-link.md](heatbit-app-link.md).
+
+## Off
+
+Off pauses mining, the same way the Heatbit app's Off does. It works the same from all three places:
+
+- the fan mode buttons on the dashboard strip and the Air page (PATCH `{"purifierFanMode":"off"}`)
+- the purifier's own buttons (the Off request on GPIO40)
+- the Heatbit app, when the app link is on
+
+What happens:
+
+1. Mining pauses through the regular AxeOS pause (`miningPaused`). The ASIC drops to 50 MHz, its core rail turns off,
+   and it is held in reset.
+2. The fan keeps running at Light (`fanOverride` is `off-cooldown`) until the chip is below 45 °C and the voltage
+   regulator below 50 °C. The chip sensor can't be read once the ASIC is unpowered, so the firmware uses the last
+   reading from before the pause plus time: at least 30 seconds, and at most 3 minutes.
+3. The fan stops (`purifierOffState` is `off`).
+
+Picking any other fan mode, from any of the three places, resumes mining. Off only releases a pause that it set
+itself. A pause from POST `/api/system/pause`, or the app's fan-only work mode, stays in place. While the purifier is
+Off, mining stays paused even if another pause is released. Pick a fan mode to resume.
+
+Safety rules still win during and after the cooldown: overheat protection and the 65 °C rule run the fan at Turbo,
+and an input power trip keeps it at Medium or more.
+
+When the local fan mode leaves Off after the app turned the unit off, the app link sets its power flag back to on, so
+the app doesn't keep mining paused. The app sees Off from AxeOS or the purifier buttons as fan mode `off`.
+
+The dashboard strip and the Air page show **Mining paused (purifier off)** while this pause is active. API:
+`purifierOffState` (`none`, `cooldown`, `off`) and `purifierOffPaused` (1 while Off holds mining paused).
 
 ## HEPA filter estimate
 

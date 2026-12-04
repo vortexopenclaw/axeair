@@ -30,10 +30,11 @@ export function otaLike(v: string): boolean {
   standalone: true,
   imports: [CommonModule, ReactiveFormsModule, CheckboxComponent],
   template: `
+    <h3 class="mt-5">Advanced</h3>
     <div class="card" data-testid="heatbit-settings">
       <button type="button" class="flex items-center justify-between w-full text-left bg-transparent cursor-pointer"
               (click)="open = !open" [attr.aria-expanded]="open" data-testid="heatbit-settings-toggle">
-        <span class="text-xl font-medium">Advanced: Heatbit app link</span>
+        <span class="font-medium">Heatbit App Link</span>
         <span class="flex items-center gap-3">
           <span class="text-sm" [class.text-green-500]="configured" [class.text-secondary]="!configured" data-testid="heatbit-configured">
             {{ configured ? 'Endpoints set' : 'Not set up' }}
@@ -43,18 +44,15 @@ export function otaLike(v: string): boolean {
       </button>
 
       @if (open && form) {
-        <p class="text-sm text-secondary mt-4">
-          Optional. Lets the official Heatbit phone app see and control this unit, using the identity the stock firmware
-          stored on the device. It is off by default and stays off until all four required fields are set.
-          This firmware has no address list built in: copy the values from your own stock firmware backup
-          (see <span class="font-mono">tools/extract_heatbit_endpoints.py</span> and docs/heatbit-app-link.md).
-          Heatbit firmware updates are always blocked.
+        <p class="text-sm text-secondary mt-3 mb-4">
+          Optional. Lets the Heatbit app control this unit. Off until the four required fields are set. Copy the values from your
+          own stock firmware backup (docs/heatbit-app-link.md). Heatbit firmware updates stay blocked.
         </p>
         <form [formGroup]="form" (ngSubmit)="save()">
           @for (f of fields; track f.key) {
             <div class="flex flex-col md:flex-row md:items-center mb-3 gap-2">
-              <label class="w-full md:w-3/12 font-medium" [for]="f.key">{{ f.label }}@if (f.required) {<span class="text-primary"> *</span>}</label>
-              <div class="w-full md:w-9/12">
+              <label class="w-full md:w-2/12 font-medium" [for]="f.key">{{ f.label }}@if (f.required) {<span class="text-primary"> *</span>}</label>
+              <div class="w-full md:w-10/12">
                 <input class="input-text font-mono" [id]="f.key" [formControlName]="f.key" [type]="f.type ?? 'text'"
                        [placeholder]="f.placeholder" autocomplete="off" spellcheck="false" />
                 @if (form.get(f.key)?.invalid && form.get(f.key)?.dirty) {
@@ -64,8 +62,8 @@ export function otaLike(v: string): boolean {
             </div>
           }
           <div class="flex flex-col md:flex-row md:items-center mb-3 gap-2">
-            <label class="w-full md:w-3/12 font-medium" for="heatbitReportedVersion">Reported version</label>
-            <div class="w-full md:w-9/12">
+            <label class="w-full md:w-2/12 font-medium" for="heatbitReportedVersion">Reported version</label>
+            <div class="w-full md:w-10/12">
               <input class="input-text font-mono" id="heatbitReportedVersion" formControlName="heatbitReportedVersion"
                      placeholder="Empty: report this firmware's version" />
             </div>

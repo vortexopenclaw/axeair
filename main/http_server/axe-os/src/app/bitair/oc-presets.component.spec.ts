@@ -36,7 +36,7 @@ describe('OcPresetsComponent', () => {
 
   it('marks the active preset and the one beyond spec', () => {
     expect(el.querySelector('[data-testid="preset-stock"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(el.querySelector('[data-testid="preset-max"]')?.textContent).toContain('Beyond Heatbit');
+    expect(el.querySelector('[data-testid="preset-max"]')?.textContent).toContain('Beyond spec');
     expect(el.querySelector('[data-testid="preset-quiet"]')?.textContent).not.toContain('Beyond');
     expect(el.querySelector('[data-testid="preset-input-max"]')?.textContent).toContain('1.79 A');
   });

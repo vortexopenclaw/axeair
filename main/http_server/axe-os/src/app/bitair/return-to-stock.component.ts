@@ -13,14 +13,12 @@ import { BitairInfo } from './bitair.models';
   standalone: true,
   imports: [CommonModule],
   template: `
+    <h3 class="mt-5">Danger Zone</h3>
     <div class="card danger" data-testid="return-to-stock">
-      <h4 class="font-medium mb-1 text-red-500">Danger zone</h4>
-      <h6 class="mb-1">Return to Heatbit firmware</h6>
       @if (status) {
         @if (status.stockSlot) {
           <p class="text-sm mt-0 mb-3" data-testid="stock-target">
-            Boots Heatbit stock firmware <strong>{{ status.stockVersion }}</strong> from <strong>{{ status.stockSlot }}</strong>.
-            Your settings (NVS) are kept and {{ name }} stays installed in its slot.
+            Heatbit stock <strong>{{ status.stockVersion }}</strong> in <strong>{{ status.stockSlot }}</strong>. Settings are kept.
           </p>
         } @else {
           <p class="text-sm mt-0 mb-3 text-orange-500" data-testid="no-stock">No verified Heatbit stock firmware was found.</p>
@@ -35,8 +33,7 @@ import { BitairInfo } from './bitair.models';
       } @else {
         <div class="confirm" data-testid="rts-confirm">
           <p class="text-sm mt-0">
-            The device restarts into the Heatbit firmware and is then managed by the Heatbit app again. That firmware has no
-            local web page, so this page goes away. Coming back to {{ name }} needs a USB connection (see the README).
+            The Heatbit firmware has no local web page. Coming back to {{ name }} needs USB (see the README).
           </p>
           <div class="flex gap-2">
             <button type="button" class="btn btn-danger" data-testid="rts-yes" [disabled]="busy" (click)="go()">Restart into Heatbit firmware</button>

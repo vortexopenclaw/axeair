@@ -11,6 +11,8 @@ export interface BitairFields {
   purifierManualFanPercent?: number;
   purifierInputMode?: string;
   purifierInputDuty?: number;
+  purifierOffState?: 'none' | 'cooldown' | 'off';
+  purifierOffPaused?: number;
   fanPercent?: number;
   fanMaxPercent?: number;
   fanOverride?: string;
@@ -141,6 +143,17 @@ export function limiterLabel(state?: string): string {
   }
 }
 
+// Purifier Off pauses mining (docs/air.md). Empty when not paused by Off.
+export function purifierOffLabel(info?: Partial<BitairInfo> | null): string {
+  if (!info || info.purifierOffPaused !== 1) return '';
+  return 'Mining paused (purifier off)';
+}
+
+export function purifierOffDetail(info?: Partial<BitairInfo> | null): string {
+  if (!info || info.purifierOffPaused !== 1) return '';
+  return info.purifierOffState === 'cooldown' ? 'Fan at Light while the chip cools' : 'Fan off';
+}
+
 export function limiterAlert(info?: Partial<BitairInfo> | null): boolean {
   return !!info && (info.powerLimiterState === 'tripped' || info.powerLimiterState === 'latched');
 }
@@ -227,6 +240,7 @@ export function fanOverrideLabel(reason?: string): string {
     case 'overheat': return 'Turbo, overheat protection';
     case 'preset-min': return 'Preset minimum';
     case 'power-trip': return 'Medium, input power trip';
+    case 'off-cooldown': return 'Light, cooling down after Off';
     case 'none':
     case undefined:
     case '':
@@ -314,4 +328,11 @@ export function usAqiCategory(aqi?: number | null): { label: string; quality: Ai
 export function celsiusTo(unit: 'c' | 'f' | undefined, c?: number | null): number | null {
   if (c === undefined || c === null) return null;
   return unit === 'f' ? c * 9 / 5 + 32 : c;
+}
+
+// Room temperature in the unit chosen on the Air page (unitTemp). '--' when unknown.
+export function formatRoomTemp(info?: Partial<BitairInfo> | null): string {
+  if (!info || (info.roomTemp ?? -1) <= -1) return '--';
+  const v = celsiusTo(info.unitTemp, info.roomTemp);
+  return v === null ? '--' : `${v.toFixed(1)} ${info.unitTemp === 'f' ? '°F' : '°C'}`;
 }

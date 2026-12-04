@@ -31,6 +31,11 @@ export class TooltipContentComponent {
 export class TooltipDirective implements OnChanges, OnDestroy {
   @Input('appTooltip') tooltipText = '';
   @Input() tooltipPosition: 'top' | 'bottom' | 'left' | 'right' = 'top';
+  // Info icons: a click or tap toggles the tooltip instead of closing it, so
+  // it stays readable on touch screens (a tap fires mouseenter, then click).
+  @Input() tooltipToggle = false;
+
+  private shownAt = 0;
 
   private componentRef: ComponentRef<TooltipContentComponent> | null = null;
 
@@ -56,9 +61,35 @@ export class TooltipDirective implements OnChanges, OnDestroy {
 
   @HostListener('mouseleave')
   @HostListener('focusout')
-  @HostListener('click')
   onMouseLeave() {
     this.hideTooltip();
+  }
+
+  @HostListener('click')
+  onClick() {
+    if (!this.tooltipToggle) {
+      this.hideTooltip();
+      return;
+    }
+    if (!this.componentRef) {
+      if (this.tooltipText) this.showTooltip();
+    } else if (Date.now() - this.shownAt > 400) {
+      // Opened earlier: a second click closes it. A tap opens it through
+      // the emulated mouseenter right before this click, so keep that one.
+      this.hideTooltip();
+    }
+  }
+
+  @HostListener('document:click', ['$event'])
+  onDocumentClick(event: Event) {
+    if (this.tooltipToggle && this.componentRef && !this.el.nativeElement.contains(event.target as Node)) {
+      this.hideTooltip();
+    }
+  }
+
+  @HostListener('window:scroll')
+  onScroll() {
+    if (this.tooltipToggle) this.hideTooltip();
   }
 
   ngOnDestroy() {
@@ -76,7 +107,8 @@ export class TooltipDirective implements OnChanges, OnDestroy {
 
     const domElem = (this.componentRef.hostView as EmbeddedViewRef<any>).rootNodes[0] as HTMLElement;
     document.body.appendChild(domElem);
-    
+    this.shownAt = Date.now();
+
     this.positionTooltip();
   }
 

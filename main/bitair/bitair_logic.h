@@ -44,6 +44,7 @@ typedef enum {
     BITAIR_FAN_REASON_OVERHEAT,     // overheat safe mode: forced turbo
     BITAIR_FAN_REASON_PRESET_MIN,   // overclock preset minimum fan mode
     BITAIR_FAN_REASON_POWER_TRIP,   // input power trip: fan kept at Medium or more
+    BITAIR_FAN_REASON_OFF_COOLDOWN, // purifier Off: Light until the chip has cooled
 } bitair_fan_reason_t;
 
 const char *bitair_fan_mode_name(bitair_fan_mode_t mode);
@@ -118,6 +119,66 @@ uint32_t bitair_led_duty(uint16_t brightness_percent, bool night_mode);
 // Raises reg to the preset's minimum fan register while the ASIC is powered.
 // Returns reg unchanged (and leaves *reason alone) when no raise is needed.
 uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, bool asic_powered, bitair_fan_reason_t *reason);
+
+// ---------------------------------------------------------------------------
+// Purifier Off (docs/air.md). Off from AxeOS, from the purifier's own buttons
+// (GPIO40) or from the Heatbit app pauses mining through SYSTEM_MODULE.mining_paused,
+// the same path as POST /api/system/pause. The fan keeps running at Light
+// until the chip is below 45 C and the regulator below 50 C, then stops. The
+// chip diode is unreadable once the ASIC is unpowered, so the decision uses the
+// last valid chip reading plus time: at least 30 s, at most 3 min. Any other
+// mode releases only a pause this code set. Safety overrides still win: the
+// state machine only raises the fan, bitair_fan_apply_safety runs after it.
+// ---------------------------------------------------------------------------
+#define BITAIR_OFF_CHIP_COOL_C   45.0f
+#define BITAIR_OFF_VR_COOL_C     50.0f
+#define BITAIR_OFF_MIN_COOL_US   (30LL * 1000 * 1000)
+#define BITAIR_OFF_MAX_COOL_US   (180LL * 1000 * 1000)
+
+typedef enum {
+    BITAIR_OFF_NONE = 0,     // fan mode is not Off
+    BITAIR_OFF_COOLDOWN,     // Off: mining paused, fan at Light while the chip cools
+    BITAIR_OFF_STOPPED,      // Off: mining paused, fan off
+} bitair_off_phase_t;
+
+typedef enum {
+    BITAIR_OFF_ACT_NONE = 0,
+    BITAIR_OFF_ACT_PAUSE,    // set mining_paused = true
+    BITAIR_OFF_ACT_RESUME,   // set mining_paused = false (only a pause this code set)
+} bitair_off_action_t;
+
+typedef enum {
+    BITAIR_OFF_EV_NONE = 0,
+    BITAIR_OFF_EV_ENTER,     // mode became Off
+    BITAIR_OFF_EV_REHEAT,    // ASIC came back while Off (pause released elsewhere): cool again
+    BITAIR_OFF_EV_COOLED,    // cooldown done, fan stops
+    BITAIR_OFF_EV_EXIT,      // mode left Off
+} bitair_off_event_t;
+
+typedef struct {
+    bitair_off_phase_t phase;
+    int64_t since_us;        // cooldown start
+    float last_chip;         // last valid chip temperature while hashing, -1 = none
+    float last_vr;           // last valid regulator temperature, -1 = none
+    bool we_paused;          // mining_paused was set by this state machine
+} bitair_off_t;
+
+typedef struct {
+    int64_t now_us;
+    bool mode_off;           // requested purifier fan mode is Off
+    bool mining_paused;      // SYSTEM_MODULE.mining_paused right now
+    bool asic_hashing;       // ASIC initialized (chip temperature readable)
+    float chip_temp;
+    float vr_temp;
+    bool keep_paused;        // another owner (the Heatbit app link) still wants mining paused
+} bitair_off_in_t;
+
+void bitair_off_init(bitair_off_t *s);
+bitair_off_action_t bitair_off_update(bitair_off_t *s, const bitair_off_in_t *in, bitair_off_event_t *event);
+const char *bitair_off_phase_name(bitair_off_phase_t phase);
+// Raises reg to Light during the Off cooldown (reason off-cooldown). Run
+// bitair_fan_apply_safety afterwards so overheat and the 65 C latch still win.
+uint8_t bitair_off_fan_floor(uint8_t reg, const bitair_off_t *s, bool *raised);
 
 // ---------------------------------------------------------------------------
 // Overclock presets (our own names and values, see docs/overclock-presets.md)

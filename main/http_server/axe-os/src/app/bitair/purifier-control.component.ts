@@ -9,7 +9,7 @@ import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { TooltipDirective } from '../directives/tooltip.directive';
 import { SegmentedComponent, SegmentOption } from './segmented.component';
 import { BitairApiService } from './bitair-api.service';
-import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel } from './bitair.models';
+import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, purifierOffDetail, purifierOffLabel } from './bitair.models';
 
 // Fan mode, manual speed, purifier status tiles and the display LED.
 // compact: dashboard strip (fan mode only).
@@ -34,8 +34,13 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel }
           Change the target in Settings.
         </p>
       }
-      @if (info.purifierFanMode === 'off') {
-        <p class="text-sm text-secondary mt-2 mb-0">The fan stays at Light while the ASIC is powered.</p>
+      @if (offLabel) {
+        <p class="text-sm mt-2 mb-0" data-testid="purifier-off-status">
+          <i class="pi pi-pause-circle text-yellow-500 mr-1"></i><span class="text-yellow-500">{{ offLabel }}</span>
+          <span class="text-secondary"> · {{ offDetail }}. Pick a fan mode to resume.</span>
+        </p>
+      } @else if (info.purifierFanMode === 'off') {
+        <p class="text-sm text-secondary mt-2 mb-0">Off pauses mining. The fan runs at Light until the chip has cooled, then stops.</p>
       }
 
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-4" data-testid="purifier-tiles">
@@ -119,6 +124,14 @@ export class PurifierControlComponent implements OnDestroy {
     const label = fanModeLabel(this.info.purifierInputMode);
     const duty = this.info.purifierInputDuty ?? -1;
     return duty >= 0 ? `${label} (${duty.toFixed(0)} %)` : label;
+  }
+
+  get offLabel(): string {
+    return purifierOffLabel(this.info);
+  }
+
+  get offDetail(): string {
+    return purifierOffDetail(this.info);
   }
 
   get hasOverride(): boolean {

@@ -54,6 +54,15 @@ describe('AirComponent', () => {
     expect(el.querySelector('[data-testid="indoor-quality"]')?.textContent).toContain('Fair');
     expect(el.querySelector('[data-testid="ch2o-card"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="filter-card"]')?.textContent).toContain('estimate');
+    expect(el.querySelector('[data-testid="purifier-off-status"]')).toBeNull();
+  });
+
+  it('shows the purifier Off pause on the Air page', () => {
+    setup({ ...BITAIR, purifierFanMode: 'off', purifierOffState: 'cooldown', purifierOffPaused: 1, fanOverride: 'off-cooldown' });
+    http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="purifier-off-status"]')?.textContent).toContain('Mining paused (purifier off)');
+    expect(el.querySelector('[data-testid="purifier-tiles"]')?.textContent).toContain('cooling down after Off');
   });
 
   it('keeps the Heatbit app section collapsed and locked until it is set up', async () => {
@@ -100,5 +109,34 @@ describe('BitairSummaryComponent', () => {
     expect(req.request.body).toEqual({ purifierFanMode: 'turbo' });
     req.flush(null);
     http.verify();
+  });
+
+  it('shows the purifier Off pause in the Air strip', () => {
+    TestBed.configureTestingModule({
+      imports: [BitairSummaryComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+    });
+    const fixture = TestBed.createComponent(BitairSummaryComponent);
+    fixture.componentInstance.info = { ...BITAIR, purifierFanMode: 'off', purifierOffState: 'off', purifierOffPaused: 1 } as any;
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="summary-purifier-off"]')?.textContent).toContain('Mining paused (purifier off)');
+    expect(el.querySelector('[data-testid="summary-purifier-off"]')?.textContent).toContain('Fan off');
+    fixture.componentInstance.info = { ...BITAIR } as any;
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="summary-purifier-off"]')).toBeNull();
+  });
+
+  it('shows the room temperature in Fahrenheit when chosen', () => {
+    TestBed.configureTestingModule({
+      imports: [BitairSummaryComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+    });
+    const fixture = TestBed.createComponent(BitairSummaryComponent);
+    fixture.componentInstance.info = { ...BITAIR, unitTemp: 'f' } as any;
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="summary-room"]')?.textContent).toContain('70.7 °F');
+    expect(el.querySelector('[data-testid="summary-room"]')?.textContent).not.toContain('°C');
   });
 });

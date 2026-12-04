@@ -22,8 +22,8 @@ SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 # Third-party cJSON is built without -Werror (it uses sprintf).
 cc -std=c11 -O1 $SAN -w -c "$CJSON_DIR/cJSON.c" -o "$OUT.cjson.o"
 cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \
-   -I"$SRC" -I"$CJSON_DIR" -I"$OPENSSL_DIR/include" \
-   "$SRC/hb_protocol.c" "$HERE/hb_crypto_openssl.c" "$HERE/test_hb_protocol.c" "$OUT.cjson.o" \
+   -I"$SRC" -I"$ROOT/main/bitair" -I"$CJSON_DIR" -I"$OPENSSL_DIR/include" \
+   "$SRC/hb_protocol.c" "$ROOT/main/bitair/bitair_logic.c" "$HERE/hb_crypto_openssl.c" "$HERE/test_hb_protocol.c" "$OUT.cjson.o" \
    -L"$OPENSSL_DIR/lib" -lcrypto -lm -o "$OUT"
 ASAN_OPTIONS=detect_leaks=${DETECT_LEAKS:-0} "$OUT" "$TOKENS"
 "$PYTHON" -I "$HERE/verify_fernet.py" "$TOKENS"

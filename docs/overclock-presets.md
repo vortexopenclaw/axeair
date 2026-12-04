@@ -1,6 +1,6 @@
 # Performance presets
 
-Bitair only. **Settings > Performance presets** offers four presets. Each sets the ASIC frequency, the core voltage,
+Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency, the core voltage,
 and a minimum fan mode. Manual frequency and core voltage stay available in the regular AxeOS form below the presets,
 exactly as in AxeOS. Changing them by hand switches the preset to **Custom**.
 
@@ -85,3 +85,20 @@ One Bitair, purifier fan on Light unless the preset sets a higher minimum, 3 min
 525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, so Quiet uses 1150 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
 
 The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. Each preset sets a minimum fan mode for that reason.
+
+## Wall power
+
+Measured at the wall with a smart plug, one unit, case closed, HEPA filter in, 3 minutes per setting. Full table and
+setup in [power-safety.md](power-safety.md#wall-power-measurements).
+
+- Max with the fan on Turbo drew 30.56 W at the wall. The firmware estimated 25.0 W and 1.69 A for the board. That
+  includes the adapter loss and the purifier fan, so the board itself draws less.
+- Stock drew 21.81 W on Light and 24.78 W on Turbo. The fan accounts for about 3 W of that difference.
+- The firmware estimate matches or slightly exceeds what the wall numbers leave for the board, so it errs safe.
+- The worst case is about 1.8 A on the 15 V side, against the 3 A fuse.
+- With the case closed, Quiet, Stock, Performance and Max averaged 37.0, 40.5, 42.6 and 45.2 °C at the chip and 45.2,
+  48.0, 50.2 and 53.0 °C at the regulator. That is 3 to 7 °C cooler at the regulator than with the case open.
+- Performance keeps its Medium minimum fan, because at 650 MHz / 1200 mV on Light the temperatures were still rising
+  after 3 minutes.
+- Two more readings (Max on Turbo again, and the idle draw with mining paused and the fan off) are being measured. See
+  the placeholder rows in [power-safety.md](power-safety.md#wall-power-measurements).

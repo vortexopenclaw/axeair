@@ -98,6 +98,9 @@ typedef struct {
     volatile int step_reason;           // bitair_step_reason_t of the last step-down
     volatile int step_from;             // preset index stepped down from
     volatile int64_t step_us;           // 0 = never
+    // purifier Off (bitair_off_update)
+    volatile int off_phase;             // bitair_off_phase_t
+    volatile bool off_paused;           // mining is paused while the purifier is Off
 } bitair_state_t;
 
 static bitair_state_t s_state = {
@@ -854,6 +857,58 @@ esp_err_t bitair_init(GlobalState * GLOBAL_STATE)
 }
 
 // ---------------------------------------------------------------------------
+// Purifier Off: pause mining like the Heatbit app's Off, cool down, fan off
+// (bitair_off_update in bitair_logic.c, docs/air.md)
+// ---------------------------------------------------------------------------
+static bitair_off_t s_off = {.last_chip = -1.0f, .last_vr = -1.0f};
+
+static void purifier_off_poll(GlobalState *g, bitair_fan_mode_t mode, int64_t now)
+{
+    PowerManagementModule *pm = &g->POWER_MANAGEMENT_MODULE;
+    SystemModule *sys = &g->SYSTEM_MODULE;
+    bitair_off_in_t in = {
+        .now_us = now,
+        .mode_off = mode == BITAIR_FAN_OFF,
+        .mining_paused = sys->mining_paused,
+        .asic_hashing = g->ASIC_initalized,
+        .chip_temp = pm->chip_temp_avg,
+        .vr_temp = pm->vr_temp,
+#ifdef CONFIG_HEATBIT_CLOUD
+        .keep_paused = heatbit_cloud_holds_pause(),
+#endif
+    };
+    bitair_off_event_t ev;
+    bitair_off_action_t act = bitair_off_update(&s_off, &in, &ev);
+    if (act == BITAIR_OFF_ACT_PAUSE) {
+        sys->mining_paused = true;
+        ESP_LOGW(TAG, "Purifier off: mining paused");
+    } else if (act == BITAIR_OFF_ACT_RESUME) {
+        sys->mining_paused = false;
+        ESP_LOGW(TAG, "Purifier on: mining resumed");
+    }
+    switch (ev) {
+        case BITAIR_OFF_EV_ENTER:
+            ESP_LOGI(TAG, "Purifier off: fan at Light until chip < %.0f C and VR < %.0f C (%lld-%lld s)",
+                     BITAIR_OFF_CHIP_COOL_C, BITAIR_OFF_VR_COOL_C, BITAIR_OFF_MIN_COOL_US / 1000000LL,
+                     BITAIR_OFF_MAX_COOL_US / 1000000LL);
+            break;
+        case BITAIR_OFF_EV_REHEAT:
+            ESP_LOGW(TAG, "Purifier off: ASIC powered again, cooling down again");
+            break;
+        case BITAIR_OFF_EV_COOLED:
+            ESP_LOGI(TAG, "Purifier off: cooled (last chip %.1f C, VR %.1f C), fan off", s_off.last_chip, s_off.last_vr);
+            break;
+        case BITAIR_OFF_EV_EXIT:
+            ESP_LOGI(TAG, "Purifier mode %s: off state cleared", bitair_fan_mode_name(mode));
+            break;
+        default:
+            break;
+    }
+    s_state.off_phase = s_off.phase;
+    s_state.off_paused = s_off.phase != BITAIR_OFF_NONE && sys->mining_paused;
+}
+
+// ---------------------------------------------------------------------------
 // Fan control (called from FAN_CONTROLLER_task)
 // ---------------------------------------------------------------------------
 void bitair_fan_update(GlobalState * GLOBAL_STATE)
@@ -875,6 +930,9 @@ void bitair_fan_update(GlobalState * GLOBAL_STATE)
         mode = BITAIR_FAN_AUTO;
     }
 
+    // Off (AxeOS, purifier buttons or the Heatbit app) pauses mining first.
+    purifier_off_poll(GLOBAL_STATE, mode, now);
+
     uint16_t manual = nvs_config_get_u16(NVS_CONFIG_PURIFIER_MANUAL_FAN);
     uint16_t target = nvs_config_get_u16(NVS_CONFIG_TEMP_TARGET);
     bool overheat = nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE);
@@ -892,12 +950,17 @@ void bitair_fan_update(GlobalState * GLOBAL_STATE)
 
     bitair_fan_reason_t reason;
     uint8_t reg = bitair_fan_reg_for_mode(mode, manual, temp, target);
+    bool off_cooling;
+    reg = bitair_off_fan_floor(reg, &s_off, &off_cooling);
     reg = bitair_fan_apply_safety(reg, powered, hashing, temp, temp_unknown_too_long, overheat, &latch, &reason);
     const bitair_preset_t *preset = bitair_preset_get(s_state.preset_active);
     if (preset != NULL && reason == BITAIR_FAN_REASON_NONE) {
         reg = bitair_fan_apply_preset_min(reg, preset->min_fan, hashing, &reason);
     } else if (preset != NULL) {
         reg = bitair_fan_apply_preset_min(reg, preset->min_fan, hashing, NULL);
+    }
+    if (off_cooling && reason == BITAIR_FAN_REASON_NONE) {
+        reason = BITAIR_FAN_REASON_OFF_COOLDOWN;
     }
     // Input power trip: mining may be paused, but the fan keeps running.
     if (power_tripped() && reg < BITAIR_FAN_REG_AUTO) {
@@ -958,6 +1021,8 @@ void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE)
     cJSON_AddStringToObject(root, "purifierInputMode", bitair_fan_mode_name((bitair_fan_mode_t)s_state.input_mode));
     cJSON_AddFloatToObject(root, "purifierInputDuty", s_state.input_duty);
     cJSON_AddFloatToObject(root, "purifierInputPeriodUs", s_state.input_period_us);
+    cJSON_AddStringToObject(root, "purifierOffState", bitair_off_phase_name((bitair_off_phase_t)s_state.off_phase));
+    cJSON_AddNumberToObject(root, "purifierOffPaused", s_state.off_paused ? 1 : 0);
 
     cJSON_AddNumberToObject(root, "fanDutyReg", s_state.fan_reg);
     cJSON_AddFloatToObject(root, "fanPercent", bitair_fan_reg_to_percent(s_state.fan_reg));

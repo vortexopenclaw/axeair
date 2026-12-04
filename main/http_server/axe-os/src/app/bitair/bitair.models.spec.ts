@@ -1,4 +1,4 @@
-import { airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, isBitair, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
+import { airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
 
 describe('bitair.models', () => {
   it('rates indoor air with the stock firmware thresholds', () => {
@@ -39,6 +39,23 @@ describe('bitair.models', () => {
     expect(fanModeLabel('unknown')).toBe('Unknown');
     expect(fanOverrideLabel('none')).toBe('None');
     expect(fanOverrideLabel('preset-min')).toBe('Preset minimum');
+    expect(fanOverrideLabel('off-cooldown')).toBe('Light, cooling down after Off');
+  });
+
+  it('formats the room temperature in the chosen unit', () => {
+    expect(formatRoomTemp({ roomTemp: 21.5, unitTemp: 'f' } as any)).toBe('70.7 °F');
+    expect(formatRoomTemp({ roomTemp: 21.5, unitTemp: 'c' } as any)).toBe('21.5 °C');
+    expect(formatRoomTemp({ roomTemp: 21.5 } as any)).toBe('21.5 °C');
+    expect(formatRoomTemp({ roomTemp: -1, unitTemp: 'f' } as any)).toBe('--');
+  });
+
+  it('labels the purifier Off pause', () => {
+    expect(purifierOffLabel({ purifierOffState: 'cooldown', purifierOffPaused: 1 } as any)).toBe('Mining paused (purifier off)');
+    expect(purifierOffDetail({ purifierOffState: 'cooldown', purifierOffPaused: 1 } as any)).toBe('Fan at Light while the chip cools');
+    expect(purifierOffDetail({ purifierOffState: 'off', purifierOffPaused: 1 } as any)).toBe('Fan off');
+    expect(purifierOffLabel({ purifierOffState: 'off', purifierOffPaused: 0 } as any)).toBe('');
+    expect(purifierOffLabel({ purifierOffState: 'none' } as any)).toBe('');
+    expect(purifierOffLabel(null)).toBe('');
   });
 
   it('detects Bitair boards only', () => {

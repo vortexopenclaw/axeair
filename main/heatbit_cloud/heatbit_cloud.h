@@ -20,6 +20,11 @@ typedef struct GlobalState GlobalState;
 
 esp_err_t heatbit_cloud_start(GlobalState *GLOBAL_STATE);
 
+/* True while the app link is on and the app wants mining paused (unit off
+ * in the app, or the air_purifier work mode). The purifier Off logic keeps
+ * its pause in place then instead of resuming. */
+bool heatbit_cloud_holds_pause(void);
+
 /* Adds the heatbit* settings and link status to /api/system/info. */
 void heatbit_cloud_add_json(cJSON *root);
 

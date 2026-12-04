@@ -3,11 +3,13 @@
     @if (info$ | async; as info) {
         @if (info.boardVersion === 'bitair') {
             <app-oc-presets [info]="info" (applied)="onPresetApplied($event)"></app-oc-presets>
-            <app-power-limits [info]="info"></app-power-limits>
         }
     }
     <app-edit></app-edit>
     @if (info$ | async; as info) {
+        @if (info.boardVersion === 'bitair') {
+            <app-power-limits [info]="info"></app-power-limits>
+        }
         @if (info.boardVersion === 'bitair' && info.heatbitLink !== undefined) {
             <app-heatbit-settings [info]="info"></app-heatbit-settings>
         }

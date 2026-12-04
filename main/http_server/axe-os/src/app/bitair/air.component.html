@@ -52,7 +52,7 @@
         @if ((info.airCH2O ?? -1) >= 0) {
           <div class="card" data-testid="ch2o-card">
             <h6 class="flex justify-between mb-1">
-              <span appTooltip="Formaldehyde channel of the air sensor, with the scale the stock firmware uses. Not verified against a reference meter." tooltipPosition="top">
+              <span appTooltip="Formaldehyde channel of the air sensor, with the scale the stock firmware uses. Not verified against a reference meter." tooltipPosition="top" [tooltipToggle]="true">
                 Formaldehyde <i class="pi pi-info-circle text-xs text-secondary"></i>
               </span>
               <span>{{ info.airCH2O | number:'1.3-3' }} mg/m³</span>

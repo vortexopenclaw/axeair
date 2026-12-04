@@ -339,6 +339,262 @@ static void test_filter(void)
     CHECK_NEAR(bitair_filter_remaining_percent(10.0, 0), 0.0f, 0.001f);
 }
 
+// ---------------------------------------------------------------------------
+// Purifier Off: device model (state machine, power management, fan pipeline)
+// ---------------------------------------------------------------------------
+#define SEC (1000LL * 1000)
+
+typedef struct {
+    bitair_off_t off;
+    bitair_fan_mode_t mode;
+    bool mining_paused;
+    bool hashing;
+    bool stop_lag;          // power management reacts one tick late
+    float chip, vr;         // live readings while hashing
+    bool overheat;
+    bool keep_paused;       // app link still wants mining paused
+    bool latch;
+    int64_t t;
+    uint8_t reg;
+    bitair_fan_reason_t reason;
+    bitair_off_event_t ev;
+} offdev_t;
+
+static void offdev_init(offdev_t *d, bitair_fan_mode_t mode)
+{
+    memset(d, 0, sizeof(*d));
+    bitair_off_init(&d->off);
+    d->mode = mode;
+    d->hashing = true;
+    d->chip = 44.0f;
+    d->vr = 49.0f;
+    d->t = 1000 * SEC;
+}
+
+// One 1 s step in the order of bitair_fan_update: Off state machine, then the
+// fan pipeline. Power management (mining_stop / mining_start) follows the
+// pause flag, immediately or one step late.
+static void offdev_tick(offdev_t *d)
+{
+    d->t += SEC;
+    bool want_run = !d->mining_paused && !d->overheat;
+    if (d->stop_lag) d->hashing = want_run;
+    bitair_off_in_t in = {
+        .now_us = d->t, .mode_off = d->mode == BITAIR_FAN_OFF, .mining_paused = d->mining_paused,
+        .asic_hashing = d->hashing, .chip_temp = d->hashing ? d->chip : -1.0f, .vr_temp = d->vr,
+        .keep_paused = d->keep_paused,
+    };
+    bitair_off_action_t act = bitair_off_update(&d->off, &in, &d->ev);
+    if (act == BITAIR_OFF_ACT_PAUSE) d->mining_paused = true;
+    if (act == BITAIR_OFF_ACT_RESUME) d->mining_paused = false;
+    want_run = !d->mining_paused && !d->overheat;
+    if (!d->stop_lag) d->hashing = want_run;
+    if (!d->hashing && d->vr > 30.0f) d->vr -= 0.1f;   // regulator cools when idle
+
+    float temp = d->hashing ? d->chip : -1.0f;
+    bool raised;
+    uint8_t reg = bitair_fan_reg_for_mode(d->mode, 0, temp, 60);
+    reg = bitair_off_fan_floor(reg, &d->off, &raised);
+    reg = bitair_fan_apply_safety(reg, d->hashing, d->hashing, temp, false, d->overheat, &d->latch, &d->reason);
+    if (raised && d->reason == BITAIR_FAN_REASON_NONE) d->reason = BITAIR_FAN_REASON_OFF_COOLDOWN;
+    d->reg = reg;
+}
+
+static int offdev_run_until_stopped(offdev_t *d, int max_s)
+{
+    for (int i = 1; i <= max_s; i++) {
+        offdev_tick(d);
+        if (d->off.phase == BITAIR_OFF_STOPPED) return i;
+    }
+    return -1;
+}
+
+static void test_off_axeos(void)
+{
+    offdev_t d;
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    offdev_tick(&d);
+    CHECK(d.off.phase == BITAIR_OFF_NONE && !d.mining_paused && d.reg == BITAIR_FAN_REG_AUTO);
+
+    d.mode = BITAIR_FAN_OFF;                      // PATCH purifierFanMode=off
+    offdev_tick(&d);
+    CHECK(d.ev == BITAIR_OFF_EV_ENTER);
+    CHECK(d.mining_paused && d.off.we_paused && !d.hashing);
+    CHECK(d.off.phase == BITAIR_OFF_COOLDOWN);
+    CHECK(d.reg == BITAIR_FAN_REG_SILENT && d.reason == BITAIR_FAN_REASON_OFF_COOLDOWN);
+    CHECK(strcmp(bitair_off_phase_name(d.off.phase), "cooldown") == 0);
+    CHECK(strcmp(bitair_fan_reason_name(d.reason), "off-cooldown") == 0);
+    // chip 44 C (last valid) and VR 49 C: off after the 30 s minimum
+    int s = offdev_run_until_stopped(&d, 300);
+    CHECK(s == 30);                               // 30 s after entering
+    CHECK(d.ev == BITAIR_OFF_EV_COOLED);
+    CHECK(d.reg == BITAIR_FAN_REG_OFF && d.reason == BITAIR_FAN_REASON_NONE);
+    CHECK(strcmp(bitair_off_phase_name(d.off.phase), "off") == 0);
+    for (int i = 0; i < 600; i++) offdev_tick(&d);
+    CHECK(d.mining_paused && d.reg == 0 && d.off.phase == BITAIR_OFF_STOPPED);
+
+    d.mode = BITAIR_FAN_AUTO;                     // resume from AxeOS
+    offdev_tick(&d);
+    CHECK(d.ev == BITAIR_OFF_EV_EXIT);
+    CHECK(!d.mining_paused && d.hashing && d.off.phase == BITAIR_OFF_NONE && !d.off.we_paused);
+    CHECK(d.reg == BITAIR_FAN_REG_AUTO);
+    CHECK(strcmp(bitair_off_phase_name(BITAIR_OFF_NONE), "none") == 0);
+}
+
+static void test_off_cooldown_limits(void)
+{
+    offdev_t d;
+    // Chip above 45 C at the last valid reading: unreadable afterwards, so the
+    // fan runs for the 3 min maximum.
+    offdev_init(&d, BITAIR_FAN_TURBO);
+    d.chip = 49.9f;
+    offdev_tick(&d);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    CHECK(d.off.last_chip > 49.0f);
+    CHECK(offdev_run_until_stopped(&d, 400) == 180);
+    CHECK(d.reg == 0);
+
+    // Regulator at 55 C: cools 0.1 C/s while idle, under 50 C after ~51 s
+    offdev_init(&d, BITAIR_FAN_SILENT);
+    d.vr = 55.0f;
+    offdev_tick(&d);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    int s = offdev_run_until_stopped(&d, 400);
+    CHECK(s > 30 && s < 60);
+    CHECK(d.off.last_vr < BITAIR_OFF_VR_COOL_C);
+
+    // Never below the 30 s minimum, even fully cold
+    offdev_init(&d, BITAIR_FAN_SILENT);
+    d.chip = 30.0f;
+    d.vr = 30.0f;
+    d.mode = BITAIR_FAN_OFF;
+    CHECK(offdev_run_until_stopped(&d, 400) == 31);
+
+    // ASIC stops one step late: the chip reading of that step still counts,
+    // and the 65 C turbo latch wins until the core is off.
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    d.stop_lag = true;
+    d.chip = 66.0f;
+    offdev_tick(&d);
+    CHECK(d.reg == BITAIR_FAN_REG_TURBO && d.reason == BITAIR_FAN_REASON_TEMP);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    CHECK(d.mining_paused && d.hashing);          // power management not there yet
+    CHECK(d.reg == BITAIR_FAN_REG_TURBO && d.reason == BITAIR_FAN_REASON_TEMP);
+    offdev_tick(&d);
+    CHECK(!d.hashing && d.reg == BITAIR_FAN_REG_SILENT && d.reason == BITAIR_FAN_REASON_OFF_COOLDOWN);
+    CHECK(d.off.last_chip >= 66.0f);
+    CHECK(offdev_run_until_stopped(&d, 400) == 179);
+}
+
+static void test_off_button(void)
+{
+    // GPIO40 'off' from the purifier's own buttons goes through the debounce
+    // and sets the same fan mode setting as AxeOS.
+    offdev_t d;
+    offdev_init(&d, BITAIR_FAN_SILENT);
+    bitair_input_debounce_t deb;
+    bitair_input_debounce_init(&deb);
+    bitair_input_event_t ev = BITAIR_INPUT_EVENT_NONE;
+    for (int i = 0; i < 5; i++) ev = bitair_input_debounce_feed(&deb, bitair_classify_duty(50.0f), 5);
+    CHECK(ev == BITAIR_INPUT_EVENT_BASELINE);     // baseline is not applied
+    offdev_tick(&d);
+    CHECK(!d.mining_paused);
+    for (int i = 0; i < 5; i++) ev = bitair_input_debounce_feed(&deb, bitair_classify_duty(0.0f), 5);
+    CHECK(ev == BITAIR_INPUT_EVENT_CHANGED && deb.accepted == BITAIR_FAN_OFF);
+    d.mode = deb.accepted;
+    offdev_tick(&d);
+    CHECK(d.mining_paused && d.off.we_paused && d.off.phase == BITAIR_OFF_COOLDOWN);
+    CHECK(d.reg == BITAIR_FAN_REG_SILENT);
+    CHECK(offdev_run_until_stopped(&d, 400) > 0 && d.reg == 0);
+    // Button back to Light: resume
+    for (int i = 0; i < 5; i++) ev = bitair_input_debounce_feed(&deb, bitair_classify_duty(50.0f), 5);
+    CHECK(ev == BITAIR_INPUT_EVENT_CHANGED && deb.accepted == BITAIR_FAN_SILENT);
+    d.mode = deb.accepted;
+    offdev_tick(&d);
+    CHECK(!d.mining_paused && d.hashing && d.reg == BITAIR_FAN_REG_SILENT && d.off.phase == BITAIR_OFF_NONE);
+}
+
+static void test_off_overheat(void)
+{
+    offdev_t d;
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    for (int i = 0; i < 10; i++) offdev_tick(&d);
+    CHECK(d.off.phase == BITAIR_OFF_COOLDOWN && d.reg == BITAIR_FAN_REG_SILENT);
+    d.overheat = true;                            // overheat safe mode during the cooldown
+    offdev_tick(&d);
+    CHECK(d.reg == BITAIR_FAN_REG_TURBO && d.reason == BITAIR_FAN_REASON_OVERHEAT);
+    for (int i = 0; i < 60; i++) offdev_tick(&d);
+    CHECK(d.off.phase == BITAIR_OFF_STOPPED);     // the cooldown timer kept running
+    CHECK(d.reg == BITAIR_FAN_REG_TURBO && d.reason == BITAIR_FAN_REASON_OVERHEAT);   // overheat still wins
+    d.overheat = false;
+    offdev_tick(&d);
+    CHECK(d.reg == 0 && d.mining_paused);
+    // Leaving Off while the overheat flag is set: pause released, overheat
+    // still keeps the ASIC off and the fan at Turbo.
+    d.overheat = true;
+    d.mode = BITAIR_FAN_SILENT;
+    offdev_tick(&d);
+    CHECK(!d.mining_paused && !d.hashing && d.reg == BITAIR_FAN_REG_TURBO);
+}
+
+static void test_off_pause_ownership(void)
+{
+    offdev_t d;
+    // Mining already paused (POST /api/system/pause): Off does not take it over
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    d.mining_paused = true;
+    offdev_tick(&d);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    CHECK(d.mining_paused && !d.off.we_paused);
+    offdev_run_until_stopped(&d, 400);
+    d.mode = BITAIR_FAN_AUTO;
+    offdev_tick(&d);
+    CHECK(d.ev == BITAIR_OFF_EV_EXIT && d.mining_paused);   // the other pause stays
+
+    // Pause released elsewhere while Off: re-asserted, and a short restart of
+    // the ASIC starts a new cooldown.
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_run_until_stopped(&d, 400);
+    d.mining_paused = false;                      // e.g. POST /api/system/resume
+    d.hashing = true;
+    offdev_tick(&d);
+    CHECK(d.ev == BITAIR_OFF_EV_REHEAT && d.mining_paused && d.off.phase == BITAIR_OFF_COOLDOWN);
+    CHECK(d.reg == BITAIR_FAN_REG_SILENT);
+    CHECK(offdev_run_until_stopped(&d, 400) > 0);
+
+    // The app link still wants mining paused: leaving Off keeps the pause
+    offdev_init(&d, BITAIR_FAN_AUTO);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    CHECK(d.off.we_paused);
+    d.keep_paused = true;
+    d.mode = BITAIR_FAN_AUTO;
+    offdev_tick(&d);
+    CHECK(d.ev == BITAIR_OFF_EV_EXIT && d.mining_paused && !d.off.we_paused);
+
+    // Floor never lowers the register and never exceeds the cap
+    bitair_off_t s;
+    bitair_off_init(&s);
+    bool raised = true;
+    CHECK(bitair_off_fan_floor(0, &s, &raised) == 0 && !raised);
+    s.phase = BITAIR_OFF_COOLDOWN;
+    for (int r = 0; r < 256; r++) {
+        uint8_t o = bitair_off_fan_floor((uint8_t)r, &s, &raised);
+        CHECK(o <= BITAIR_FAN_REG_MAX && o >= BITAIR_FAN_REG_SILENT);
+        CHECK(raised == (r < BITAIR_FAN_REG_SILENT));
+    }
+    s.phase = BITAIR_OFF_STOPPED;
+    CHECK(bitair_off_fan_floor(0, &s, &raised) == 0 && !raised);
+    CHECK(bitair_off_fan_floor(0, NULL, &raised) == 0 && !raised);
+}
+
 int main(void)
 {
     test_mode_names();
@@ -355,6 +611,11 @@ int main(void)
     test_stepdown();
     test_air_quality();
     test_filter();
+    test_off_axeos();
+    test_off_cooldown_limits();
+    test_off_button();
+    test_off_overheat();
+    test_off_pause_ownership();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

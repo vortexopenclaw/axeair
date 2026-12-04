@@ -5,6 +5,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ToastrService } from 'ngx-toastr';
 import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
+import { TooltipDirective } from '../directives/tooltip.directive';
 import { BitairApiService } from './bitair-api.service';
 import { BitairInfo, limiterAlert, limiterLabel } from './bitair.models';
 
@@ -17,85 +18,66 @@ const MIN_MA = 1000;
 @Component({
   selector: 'app-power-limits',
   standalone: true,
-  imports: [CommonModule, FormsModule, SliderComponent, CheckboxComponent],
+  imports: [CommonModule, FormsModule, SliderComponent, CheckboxComponent, TooltipDirective],
   template: `
+    <h3 class="mt-5">Input Power</h3>
     <div class="card" data-testid="power-limits">
-      <div class="flex flex-wrap items-center gap-3 mb-1">
-        <h4 class="font-medium m-0 mr-auto">Input power limit</h4>
-        <span class="status-pill" data-testid="limiter-state" [ngClass]="pillClass">{{ stateLabel }}</span>
-      </div>
-      <p class="text-sm text-secondary mt-0 mb-4">
-        Keeps the input well below the {{ info.inputFuseRating ?? 3 }} A input fuse. Applies to presets and to manual
-        frequency and voltage: above the limit the firmware lowers the frequency in 25 MHz steps. The input current is an
-        estimate from the core regulator (there is no input current sensor).
-      </p>
-
       @if (alert) {
         <div class="alert mb-4" data-testid="power-alert">
-          <div class="flex items-start gap-3">
-            <i class="pi pi-exclamation-triangle text-xl text-red-500 mt-1"></i>
-            <div class="flex-1">
-              <div class="font-medium mb-1">
-                @if (info.powerLimiterState === 'latched') { Mining stopped after repeated input power trips }
-                @else if (info.powerLimiterPaused === 1) { Mining paused: input current above {{ info.inputCurrentTrip }} A }
-                @else { Input power trip: running at the Quiet preset }
-              </div>
-              <p class="text-sm mt-0 mb-2">
-                The estimated input current went above {{ info.inputCurrentTrip }} A for more than 2 seconds. The fan keeps running.
-                @if (info.powerLimiterState !== 'latched' && (info.powerLimiterHoldoffS ?? 0) > 0) {
-                  Normal limits return in about {{ minutes(info.powerLimiterHoldoffS) }} min.
-                }
-                Check the power adapter and the settings before clearing.
-              </p>
-              <button type="button" class="btn btn-danger text-sm" data-testid="power-clear" (click)="clearTrip()">Clear and resume</button>
-            </div>
+          <div class="font-medium mb-1">
+            <i class="pi pi-exclamation-triangle text-red-500 mr-2"></i>
+            @if (info.powerLimiterState === 'latched') { Mining stopped after repeated input power trips }
+            @else if (info.powerLimiterPaused === 1) { Mining paused: input current above {{ info.inputCurrentTrip }} A }
+            @else { Input power trip: running at the Quiet preset }
           </div>
+          <p class="text-sm mt-0 mb-2">
+            The fan keeps running.
+            @if (info.powerLimiterState !== 'latched' && (info.powerLimiterHoldoffS ?? 0) > 0) {
+              Normal limits return in about {{ minutes(info.powerLimiterHoldoffS) }} min.
+            }
+            Check the adapter and settings before clearing.
+          </p>
+          <button type="button" class="btn btn-danger text-sm" data-testid="power-clear" (click)="clearTrip()">Clear and resume</button>
         </div>
       }
-
-      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-x-6 gap-y-2 text-sm mb-4">
-        <div class="flex justify-between gap-2"><span class="text-secondary">Input current (est.)</span>
-          <span data-testid="input-current">{{ amps(info.inputCurrentEstimate) }}</span></div>
-        <div class="flex justify-between gap-2"><span class="text-secondary">Input power (est.)</span>
-          <span data-testid="input-power">{{ watts(info.inputPowerEstimate) }}</span></div>
-        <div class="flex justify-between gap-2"><span class="text-secondary">Input voltage</span>
-          <span>{{ (info.inputEstimateVbus ?? 0) > 0 ? (info.inputEstimateVbus | number:'1.1-1') + ' V' : '--' }}{{ info.inputEstimateVbusAssumed === 1 ? ' (assumed)' : '' }}</span></div>
-        <div class="flex justify-between gap-2"><span class="text-secondary">Core power (VR out)</span>
-          <span>{{ watts(info.corePowerMeasured) }}</span></div>
-        <div class="flex justify-between gap-2"><span class="text-secondary">Frequency</span>
-          <span data-testid="effective-frequency">{{ info.frequencyEffective ?? info.frequency }} MHz
-            @if ((info.powerLimiterFreqCap ?? 0) > 0) { <span class="text-yellow-500">(set {{ info.frequency }})</span> }</span></div>
-        <div class="flex justify-between gap-2"><span class="text-secondary">Step-downs / trips</span>
-          <span>{{ info.powerLimiterStepDowns ?? 0 }} / {{ info.powerLimiterTrips ?? 0 }}</span></div>
-        <div class="flex justify-between gap-2 xl:col-span-2"><span class="text-secondary">Last event</span>
-          <span>{{ lastEvent }}</span></div>
+      <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+        <label class="w-full md:w-2/12 font-medium">
+          <span appTooltip="Estimated from the core regulator. There is no input current sensor." tooltipPosition="top" [tooltipToggle]="true">
+            Input (est.) <i class="pi pi-info-circle text-xs text-secondary"></i></span>
+        </label>
+        <div class="w-full md:w-10/12 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span data-testid="input-current">{{ amps(info.inputCurrentEstimate) }}</span>
+          <span class="text-secondary" data-testid="input-power">{{ watts(info.inputPowerEstimate) }}</span>
+          <span class="text-secondary" data-testid="effective-frequency">{{ info.frequencyEffective ?? info.frequency }} MHz
+            @if ((info.powerLimiterFreqCap ?? 0) > 0) { <span class="text-yellow-500">(set {{ info.frequency }})</span> }</span>
+          <span class="status-pill" data-testid="limiter-state" [ngClass]="pillClass"
+                [appTooltip]="'Step-downs ' + (info.powerLimiterStepDowns ?? 0) + ', trips ' + (info.powerLimiterTrips ?? 0) + '. Last event: ' + lastEvent"
+                tooltipPosition="top">{{ stateLabel }}</span>
+        </div>
       </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div>
-          <h6 class="flex justify-between mb-1">Sustained input current limit<span data-testid="limit-value">{{ limitA | number:'1.2-2' }} A
-            (≈ {{ limitA * 15 | number:'1.0-0' }} W)</span></h6>
-          <app-slider [min]="1" [max]="beyond ? 2.25 : 2" [step]="0.05" [(ngModel)]="limitA" (ngModelChange)="dirty = true" />
-          <label class="flex items-center gap-2 cursor-pointer select-none text-sm mt-2" for="inputBeyond">
-            <app-checkbox inputId="inputBeyond" name="inputBeyond" [ngModel]="beyond" (ngModelChange)="setBeyond($event)" />
-            Allow up to 2.25 A (beyond spec, 75 % of the fuse)
+      <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+        <label class="w-full md:w-2/12 font-medium">
+          <span [appTooltip]="'Keeps the input below the ' + (info.inputFuseRating ?? 3) + ' A fuse. Above it, frequency drops in 25 MHz steps. Above ' + (info.inputCurrentTrip ?? 2.5) + ' A for 2 s: Quiet preset, then a mining pause.'"
+                tooltipPosition="top" [tooltipToggle]="true">Current Limit <i class="pi pi-info-circle text-xs text-secondary"></i></span>
+        </label>
+        <div class="w-full md:w-10/12">
+          <label class="block mb-1">
+            <span data-testid="limit-value">{{ limitA | number:'1.2-2' }} A (≈ {{ limitA * 15 | number:'1.0-0' }} W)</span>
+            @if (limitA > 2.0001) {
+              <b class="text-orange-500 ml-2 font-medium" data-testid="beyond-warning">Needs an adapter rated {{ limitA * 15 + 5 | number:'1.0-0' }} W or more</b>
+            }
           </label>
-          @if (limitA > 2.0001) {
-            <p class="text-xs text-orange-500 mt-1 mb-0" data-testid="beyond-warning">
-              Above 2.0 A the unit may draw more than the adapter that came with it can deliver. Use it only with an adapter
-              you know is rated for at least {{ limitA * 15 + 5 | number:'1.0-0' }} W.
-            </p>
-          }
-          <div class="flex justify-end mt-2">
-            <button type="button" class="btn btn-secondary text-sm" data-testid="save-limit" [disabled]="!dirty" (click)="saveLimit()">Save limit</button>
+          <div class="flex items-center gap-3">
+            <app-slider class="flex-1" [min]="1" [max]="beyond ? 2.25 : 2" [step]="0.05" [(ngModel)]="limitA" (ngModelChange)="dirty = true" />
+            <button type="button" class="btn btn-secondary text-sm" data-testid="save-limit" [disabled]="!dirty" (click)="saveLimit()">Save</button>
           </div>
         </div>
-        <div class="text-xs text-secondary">
-          <div class="mb-1">Hard trip: above {{ info.inputCurrentTrip ?? 2.5 }} A for 2 s drops to the Quiet preset at once; if the
-            current stays high, mining pauses (the fan keeps running). Three trips within an hour stop mining until cleared.</div>
-          <div class="mb-1">If the regulator readings fail, the limiter falls back to the Stock preset's frequency and voltage.</div>
-          <div>Estimate: core power ÷ 0.85 (regulator) ÷ 0.90 (5 V buck) + 1.5 W, divided by the measured input voltage.
-            The purifier fan is powered on the purifier side and is not included. Numbers are estimates until measured on hardware.</div>
+      </div>
+      <div class="flex flex-col md:flex-row md:items-center gap-2">
+        <label for="inputBeyond" class="w-full md:w-2/12 font-medium cursor-pointer select-none">Allow 2.25 A</label>
+        <div class="w-full md:w-10/12 flex items-center gap-2">
+          <app-checkbox inputId="inputBeyond" name="inputBeyond" [ngModel]="beyond" (ngModelChange)="setBeyond($event)" />
+          <small class="text-secondary">Beyond spec, 75 % of the fuse</small>
         </div>
       </div>
     </div>
@@ -112,7 +94,7 @@ const MIN_MA = 1000;
       border: 1px solid color-mix(in srgb, #ef4444 50%, transparent);
       background: color-mix(in srgb, #ef4444 8%, transparent);
       border-radius: var(--border-radius, 2px);
-      padding: 1rem;
+      padding: .75rem 1rem;
     }
   `]
 })

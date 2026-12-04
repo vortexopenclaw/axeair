@@ -103,6 +103,52 @@ Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirm
 
 With the VBUS reading missing (12 V assumed) Max would read 2.24 A and be limited: that is intended.
 
+## Wall power measurements
+
+Measured on one unit with the case closed and the HEPA filter in. A Govee smart plug at the wall (about 118 V AC)
+measured the whole unit: the power adapter, the purifier with its fan, and the mining board. Each setting ran for 3
+minutes. The board input estimate is the firmware's own number (`inputPowerEstimate` and `inputCurrentEstimate`) read
+at the same time.
+
+| Setting | Fan | Wall | Board estimate | Estimated input current | Chip | Regulator |
+|---|---|---|---|---|---|---|
+| Max 675 MHz / 1225 mV | Turbo | 30.56 W | 25.0 W | 1.69 A | 45 °C | 53 °C |
+| 650 MHz / 1200 mV | Light | 25.69 W | 23.7 W | 1.59 A | 49.9 °C, still rising | 58 °C |
+| Stock 600 MHz / 1150 mV | Turbo | 24.78 W | 19.5 W | 1.30 A | 39 °C | 46 °C |
+| Stock 600 MHz / 1150 mV | Light | 21.81 W | 19.8 W | 1.33 A | 44 °C | 52 °C |
+<!-- PLACEHOLDER wall-power: the owner is measuring these two rows now. Replace "pending" with the readings. -->
+| Max 675 MHz / 1225 mV (repeat) | Turbo | pending | pending | pending | pending | pending |
+| Mining paused, idle | Off | pending | pending | pending | pending | pending |
+
+What this shows:
+
+- **The purifier fan draws about 3 W more on Turbo than on Light.** At Stock the wall reading went from 21.81 W on
+  Light to 24.78 W on Turbo while the board estimate stayed within 0.3 W.
+- **The estimate errs on the safe side.** The wall number includes the adapter's conversion loss and the purifier fan,
+  and the board estimate includes neither (the fan is powered on the purifier side, not through F1). Taking those
+  out of the wall number leaves a board input that matches the estimate or sits slightly below it.
+- **The fuse has a wide margin.** The worst case was Max with the fan on Turbo: 30.56 W at the wall. Even if all of
+  it reached the 15 V side, with no adapter loss and the fan counted as well, that is about 2.0 A. With a typical
+  adapter loss of about 12 % it is about 1.8 A. Either way it stays well below the 3 A fuse and close to the 1.69 A
+  the firmware estimated.
+
+### Closed-case preset test
+
+The presets measured with the case closed, chip and regulator averages over each run:
+
+| Preset | Chip | Regulator |
+|---|---|---|
+| Quiet (the former 525 MHz / 1100 mV) | 37.0 °C | 45.2 °C |
+| Stock | 40.5 °C | 48.0 °C |
+| Performance (the former 625 MHz / 1175 mV) | 42.6 °C | 50.2 °C |
+| Max | 45.2 °C | 53.0 °C |
+
+The closed case ran 3 to 7 °C cooler at the regulator than the open case, because the case channels the purifier's
+airflow over the heatsink. Run the unit with the case closed.
+
+Performance keeps Medium as its minimum fan mode. At 650 MHz / 1200 mV on Light the temperatures were still rising
+after 3 minutes.
+
 ## API
 
 `/api/system/info` (and the live websocket): `inputPowerEstimate`, `inputCurrentEstimate` (5 s average),

@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { EditComponent } from './edit.component';
+import { EditComponent, boardHasDisplay } from './edit.component';
 import { provideHttpClient } from '@angular/common/http';
 import { provideToastr } from 'ngx-toastr';
 import { provideRouter } from '@angular/router';
@@ -26,6 +26,13 @@ describe('EditComponent', () => {
 
   it('should not offer the fixed ST7789 display as a selectable option', () => {
     expect(component.displays).not.toContain('ST7789 (320x170)');
+  });
+
+  it('shows the Display section unless the board is a Bitair (no display connected)', () => {
+    expect(component.hasDisplay).toBeTrue();
+    expect(boardHasDisplay('601')).toBeTrue();
+    expect(boardHasDisplay(undefined)).toBeTrue();
+    expect(boardHasDisplay('bitair')).toBeFalse();
   });
 
   it('should treat a fixed ST7789 display as non-configurable', () => {

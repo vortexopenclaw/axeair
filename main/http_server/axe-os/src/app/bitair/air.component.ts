@@ -18,7 +18,7 @@ import { BitairApiService } from './bitair-api.service';
 import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weatherIcon, weatherText } from './open-meteo.service';
 import {
   AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
-  airQuality, celsiusTo, isBitair, limiterAlert, limiterLabel, usAqiCategory
+  airQuality, celsiusTo, formatRoomTemp, isBitair, limiterAlert, limiterLabel, usAqiCategory
 } from './bitair.models';
 
 // US EPA breakpoints (2024) for the outdoor particulate bars.
@@ -165,9 +165,7 @@ export class AirComponent implements OnInit, OnDestroy {
   }
 
   roomTemp(info: BitairInfo): string {
-    if ((info.roomTemp ?? -1) <= -1) return '--';
-    const v = celsiusTo(info.unitTemp, info.roomTemp);
-    return v === null ? '--' : `${v.toFixed(1)}${this.tempSuffix(info)}`;
+    return formatRoomTemp(info);
   }
 
   // ---- Filter ----

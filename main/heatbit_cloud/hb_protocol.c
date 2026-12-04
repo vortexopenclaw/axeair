@@ -1021,6 +1021,33 @@ void hb_backoff_reset(hb_backoff_t *b)
     b->current_ms = b->min_ms;
 }
 
+bool hb_cloud_wants_pause(bool app_power_on, const char *work_mode)
+{
+    return !app_power_on || (work_mode != NULL && strcmp(work_mode, "air_purifier") == 0);
+}
+
+hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool from_command, bool pool_idle,
+                                      bool *we_paused)
+{
+    if (want_pause) {
+        *we_paused = true;
+        return mining_paused ? HB_PAUSE_KEEP : HB_PAUSE_SET;
+    }
+    if (mining_paused && (from_command || *we_paused) && pool_idle) {
+        *we_paused = false;
+        return HB_PAUSE_CLEAR;
+    }
+    if (!mining_paused) {
+        *we_paused = false;
+    }
+    return HB_PAUSE_KEEP;
+}
+
+bool hb_app_power_restore(bool app_power_on, const char *axeos_mode)
+{
+    return !app_power_on && (axeos_mode == NULL || strcmp(axeos_mode, "off") != 0);
+}
+
 const char *hb_app_fan_mode(const char *m)
 {
     if (m != NULL) {

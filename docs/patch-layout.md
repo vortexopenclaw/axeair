@@ -69,8 +69,9 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 
 ### Status (`/api/system/info` and the `/api/ws/live` stream)
 
-`purifierInputMode`, `purifierInputDuty`, `purifierInputPeriodUs`, `fanDutyReg`, `fanPercent`, `fanMaxPercent`,
-`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`, `power-trip`), `fanTach`, `airSensorOk`,
+`purifierInputMode`, `purifierInputDuty`, `purifierInputPeriodUs`, `purifierOffState` (`none`, `cooldown`, `off`),
+`purifierOffPaused` (1 while Off holds mining paused), `fanDutyReg`, `fanPercent`, `fanMaxPercent`,
+`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`, `power-trip`, `off-cooldown`), `fanTach`, `airSensorOk`,
 `airCO2` (ppm), `airTVOC` (mg/m³), `airCH2O` (mg/m³), `airQuality`, `roomTemp`, `roomHumidity`, `inputVoltageVbus`,
 `filterRemainingPercent`, `ocPresetActive`, `ocStepDownReason`, `ocStepDownFrom`, `ocStepDownAgeS`, and the
 `heatbit*` link status fields, the input power fields of [power-safety.md](power-safety.md), and the `ota*`/`stock*`
