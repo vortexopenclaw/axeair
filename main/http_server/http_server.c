@@ -45,6 +45,7 @@
 #include "log_buffer.h"
 #include "cjson_utils.h"
 #include "utils.h"
+#include "bitair.h"
 
 static const char * TAG = "http_server";
 static const char * CORS_TAG = "CORS";
@@ -919,6 +920,11 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
             ESP_LOGW(TAG, "Invalid display rotation: '%d'", item->valueint);
             result = false;
         }
+    }
+
+    // Bitair purifier, presets and Heatbit app link settings (main/bitair)
+    if (!bitair_validate_patch(root)) {
+        result = false;
     }
 
     // Validate pools array separately
@@ -1852,7 +1858,7 @@ esp_err_t start_rest_server(GlobalState * global_state)
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8192;
     config.max_open_sockets = 20;
-    config.max_uri_handlers = 25;
+    config.max_uri_handlers = 26; // +1 for /api/bitair/*
     config.close_fn = websocket_close_fn;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;
@@ -1881,6 +1887,11 @@ esp_err_t start_rest_server(GlobalState * global_state)
     
     // Register theme API endpoints
     ESP_ERROR_CHECK(register_theme_api_endpoints(server, rest_context));
+
+    // Bitair Air page and settings API (main/bitair)
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        bitair_register_http(server);
+    }
 
     /* URI handler for fetching system info */
     httpd_uri_t system_info_get_uri = {

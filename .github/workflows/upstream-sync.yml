@@ -1,0 +1,136 @@
+name: Upstream sync
+
+# Daily: if bitaxeorg/ESP-Miner has a new release, replay this fork's patch
+# set onto it, build and test it, and publish v<upstream>-air.1 without any
+# manual review. On a conflict or a failed build, the job fails and opens an
+# issue, so the owner gets a notification. See MAINTAINING.md.
+#
+# Needs the secret SYNC_TOKEN: a fine-grained token for this repository with
+# Contents and Workflows read/write. GITHUB_TOKEN cannot push commits that
+# touch .github/workflows, and its pushes do not start other workflows. The
+# tag pushed with SYNC_TOKEN starts build.yml, which publishes the release.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to sync to (empty = latest release)
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: bitaxeorg/ESP-Miner
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+      needed: ${{ steps.latest.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          current=$(tr -d ' \n' < UPSTREAM_VERSION)
+          echo "upstream latest: $tag, fork base: $current"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" != "$current" ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag-air.1" >/dev/null; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  rebase:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      branch: ${{ steps.sync.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - name: Replay the patch set
+        id: sync
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          git config user.name "ESP-Miner Air automation"
+          git config user.email "noreply@esp-miner-air.invalid"
+          base=$(tr -d ' \n' < UPSTREAM_VERSION)
+          for t in "$base" "$TAG"; do
+            git rev-parse -q --verify "refs/tags/$t" >/dev/null || \
+              git fetch --no-tags "https://github.com/$UPSTREAM.git" "refs/tags/$t:refs/tags/$t"
+          done
+          bash tools/sync_upstream.sh "$TAG" "release/$TAG"
+          git push --force origin "release/$TAG" "refs/tags/$TAG"
+          echo "branch=release/$TAG" >> "$GITHUB_OUTPUT"
+      - name: Report a conflict
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          files=$(cat sync-conflicts.txt 2>/dev/null || echo "see the job log")
+          gh issue create --title "Upstream sync to $TAG needs a manual rebase" \
+            --body "$(printf 'Replaying the patch set onto upstream %s stopped with conflicts in:\n\n```\n%s\n```\n\nRun `tools/sync_upstream.sh %s` locally, resolve, and push. See MAINTAINING.md.\n\nRun: %s' \
+              "$TAG" "$files" "$TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")" || true
+
+  build:
+    needs: [check, rebase]
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.rebase.outputs.branch }}
+    secrets: inherit
+
+  publish:
+    needs: [check, rebase, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.rebase.outputs.branch }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - name: Tag and move the default branch
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name "ESP-Miner Air automation"
+          git config user.email "noreply@esp-miner-air.invalid"
+          # The default branch is always upstream + patch set, so it moves by force.
+          git push --force origin "HEAD:refs/heads/$DEFAULT"
+          # The tag push starts build.yml, which builds again and publishes the release.
+          git tag -a "$TAG-air.1" -m "ESP-Miner Air $TAG-air.1 (upstream $TAG)"
+          git push origin "refs/tags/$TAG-air.1"
+
+  report-failure:
+    needs: [check, rebase, build, publish]
+    if: failure() && needs.rebase.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Upstream sync to $TAG built or published with errors" \
+            --body "The patch set applied, but the build, tests, or release failed. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -24,6 +24,11 @@
     </div>
   }
 
+  @if (info.boardVersion === 'bitair') {
+    <!-- Bitair purifier strip (src/app/bitair) -->
+    <app-bitair-summary [info]="$any(info)" />
+  }
+
   <div class="grid-stack" [class.gs-edit-mode]="editMode" #gridStack>
     <!-- Hashrate -->
     <div class="grid-stack-item" gs-id="hashrate">

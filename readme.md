@@ -1,377 +1,148 @@
-[![](https://dcbadge.vercel.app/api/server/3E8ca2dkcC)](https://discord.gg/osmu)
+# ESP-Miner Air
 
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/bitaxeorg/esp-miner/total)
-![GitHub commit activity](https://img.shields.io/github/commit-activity/t/bitaxeorg/esp-miner)
-![GitHub contributors](https://img.shields.io/github/contributors/bitaxeorg/esp-miner)
-![Alt](https://repobeats.axiom.co/api/embed/70889479b1e002c18a184b05bc5cbf2ed3718579.svg "Repobeats analytics image")
+ESP-Miner Air is a fork of [ESP-Miner](https://github.com/bitaxeorg/ESP-Miner) (AxeOS) for **Bitair hardware**: the
+air purifier with a built-in Bitcoin miner. It keeps everything AxeOS does and adds purifier controls, indoor and
+outdoor air pages, performance presets, and an optional link to the official Heatbit phone app.
 
-# ESP-Miner
-esp-miner is open source ESP32 firmware for the [Bitaxe](https://github.com/bitaxeorg/bitaxe)
+> Provided as is, without support. See [Support](#support).
+>
+> Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project. "Heatbit" and "Bitair" are trademarks of
+> Heatbit Inc. and are used here only to describe compatibility. See [TRADEMARKS.md](TRADEMARKS.md).
 
-## Community
-The ESP-Miner firmware is maintained by OSMU which hosts it's own discussion forum at [Forum](https://osmu.xyz).
+## What it adds
 
-If you are looking for premade images to load on your Bitaxe, check out the [latest release](https://github.com/bitaxeorg/ESP-Miner/releases/latest) page. Maybe you want [instructions](https://github.com/bitaxeorg/ESP-Miner/blob/master/flashing.md) for loading factory images.
+- **Air page** (Bitair only, in the menu): indoor status (Good, Moderate, Fair, or Poor), CO₂ and TVOC with rating
+  bars, formaldehyde, room temperature and humidity, 24 h history charts, purifier fan modes, display LED and night
+  mode, a HEPA filter life estimate, and outdoor weather and air quality. See [docs/air.md](docs/air.md).
+- **Dashboard strip**: air status and one-tap fan modes above the regular AxeOS dashboard.
+- **Performance presets** (Settings): Quiet, Stock, Performance, and Max, with an automatic step-down on high
+  temperature or power. Manual frequency and voltage control stays as in AxeOS. See
+  [docs/overclock-presets.md](docs/overclock-presets.md).
+- **Heatbit app link** (optional, off by default): lets the official Heatbit app monitor and control your own unit.
+  No server addresses are built in. See [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
-# Bitaxetool
-We also have a command line python tool for flashing Bitaxe and updating the config called Bitaxetool 
+On other boards the firmware behaves like upstream ESP-Miner: none of the Bitair UI is shown. For everything else
+(API, mDNS, recovery page, development container), see the
+[upstream README](https://github.com/bitaxeorg/ESP-Miner#readme).
 
-**Bitaxetool Requires Python3.4 or later and pip**
+## Supported hardware
 
-Install bitaxetool from pip. pip is included with Python 3.4 but if you need to install it check <https://pip.pypa.io/en/stable/installation/>
+| Hardware | Status |
+|---|---|
+| Bitair mainboard (ESP32-S3, BM1370, TPS546, EMC2101, TPM300A, AHT20) | Supported, board version `bitair` |
+| Other ESP-Miner boards | Upstream behaviour, not tested by this fork |
 
-```
-pip install --upgrade bitaxetool
-```
-The bitaxetool includes all necessary library for flashing the binaries to the Bitaxe Hardware.
+The Bitair mainboard design is published by Heatbit under CERN-OHL-S-2.0
+([bitair-mainboard](https://github.com/heatbitinc/bitair-mainboard)). It is not part of this repository.
 
-**Notes**
- - The bitaxetool does not work properly with esptool v5.x.x, esptool v4.9.0 or earlier is required.
- - Bitaxetool v0.6.1 - locked to using esptool v4.9.0
+## Install
 
-```
-pip install bitaxetool==0.6.1
-```
+Read all of this first. You flash over USB, at your own risk.
 
-- Flash a "factory" image to a Bitaxe to reset to factory settings. Make sure to choose an image built for your hardware version (401) in this case:
+You need [esptool](https://docs.espressif.com/projects/esptool/) and a data connection to the ESP32-S3 (on the Bitair,
+the internal USB-C on the mainboard, because the external 15 V port only carries power). The steps below never erase the
+NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
 
-```
-bitaxetool --firmware ./esp-miner-factory-401-v2.4.2.bin
-```
-- Flash just the NVS config to a bitaxe:
+1. **Back up the whole flash** and keep the file somewhere safe. It contains your Wi-Fi password and the device
+   identity, so do not share it.
 
-```
-bitaxetool --config ./config-401.cvs
-```
-- Flash both a factory image _and_ a config to your Bitaxe: note the settings in the config file will overwrite the config already baked into the factory image:
+   ```sh
+   esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 my_bitair_backup.bin
+   esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 my_bitair_backup2.bin
+   shasum -a 256 my_bitair_backup*.bin    # the two reads must match
+   ```
 
-```
-bitaxetool --config ./config-401.cvs --firmware ./esp-miner-factory-401-v2.4.2.bin
-```
+2. **Find the free slot.** The stock firmware runs from one OTA slot. This firmware goes into the other one:
 
-## AxeOS API
-The esp-miner UI is called AxeOS and provides an API to expose actions and information.
+   ```sh
+   python3 -I tools/make_otadata.py --backup my_bitair_backup.bin -o otadata-install.bin
+   ```
 
-For more details take a look at [`main/http_server/openapi.yaml`](./main/http_server/openapi.yaml).
+   It prints the slot the stock firmware uses and the exact write command. If stock runs from `ota_1`, this
+   firmware goes into `ota_0` at `0x710000`.
 
-Available API endpoints:
-  
-**GET**
+3. **Write only the app slot and otadata** (here for `ota_0`):
 
-* `/api/system/info` Get system information
-* `/api/system/asic` Get ASIC settings information
-* `/api/system/statistics` Get system statistics (data logging should be activated)
-* `/api/system/statistics/dashboard` Get system statistics for dashboard
-* `/api/system/scoreboard` Get top 20 highest difficulty shares
-* `/api/system/wifi/scan` Scan for available Wi-Fi networks
-* `/api/system/logs` Download system logs
+   ```sh
+   esptool --chip esp32s3 -p PORT write-flash --flash-mode keep --flash-freq keep --flash-size keep \
+     0x710000 esp-miner.bin 0xf10000 otadata-install.bin
+   esptool --chip esp32s3 -p PORT verify-flash 0x710000 esp-miner.bin 0xf10000 otadata-install.bin
+   ```
 
-**POST**
+   Do not write a merged or factory image at `0x0`: it would erase NVS. The release also has
+   `otadata-select-ota0.bin` and `otadata-select-ota1.bin` if you already know which slot you need.
 
-* `/api/system/restart` Restart the system
-* `/api/system/identify` Identify the device
-* `/api/system/OTA` Update system firmware
-* `/api/system/OTAWWW` Update AxeOS
+4. Power-cycle the unit. It joins your Wi-Fi with the credentials the stock firmware stored. Open
+   `http://<device-ip>/` and set your pool.
 
-**PATCH**
+`esp-miner.bin` embeds the web UI. There is no separate `www.bin`.
 
-* `/api/system` Update system settings
+### Updating
 
-**WEBSOCKETS**
+Install a newer `esp-miner.bin` into the same slot with the same command. The AxeOS Update page writes to the *other*
+slot, which holds the stock firmware, so it replaces stock. Use USB if you want to keep it.
 
-* `/api/ws` Text stream log
-* `/api/ws/live` JSONp stream of partial system info updates
+### Return to stock
 
-### API examples in `curl` (works with IP addresses or .local hostnames):
+- Without USB: `curl -X POST http://<device-ip>/api/system/boot -H 'Content-Type: application/json' -d '{"partition":"ota_1"}'`
+  (use the slot the stock firmware is in). The unit restarts into stock.
+- Over USB: restore your backup with
+  `esptool --chip esp32s3 -p PORT write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 my_bitair_backup.bin`,
+  then `esptool --chip esp32s3 -p PORT verify-flash 0x0 my_bitair_backup.bin`.
 
-```bash
-# Get system information
-curl http://YOUR-BITAXE-IP/api/system/info
+## Heatbit app link
 
-# Get ASIC settings information
-curl http://YOUR-BITAXE-IP/api/system/asic
+Optional and off by default. It uses the identity the stock firmware stored on your device, it is meant for owners'
+own devices, and Heatbit firmware updates are blocked. You copy the server settings from your own stock firmware
+backup with `tools/extract_heatbit_endpoints.py`. Full guide: [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
-# Get system statistics
-curl http://YOUR-BITAXE-IP/api/system/statistics
+## Privacy
 
-# Get dashboard statistics
-curl http://YOUR-BITAXE-IP/api/system/statistics/dashboard
+- The device talks to your mining pool, and to the Heatbit servers only if you set up and turn on the app link.
+- Weather and outdoor air quality come from [Open-Meteo](https://open-meteo.com/). Your **browser** fetches them, and
+  the device never contacts a weather service. Only the location you choose is sent. Data by Open-Meteo.com under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- The location, units, and all other settings stay on the device (NVS).
+- No telemetry to this project and no analytics code.
 
-# Get available Wi-Fi networks
-curl http://YOUR-BITAXE-IP/api/system/wifi/scan
+## Building
 
-# Download system logs
-curl http://YOUR-BITAXE-IP/api/system/logs
+Same as upstream: ESP-IDF v6.0.2 and Node.js 22 or later.
 
-
-# Restart the system
-curl -X POST http://YOUR-BITAXE-IP/api/system/restart
-
-# Pause mining
-curl -X POST http://YOUR-BITAXE-IP/api/system/pause
-
-# Resume mining
-curl -X POST http://YOUR-BITAXE-IP/api/system/resume
-
-# Let the device say Hi!
-curl -X POST http://YOUR-BITAXE-IP/api/system/identify
-
-# Update system firmware
-curl -X POST \
-     -H "Content-Type: application/octet-stream" \
-     --data-binary "@esp-miner.bin" \
-     http://YOUR-BITAXE-IP/api/system/OTA
-
-# Update with a custom AxeOS Web UI partition (www.bin)
-curl -X POST \
-     -H "Content-Type: application/octet-stream" \
-     --data-binary "@www.bin" \
-     http://YOUR-BITAXE-IP/api/system/OTAWWW
-
-
-# Update system settings
-curl -X PATCH http://YOUR-BITAXE-IP/api/system \
-     -H "Content-Type: application/json" \
-     -d '{"fanspeed": "desired_speed_value"}'
-
-# Configure a Stratum V1 Pool (Slot Index 0)
-curl -X PUT http://YOUR-BITAXE-IP/api/system/pools/0 \
-     -H "Content-Type: application/json" \
-     -d '{
-       "stratumProtocol": "SV1",
-       "stratumURL": "solo.ckpool.org",
-       "stratumPort": 3333,
-       "stratumUser": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa.worker1",
-       "stratumPassword": "x",
-       "stratumSuggestedDifficulty": 0,
-       "stratumExtranonceSubscribe": true,
-       "stratumTLS": 0,
-       "stratumDecodeCoinbase": true
-     }'
-
-# Configure a Stratum V2 Pool (Slot Index 1)
-curl -X PUT http://YOUR-BITAXE-IP/api/system/pools/1 \
-     -H "Content-Type: application/json" \
-     -d '{
-       "stratumProtocol": "SV2",
-       "stratumURL": "v2.srtm.ocean.xyz",
-       "stratumPort": 3334,
-       "stratumUser": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa.worker1",
-       "stratumPassword": "x",
-       "stratumSuggestedDifficulty": 0,
-       "stratumExtranonceSubscribe": true,
-       "stratumTLS": 0,
-       "stratumDecodeCoinbase": true,
-       "stratumV2ChannelType": "extended",
-       "stratumV2AuthorityPubkey": "your_base58_sv2_authority_public_key"
-     }'
-
-# Stream logs
-websocat ws://YOUR-BITAXE-IP/api/ws
-
-# Stream Info API
-websocat ws://YOUR-BITAXE-IP/api/ws/live
+```sh
+git submodule update --init
+idf.py build                       # firmware with the embedded web UI
+sh test/bitair_host/run.sh         # Bitair logic host tests
+sh test/heatbit_host/run.sh        # Heatbit app link host tests
+cd main/http_server/axe-os && npm ci && npm test
+tools/privacy_check.sh             # no personal data in the patch set
 ```
 
-## mDNS Support
+UI development against a fake device: run `python3 -I tools/mock_api/bitair_mock_api.py`, then
+`BITAXE_IP=http://127.0.0.1:8099 npx ng serve --configuration=proxy --proxy-config proxy.conf.js` in
+`main/http_server/axe-os`.
 
-ESP-Miner now includes comprehensive mDNS (multicast DNS) support for seamless network discovery and device accessibility. This feature enables automatic device discovery on local networks without requiring manual IP address configuration.
+How the fork is organized and kept in sync with upstream: [docs/patch-layout.md](docs/patch-layout.md) and
+[MAINTAINING.md](MAINTAINING.md).
 
-### Features
+## Support
 
-- **Automatic mDNS Initialization**: Device automatically registers with mDNS/Bonjour/Avahi services on network connection
-- **Dynamic Hostname Registration**: Device hostname is registered as `<hostname>.local` (e.g., `bitaxe.local`)
-- **Service Advertisement**: HTTP service is advertised as `_http._tcp` on port 80
-- **AxeOS Subtype**: Advertises `_axeos._sub._http._tcp` for targeted DNS-SD discovery of AxeOS devices
-- **Device TXT Records**: Includes board version, family, ASIC model, ASIC count, and firmware version as DNS-SD TXT records
-- **Dynamic Hostname Updates**: mDNS hostname updates automatically when device hostname is changed via web interface
-- **Hostname Normalization**: Automatically strips `.local` suffix when setting hostnames to prevent duplicate registrations
-- **CORS Support**: Enhanced CORS handling to allow requests from mDNS hostnames
-- **Hostname Conflict Resolution**: Automatically detects and resolves hostname conflicts by appending MAC address suffix when needed
-- **Enhanced Swarm Discovery**: Swarm mode supports both IP addresses and .local hostnames for seamless network management
+This project is provided **as is, with no support and no warranty**. Issues and pull requests may not be read or
+answered. If you need a change, fork the repository. Forks are encouraged. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-### Network Discovery
+## License
 
-Once connected to your local network, the device becomes discoverable through:
+GPL-3.0, like upstream ESP-Miner. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the upstream base, the code ported
+from Heatbit's GPL-3.0 Bitair firmware, third-party components, and data attribution.
 
-```bash
-# Using avahi-browse (Linux)
-avahi-browse _http._tcp
+Binaries are published as GitHub Releases next to the tagged source they were built from, and each release attaches
+the matching source archive. That is how this project provides the GPL corresponding source.
 
-# Discover AxeOS devices specifically
-avahi-browse _axeos._sub._http._tcp
+## Trademarks
 
-# Using dns-sd (macOS)
-dns-sd -B _http._tcp
+"Heatbit", "Bitair", and the Heatbit logo are trademarks of Heatbit Inc. Bitaxe is a trademark of its respective
+owner. This firmware is not made or endorsed by Heatbit Inc. or by the Bitaxe project. It identifies itself with
+upstream ESP-Miner names (hostname, Bluetooth name, and pool user agent `bitaxe/...`), never with Heatbit names. See
+[TRADEMARKS.md](TRADEMARKS.md).
 
-# Discover AxeOS devices with TXT records
-dns-sd -B _axeos._sub._http._tcp
-
-# Direct access
-http://<hostname>.local
-```
-
-### Configuration
-
-- **Default Hostname**: `bitaxe` (configurable via web interface)
-- **Service Type**: `_http._tcp`
-- **Subtype**: `_axeos._sub._http._tcp`
-- **Port**: `80`
-- **Instance Name**: `Bitaxe <family> <board> (<mac_suffix>)` (e.g., `Bitaxe Gamma 601 (A1B2)`)
-- **TXT Records**: `board`, `family`, `asic`, `asic_count`, `fw_version`
-
-### Hostname Conflict Resolution
-
-If multiple devices attempt to use the same hostname, ESP-Miner automatically resolves conflicts by appending a MAC address-derived suffix (e.g., `bitaxe-12ab` if `bitaxe` is taken). This ensures unique network identification without manual intervention.
-
-### Benefits
-
-- **Zero-Configuration Discovery**: Devices automatically appear in network browsers
-- **Cross-Platform Compatibility**: Works with Windows, macOS, Linux, and mobile devices
-- **No IP Address Required**: Access devices using human-readable names
-- **Automatic Resolution**: DNS resolution happens transparently in the background
-- **Zero-Configuration Swarm Management**: Automatic device discovery and management without IP configuration
-- **Enhanced Cross-Platform Compatibility**: Improved support across different network environments and discovery protocols
-
-## Administration
-
-The firmware hosts a small web server on port 80 for administrative purposes. Once the Bitaxe device is connected to the local network, the admin web front end may be accessed via a web browser connected to the same network at `http://<IP>`, replacing `IP` with the LAN IP address of the Bitaxe device, or `http://bitaxe`, provided your network supports mDNS configuration.
-
-### Recovery
-
-In the event that the admin web front end is inaccessible, for example because of an unsuccessful custom Web UI update, a recovery page can be accessed at `http://<IP>/recovery`.
-
-### Unlock Settings
-
-In order to unlock the Input fields for ASIC Frequency and ASIC Core Voltage you need to append `?oc` to the end of the settings tab URL in your browser. Be aware that without additional cooling overclocking can overheat and/or damage your Bitaxe.
-
-## Unified Firmware & Rollbacks
-
-Starting with the unified firmware releases, ESP-Miner uses a unified architecture where the AxeOS frontend is compiled, gzipped, and embedded directly into the firmware application binary (`esp-miner.bin`). 
-
-A separate Web UI image (`www.bin`) is no longer required for standard usage since the web interface is served directly from the firmware. If you want to use a custom or modified AxeOS frontend, you can still enable the **custom web UI** option in the settings. This allows you to upload and serve a separate `www.bin` from the SPIFFS partition, which takes priority over the built-in assets.
-
-### Disabling Custom Web UI via Recovery Page or API
-
-If a device is stuck serving an older custom `www.bin` partition and the Web UI settings option is not accessible, you can disable custom WWW and revert to the embedded AxeOS interface by visiting the recovery page in your browser:
-
-```
-http://<IP>/recovery
-```
-
-Alternatively, you can disable `useCustomWWW` directly via the REST API:
-
-```bash
-# Disable custom Web UI (revert to embedded AxeOS)
-curl -X PATCH http://YOUR-BITAXE-IP/api/system \
-     -H "Content-Type: application/json" \
-     -d '{"useCustomWWW": 0}'
-
-# Restart the device to apply changes
-curl -X POST http://YOUR-BITAXE-IP/api/system/restart
-```
-
-### Rollback to Pre-Unified Firmware
-
-If you roll back the firmware from a unified version to an older, pre-unified version (which expects a separate web partition):
-
-- **www partition persistence**: The `www` (SPIFFS) partition on the flash chip will remain untouched during the rollback, keeping whatever latest non-unified Web UI version was last active on the device.
-- **Potential UI Version Mismatch**: Since older firmware relies entirely on the separate `www` partition to serve the web interface, the device will load whatever files exist in that partition. If you experience layout errors or missing features after rolling back, you will need to manually flash or upload a compatible `www.bin` version that matches the older firmware version.
-
-## Development using esp-miner/devcontainer
-
-This configuration allows you to edit locally and compile the source code using a docker container so you don't have to install the ESP-IDF toolchain and other supporting software on your computer to compile the firmware.
-
-### Prerequisites
-
-- Docker server
-
-### Local PC Setup
-
-These instructions will assume an installation to your home directory.
-```
-cd ~
-git clone --recursive https://github.com/bitaxeorg/ESP-MINER.git
-cd ESP-MINER
-git checkout <the branch you want>
-git submodule update --init --recursive
-# The next step builds the docker container that will compile the source code
-# This will take several minutes to finish
-docker build -t espminer-build .devcontainer
-```
-### Building
-
-```
-cd ~/ESP-MINER
-docker run --rm -it -v $PWD:/workspace espminer-build /bin/bash
-git config --global --add safe.directory /workspace    # set git permissions or build will fail; only done once
-cd /workspace
-idf.py build
-```	
-Once the build is done exit out of the docker session and flash the new firmware.
-
-## Development
-
-### Prerequisites
-
-- Install the ESP-IDF toolchain from https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/
-- Install nodejs/npm from https://nodejs.org/en/download
-- (Optional) Install the ESP-IDF extension for VSCode from https://marketplace.visualstudio.com/items?itemName=espressif.esp-idf-extension
-
-### Cloning
-
-This project uses git submodules (e.g. libsecp256k1). Clone with `--recursive`:
-```
-git clone --recursive https://github.com/bitaxeorg/ESP-Miner.git
-```
-
-If you already have a checkout, initialize the submodules with:
-```
-git submodule update --init --recursive
-```
-
-### Building
-
-At the root of the repository, run:
-```
-idf.py build && ./merge_bin.sh ./esp-miner-merged.bin
-```
-
-Note: the merge_bin.sh script is a custom script that merges the bootloader, partition table, and the application binary into a single file.
-
-Note: if using VSCode, you may have to configure the settings.json file to match your esp hardware version. For example, if your bitaxe has something other than an esp32-s3, you will need to change the version in the `.vscode/settings.json` file.
-
-### Flashing
-
-With the bitaxe connected to your computer via USB, run:
-
-```
-bitaxetool --config ./config-xxx.cvs --firmware ./esp-miner-merged.bin
-```
-
-where xxx is the config file for your hardware version. You can see the list of available config files in the root of the repository.
-
-A custom board version is also possible with `config-custom.cvs`. A custom board needs to be based on an existing `devicemodel` and `asicmodel`.
-
-**Notes:** 
-  - If you are developing within a dev container, you will need to run the bitaxetool command from outside the container. Otherwise, you will get an error about the device not being found.
-  - Some Bitaxe versions can't directly connect to a USB-C port. If yours is affected use a USB-A adapter as a workaround. More about it [here](https://github.com/bitaxeorg/bitaxeGamma/issues/37).
-  - Only ESP32-S3-WROOM-1 module type N16R8 (16MB Flash, 8MB Octal SPI PSRAM) is supported. This model number should be visible on the ESP32 module. Other module types without PSRAM or with Quad SPI PSRAM will not work with the normal firmware. More about it [here](https://github.com/bitaxeorg/ESP-Miner/issues/826).
-
-### Wi-Fi routers
-
-There are some Wi-Fi routers that will block mining, ASUS Wi-Fi routers & some TP-Link Wi-Fi routers for example.
-If you find that your not able to mine / have no hash rate you will need to check the Wi-Fi routers settings and disable the following;
-
-1/ AiProtection
-
-2/ IoT 
-
-If your Wi-Fi router has both of these options you might have to disable them both.
-
-If your still having problems here, check other settings within the Wi-Fi router and the bitaxe device, this includes the URL for
-the Stratum Host and Stratum Port.
-
-## Attributions
-
-The display font is Portfolio 6x8 from https://int10h.org/oldschool-pc-fonts/ by VileR.
+The display font is Portfolio 6x8 from https://int10h.org/oldschool-pc-fonts/ by VileR (upstream attribution).

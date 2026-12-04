@@ -1,5 +1,5 @@
 import { Component, OnInit } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, first } from 'rxjs';
 import { LiveDataService } from '../services/live-data.service';
 import { LayoutService } from './service/app.layout.service';
 import { SystemInfo as ISystemInfo } from 'src/app/generated/models';
@@ -27,6 +27,7 @@ export class AppMenuComponent implements OnInit {
         label: 'Menu',
         items: [
           { label: 'Dashboard', icon: 'pi pi-fw pi-home', routerLink: ['/'] },
+          { label: 'Air', icon: 'pi pi-fw pi-cloud', routerLink: ['air'], visible: false, bitair: true },
           { label: 'Scoreboard', icon: 'pi pi-fw pi-trophy', routerLink: ['scoreboard'] },
           { label: 'Swarm', icon: 'pi pi-fw pi-sitemap', routerLink: ['swarm'] },
           { label: 'Logs', icon: 'pi pi-fw pi-list', routerLink: ['logs'] },
@@ -44,5 +45,14 @@ export class AppMenuComponent implements OnInit {
         ]
       }
     ];
+    // Bitair boards only: show the Air page (src/app/bitair).
+    this.info$.pipe(first()).subscribe(info => {
+      const items = this.model[0].items as any[];
+      const air = items.find(i => i.bitair);
+      if (air && info?.boardVersion === 'bitair') {
+        air.visible = true;
+        this.model = [...this.model];
+      }
+    });
   }
 }

@@ -1,1 +1,10 @@
+# This project is provided as is. There is no issue support: see CONTRIBUTING.md.
+# Replace OWNER/REPO below after creating the repository.
 blank_issues_enabled: false
+contact_links:
+  - name: Questions and notes (Discussions, if enabled)
+    url: https://github.com/OWNER/REPO/discussions
+    about: Nobody is obliged to answer. Fork the project if you need a change.
+  - name: General ESP-Miner and AxeOS questions
+    url: https://github.com/bitaxeorg/ESP-Miner
+    about: For anything not specific to Bitair hardware, use upstream ESP-Miner.

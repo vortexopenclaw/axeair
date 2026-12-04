@@ -1,46 +1,149 @@
-name: Build Firmware
-on: [push, pull_request]
+name: Build
+
+# Builds the firmware with the embedded web UI, runs the host tests, the
+# Angular tests, and the privacy check, and uploads the binaries. On a release
+# tag (v<upstream>-air.<n>) it also publishes a GitHub Release with the
+# binaries, the otadata files, SHA256SUMS, and the full source.
+# upstream-sync.yml calls this workflow for automatic releases.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*-air.*']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        type: string
+        required: true
+      release_tag:
+        description: Publish a release under this tag (empty = no release)
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  UPSTREAM_REPO: https://github.com/bitaxeorg/ESP-Miner.git
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout repo
-      uses: actions/checkout@v6
-      with:
-        submodules: 'recursive'
-    - name: Setup Node.js
-      uses: actions/setup-node@v6
-      with:
-        node-version: '24.14.0'
-    - name: Build web dist
-      working-directory: ./main/http_server/axe-os
-      run: |
-        npm ci
-        npm run build
-    - name: esp-idf build
-      uses: espressif/esp-idf-ci-action@v1
-      with:
-        esp_idf_version: v6.0.2
-        target: esp32s3
-        command: GITHUB_ACTIONS="true" idf.py build && python tools/test_ca_bundle.py --build-dir build
-        path: '.'
-    - uses: actions/setup-python@v6
-      with:
-        python-version: '3.10'
-        cache: 'pip'
-    - run: pip install esptool
-    - name: "Create factory/merged image"
-      run: "./merge_bin.sh ./esp-miner-merged.bin"
-    - name: upload esp-miner-merged.bin
-      uses: actions/upload-artifact@v4
-      with:
-        name: esp-miner-factory.bin
-        path: ./esp-miner-merged.bin
-    - name: upload esp-miner.bin
-      uses: actions/upload-artifact@v4
-      with:
-        name: esp-miner.bin
-        path: ./build/esp-miner.bin
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          submodules: recursive
+          fetch-depth: 0
 
+      - name: Fetch the upstream base tag
+        run: |
+          base=$(tr -d ' \n' < UPSTREAM_VERSION)
+          git rev-parse -q --verify "refs/tags/$base" >/dev/null || \
+            git fetch --no-tags "$UPSTREAM_REPO" "refs/tags/$base:refs/tags/$base"
+
+      - name: Privacy check
+        env:
+          PRIVACY_PATTERNS: ${{ secrets.PRIVACY_PATTERNS }}
+        run: |
+          if [ -n "$PRIVACY_PATTERNS" ]; then
+            printf '%s\n' "$PRIVACY_PATTERNS" > "$RUNNER_TEMP/privacy-patterns"
+            export PRIVACY_PATTERNS_FILE="$RUNNER_TEMP/privacy-patterns"
+          fi
+          bash tools/privacy_check.sh
+
+      - name: Refuse private build inputs
+        run: |
+          if [ -e sdkconfig.defaults.heatbit ] || [ -e .privacy-patterns.local ]; then
+            echo "private files must never be committed" >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.14.0'
+
+      - name: Web UI tests
+        working-directory: main/http_server/axe-os
+        run: |
+          npm ci
+          npm run test:ci
+
+      - name: Build web UI
+        working-directory: main/http_server/axe-os
+        run: npm run build
+
+      - name: ESP-IDF build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.0.2
+          target: esp32s3
+          command: GITHUB_ACTIONS="true" idf.py build && python tools/test_ca_bundle.py --build-dir build
+          path: '.'
+
+      - name: Host tests
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" . || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev
+          python3 -m pip install --quiet cryptography
+          sh test/bitair_host/run.sh
+          sh test/heatbit_host/run.sh
+          python3 -I tools/test_extract_heatbit_endpoints.py
+
+      - name: Check that the build has no Heatbit endpoints
+        run: |
+          for k in API_HOST MQTT_BROKER_HOST API_WS_PATH; do
+            if grep -E "^CONFIG_HEATBIT_${k}=\"[^\"]+\"" sdkconfig; then
+              echo "public builds must not seed Heatbit endpoints" >&2
+              exit 1
+            fi
+          done
+
+      - name: Package
+        id: package
+        run: |
+          ref="${{ inputs.release_tag || github.ref_name }}"
+          name="esp-miner-air-${ref//\//-}"
+          mkdir -p dist
+          cp build/esp-miner.bin dist/esp-miner.bin
+          python3 -I tools/make_otadata.py --select ota_0 -o dist/otadata-select-ota0.bin
+          python3 -I tools/make_otadata.py --select ota_1 -o dist/otadata-select-ota1.bin
+          # Full corresponding source, including the libsecp256k1 submodule.
+          git ls-files -z --recurse-submodules | tar --null -T - --transform "s,^,$name/," -czf "dist/$name-source.tar.gz"
+          (cd dist && sha256sum esp-miner.bin otadata-select-ota0.bin otadata-select-ota1.bin "$name-source.tar.gz" > SHA256SUMS)
+          cat dist/SHA256SUMS
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/
+
+      - name: Publish release
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          base=$(tr -d ' \n' < UPSTREAM_VERSION)
+          {
+            echo "ESP-Miner Air $TAG, based on upstream ESP-Miner $base."
+            echo
+            echo "Install into the OTA slot the stock firmware does not use, and keep NVS: see the README."
+            echo "Never write a merged image at 0x0. Check the files against SHA256SUMS."
+            echo
+            echo "Provided as is, without support. Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project."
+            echo "Source: the tagged commit and the attached source archive (GPL-3.0)."
+          } > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+          fi

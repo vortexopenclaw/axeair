@@ -19,6 +19,10 @@
 #include "statistics_task.h"
 #include "stratum_v2_task.h"
 #include "asic.h"
+#include "bitair.h"
+#ifdef CONFIG_HEATBIT_CLOUD
+#include "heatbit_cloud.h"
+#endif
 
 
 static const char *get_reset_reason_str(esp_reset_reason_t reason)
@@ -114,6 +118,14 @@ static void system_api_add_telemetry(cJSON *root, GlobalState *g) {
     }
     if (g->SYSTEM_MODULE.hardware_fault) {
         cJSON_AddStringToObject(root, "hardware_fault", g->SYSTEM_MODULE.hardware_fault_msg);
+    }
+
+    // Heatbit Bitair purifier fields (also streamed over the websocket)
+    if (g->DEVICE_CONFIG.bitair) {
+        bitair_add_json(root, g);
+#ifdef CONFIG_HEATBIT_CLOUD
+        heatbit_cloud_add_json(root);
+#endif
     }
 }
 

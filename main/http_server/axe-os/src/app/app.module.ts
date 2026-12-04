@@ -46,6 +46,7 @@ import { AddressPipe } from './pipes/address.pipe';
 import { SatsPipe } from './pipes/sats.pipe';
 import { HeatmapLightnessPipe } from './pipes/heatmap-lightness.pipe';
 import { DialogService, DialogListComponent } from './services/dialog.service';
+import { BitairSummaryComponent } from './bitair/bitair-summary.component';
 
 const components = [
   AppComponent,
@@ -100,6 +101,7 @@ const components = [
     AddressPipe,
     SatsPipe,
     HeatmapLightnessPipe,
+    BitairSummaryComponent,
   ],
   providers: [
     { provide: LocationStrategy, useClass: HashLocationStrategy },

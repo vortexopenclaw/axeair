@@ -9,6 +9,7 @@ typedef struct DeviceConfig DeviceConfig;
 
 esp_err_t Thermal_init(DeviceConfig * DEVICE_CONFIG);
 esp_err_t Thermal_set_fan_percent(DeviceConfig * DEVICE_CONFIG, float percent);
+esp_err_t Thermal_set_fan_reg(DeviceConfig * DEVICE_CONFIG, uint8_t reg);
 uint16_t Thermal_get_fan_speed(DeviceConfig * DEVICE_CONFIG);
 uint16_t Thermal_get_fan2_speed(DeviceConfig * DEVICE_CONFIG);
 

@@ -3,6 +3,7 @@
 #include "nvs_config.h"
 #include "global_state.h"
 #include "esp_log.h"
+#include "EMC2101.h"
 
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 
@@ -109,5 +110,19 @@ esp_err_t device_config_init(GlobalState * GLOBAL_STATE)
 
     free(board_version);
 
-    return device_pins_init(&GLOBAL_STATE->DEVICE_CONFIG.pins);
+    // Apply the board fan cap as early as possible, before any thermal/fan code runs.
+    if (GLOBAL_STATE->DEVICE_CONFIG.EMC2101 && GLOBAL_STATE->DEVICE_CONFIG.emc_fan_max_reg != 0) {
+        EMC2101_set_max_fan_reg(GLOBAL_STATE->DEVICE_CONFIG.emc_fan_max_reg);
+    }
+
+    esp_err_t ret = device_pins_init(&GLOBAL_STATE->DEVICE_CONFIG.pins);
+
+    // GPIO39 (air sensor RX) and GPIO40 (purifier mode PWM input) are shared with the
+    // default BAP pins. Never let a Kconfig override re-enable BAP on these boards,
+    // because BAP would drive GPIO39 as TX.
+    if (GLOBAL_STATE->DEVICE_CONFIG.purifier_input || GLOBAL_STATE->DEVICE_CONFIG.tpm300a) {
+        GLOBAL_STATE->DEVICE_CONFIG.pins.bap = NULL;
+    }
+
+    return ret;
 }

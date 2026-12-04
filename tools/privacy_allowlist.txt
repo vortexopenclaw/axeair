@@ -1,0 +1,8 @@
+# Regexes for known-safe matches of tools/privacy_check.sh (one per line).
+# A finding is skipped when the matched value or its whole line matches.
+# Keep entries narrow and explain each one.
+
+# Placeholder MAC used by tools/mock_api
+^02:00:00:00:00:01$
+# Version numbers that look like IPv4 addresses
+^\d+\.\d+\.\d+\.0$

@@ -1,0 +1,354 @@
+import { Component, OnDestroy, OnInit } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { RouterModule } from '@angular/router';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Observable, Subscription, distinctUntilChanged, filter, map, interval, startWith, switchMap, catchError, of } from 'rxjs';
+import { ToastrService } from 'ngx-toastr';
+import { LiveDataService } from '../services/live-data.service';
+import { ProgressbarComponent } from '../components/progressbar/progressbar.component';
+import { CheckboxComponent } from '../components/checkbox/checkbox.component';
+import { AppChartComponent } from '../components/chart/app-chart.component';
+import { TooltipDirective } from '../directives/tooltip.directive';
+import { SegmentedComponent, SegmentOption } from './segmented.component';
+import { RatingBarComponent, QUALITY_COLOR } from './rating-bar.component';
+import { QualityPillComponent } from './quality-pill.component';
+import { PurifierControlComponent } from './purifier-control.component';
+import { BitairApiService } from './bitair-api.service';
+import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weatherIcon, weatherText } from './open-meteo.service';
+import {
+  AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
+  airQuality, celsiusTo, isBitair, usAqiCategory
+} from './bitair.models';
+
+// US EPA breakpoints (2024) for the outdoor particulate bars.
+const PM25_SCALE: RatingScale = {
+  max: 75,
+  segments: [
+    { upTo: 9, quality: 'good' },
+    { upTo: 35.4, quality: 'moderate' },
+    { upTo: 55.4, quality: 'fair' },
+    { upTo: 75, quality: 'poor' },
+  ],
+};
+const PM10_SCALE: RatingScale = {
+  max: 300,
+  segments: [
+    { upTo: 54, quality: 'good' },
+    { upTo: 154, quality: 'moderate' },
+    { upTo: 254, quality: 'fair' },
+    { upTo: 300, quality: 'poor' },
+  ],
+};
+
+const OUTDOOR_REFRESH_MS = 15 * 60 * 1000;
+const HISTORY_REFRESH_MS = 2 * 60 * 1000;
+
+@Component({
+  selector: 'app-air',
+  standalone: true,
+  imports: [
+    CommonModule, FormsModule, RouterModule, ProgressbarComponent, CheckboxComponent, AppChartComponent, TooltipDirective,
+    SegmentedComponent, RatingBarComponent, QualityPillComponent, PurifierControlComponent,
+  ],
+  templateUrl: './air.component.html',
+  styles: [`
+    .aq-banner { border-left-width: 4px; }
+    .result { background: transparent; color: var(--color-text-main); border-radius: var(--border-radius, 2px); cursor: pointer; }
+    .result:hover { background: var(--color-bg-hover); }
+    .status-pill {
+      display: inline-flex; align-items: center; padding: .1rem .6rem; border-radius: 999px;
+      font-size: .8rem; font-weight: 500; border: 1px solid var(--color-border-content); color: var(--color-text-secondary);
+    }
+    .status-pill.ok { color: #22c55e; border-color: color-mix(in srgb, #22c55e 45%, transparent); background: color-mix(in srgb, #22c55e 14%, transparent); }
+    .status-pill.warn { color: #eab308; border-color: color-mix(in srgb, #eab308 45%, transparent); background: color-mix(in srgb, #eab308 14%, transparent); }
+  `]
+})
+export class AirComponent implements OnInit, OnDestroy {
+  public info$: Observable<BitairInfo>;
+  public tab: 'indoor' | 'outdoor' = 'indoor';
+  public readonly tabs: SegmentOption[] = [{ value: 'indoor', label: 'Indoor' }, { value: 'outdoor', label: 'Outdoor' }];
+  public readonly tempUnits: SegmentOption[] = [{ value: 'c', label: '°C' }, { value: 'f', label: '°F' }];
+  public readonly windUnits: SegmentOption[] = [{ value: 'kmh', label: 'km/h' }, { value: 'mph', label: 'mph' }];
+  public readonly historyOptions: SegmentOption[] = [
+    { value: 'co2', label: 'CO₂' }, { value: 'tvoc', label: 'TVOC' }, { value: 'room', label: 'Room' }, { value: 'fan', label: 'Fan' },
+  ];
+
+  public readonly QUALITY_COLOR = QUALITY_COLOR;
+  public readonly QUALITY_LABEL = QUALITY_LABEL;
+  public readonly QUALITY_TEXT = QUALITY_TEXT;
+  public readonly CO2_SCALE = CO2_SCALE;
+  public readonly TVOC_SCALE = TVOC_SCALE;
+  public readonly PM25_SCALE = PM25_SCALE;
+  public readonly PM10_SCALE = PM10_SCALE;
+  public readonly isBitair = isBitair;
+  public readonly weatherIcon = weatherIcon;
+  public readonly weatherText = weatherText;
+  public readonly compass = compass;
+
+  // Filter
+  public filterLife = 4380;
+  private filterLifeLoaded = false;
+
+  // History
+  public historySeries = 'co2';
+  public history?: BitairHistory;
+  public chartData: any = { labels: [], datasets: [] };
+  public chartOptions: any = {};
+
+  // Outdoor
+  public query = '';
+  public results: GeoResult[] = [];
+  public searching = false;
+  public searchError = '';
+  public lat?: number;
+  public lon?: number;
+  public weather?: OutdoorWeather;
+  public outdoorAir?: OutdoorAir;
+  public weatherError = '';
+  public airError = '';
+  private latest?: BitairInfo;
+  private subs: Subscription[] = [];
+
+  constructor(
+    private liveData: LiveDataService,
+    private api: BitairApiService,
+    private meteo: OpenMeteoService,
+    private toastr: ToastrService,
+  ) {
+    this.info$ = this.liveData.info$ as Observable<BitairInfo>;
+  }
+
+  ngOnInit(): void {
+    this.subs.push(this.info$.subscribe(info => {
+      this.latest = info;
+      if (!this.filterLifeLoaded && info.filterLifeHours) {
+        this.filterLife = info.filterLifeHours;
+        this.filterLifeLoaded = true;
+      }
+    }));
+    this.subs.push(interval(HISTORY_REFRESH_MS).pipe(
+      startWith(0),
+      switchMap(() => this.api.history().pipe(catchError(() => of(undefined))))
+    ).subscribe(h => {
+      if (h) {
+        this.history = h;
+        this.buildChart();
+      }
+    }));
+    // Outdoor data: refetch when the place or units change, and every 15 min.
+    this.subs.push(this.info$.pipe(
+      filter(i => isBitair(i)),
+      map(i => `${i.weatherPlace}|${i.weatherLat}|${i.weatherLon}|${i.unitTemp}|${i.unitWind}`),
+      distinctUntilChanged(),
+      switchMap(() => interval(OUTDOOR_REFRESH_MS).pipe(startWith(0)))
+    ).subscribe(() => this.loadOutdoor()));
+  }
+
+  ngOnDestroy(): void {
+    this.subs.forEach(s => s.unsubscribe());
+  }
+
+  setTab(t: string): void {
+    this.tab = t === 'outdoor' ? 'outdoor' : 'indoor';
+  }
+
+  quality(info: BitairInfo): AirQuality {
+    return info.airSensorOk === 0 ? 'unknown' : (info.airQuality ?? airQuality(info.airTVOC, info.airCO2));
+  }
+
+  tempSuffix(info: BitairInfo): string {
+    return info.unitTemp === 'f' ? ' °F' : ' °C';
+  }
+
+  roomTemp(info: BitairInfo): string {
+    if ((info.roomTemp ?? -1) <= -1) return '--';
+    const v = celsiusTo(info.unitTemp, info.roomTemp);
+    return v === null ? '--' : `${v.toFixed(1)}${this.tempSuffix(info)}`;
+  }
+
+  // ---- Filter ----
+  get filterLifeValid(): boolean {
+    return Number.isFinite(this.filterLife) && this.filterLife >= 100 && this.filterLife <= 20000;
+  }
+
+  saveFilterLife(): void {
+    this.save({ filterLifeHours: Math.round(this.filterLife) }, 'Filter life saved');
+  }
+
+  resetFilter(): void {
+    if (!window.confirm('Reset the filter estimate to a new filter?')) return;
+    this.save({ filterUsedHours: 0 }, 'Filter estimate reset');
+  }
+
+  // ---- History ----
+  setHistorySeries(s: string): void {
+    this.historySeries = s;
+    this.buildChart();
+  }
+
+  get historyCount(): number {
+    return this.history?.count ?? 0;
+  }
+
+  private buildChart(): void {
+    const h = this.history;
+    if (!h || h.count < 2) return;
+    const style = getComputedStyle(document.documentElement);
+    const primary = style.getPropertyValue('--color-primary').trim() || '#F80421';
+    const secondary = style.getPropertyValue('--color-text-secondary').trim() || '#808080';
+    const border = style.getPropertyValue('--color-border-content').trim() || '#333';
+    const end = Date.now() - (h.lastAgeS ?? 0) * 1000;
+    const labels = Array.from({ length: h.count }, (_, i) => end - (h.count - 1 - i) * h.intervalS * 1000);
+    const unitF = this.latest?.unitTemp === 'f';
+    const line = (label: string, data: (number | null)[] | undefined, color: string, axis: 'y' | 'y2', fill: boolean) => ({
+      type: 'line', label, data: data ?? [], borderColor: color, backgroundColor: `color-mix(in srgb, ${color}, transparent 81%)`,
+      fill, tension: 0, pointRadius: 0, pointHoverRadius: 4, borderWidth: 1, yAxisID: axis, spanGaps: false,
+    });
+    let datasets: any[];
+    let yTitle = '';
+    let y2Title = '';
+    switch (this.historySeries) {
+      case 'tvoc':
+        datasets = [line('TVOC (mg/m³)', h.tvoc, primary, 'y', true)];
+        yTitle = 'mg/m³';
+        break;
+      case 'room':
+        datasets = [
+          line(unitF ? 'Temperature (°F)' : 'Temperature (°C)', (h.temp ?? []).map(v => celsiusTo(this.latest?.unitTemp, v)), primary, 'y', false),
+          line('Humidity (%)', h.rh, secondary, 'y2', false),
+        ];
+        yTitle = unitF ? '°F' : '°C';
+        y2Title = '%';
+        break;
+      case 'fan':
+        datasets = [line('Fan (%)', h.fan, primary, 'y', true)];
+        yTitle = '%';
+        break;
+      default:
+        datasets = [line('CO₂ (ppm)', h.co2, primary, 'y', true)];
+        yTitle = 'ppm';
+    }
+    this.chartData = { labels, datasets };
+    this.chartOptions = {
+      responsive: true,
+      animation: false,
+      maintainAspectRatio: false,
+      interaction: { intersect: false, mode: 'index' },
+      plugins: { legend: { display: true, position: 'top', labels: { color: secondary } } },
+      scales: {
+        x: {
+          type: 'time',
+          time: { displayFormats: { minute: 'HH:mm', hour: 'HH:mm' } },
+          ticks: { color: secondary, maxTicksLimit: 8 },
+          grid: { color: border },
+        },
+        y: { ticks: { color: primary }, grid: { color: border }, title: { display: !!yTitle, text: yTitle, color: secondary } },
+        y2: {
+          display: !!y2Title, position: 'right', ticks: { color: secondary }, grid: { drawOnChartArea: false },
+          title: { display: !!y2Title, text: y2Title, color: secondary },
+        },
+      },
+    };
+  }
+
+  // ---- Heatbit app ----
+  heatbitStatusLabel(info: BitairInfo): string {
+    if (info.heatbitLink !== 1) return info.heatbitConfigured === 1 ? 'Off' : 'Not set up';
+    if (info.heatbitConnected === 1) return 'Connected';
+    const s = info.heatbitStatus || 'unknown';
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  heatbitPillClass(info: BitairInfo): string {
+    if (info.heatbitLink !== 1) return '';
+    return info.heatbitConnected === 1 ? 'ok' : 'warn';
+  }
+
+  setHeatbitLink(on: boolean): void {
+    this.save({ heatbitLink: on ? 1 : 0 }, on ? 'Heatbit app link on' : 'Heatbit app link off');
+  }
+
+  // ---- Outdoor ----
+  hasPlace(info: BitairInfo): boolean {
+    return !!info.weatherPlace;
+  }
+
+  aqiCategory(aqi: number | null) {
+    return usAqiCategory(aqi);
+  }
+
+  comparison(info: BitairInfo): string {
+    const indoor = this.quality(info);
+    const outdoor = usAqiCategory(this.outdoorAir?.usAqi).quality;
+    if (indoor === 'unknown' || outdoor === 'unknown') return '';
+    const rank: Record<AirQuality, number> = { good: 0, moderate: 1, fair: 2, poor: 3, unknown: 9 };
+    if (rank[outdoor] < rank[indoor]) return 'Outdoor air is cleaner than indoors right now: opening a window may help.';
+    if (rank[outdoor] > rank[indoor]) return 'Outdoor air is worse than indoors: keep windows closed and let the purifier run.';
+    return '';
+  }
+
+  search(): void {
+    const q = this.query.trim();
+    if (!q) return;
+    this.searching = true;
+    this.searchError = '';
+    this.meteo.search(q).subscribe({
+      next: r => {
+        this.results = r;
+        this.searching = false;
+        if (!r.length) this.searchError = 'No match. Try a city name, or enter latitude and longitude.';
+      },
+      error: () => {
+        this.searching = false;
+        this.searchError = 'Search failed. Check that this browser can reach open-meteo.com.';
+      }
+    });
+  }
+
+  pick(r: GeoResult): void {
+    const label = [r.name, r.admin1, r.country].filter(Boolean).join(', ').slice(0, 63);
+    this.results = [];
+    this.query = '';
+    this.save({ weatherLat: round4(r.latitude), weatherLon: round4(r.longitude), weatherPlace: label }, 'Location saved');
+  }
+
+  get latLonValid(): boolean {
+    return this.lat !== undefined && this.lon !== undefined && this.lat !== null && this.lon !== null &&
+      Math.abs(this.lat) <= 90 && Math.abs(this.lon) <= 180;
+  }
+
+  saveLatLon(): void {
+    if (!this.latLonValid) return;
+    const lat = round4(this.lat!), lon = round4(this.lon!);
+    this.save({ weatherLat: lat, weatherLon: lon, weatherPlace: `${lat.toFixed(4)}, ${lon.toFixed(4)}` }, 'Location saved');
+  }
+
+  setUnit(key: 'unitTemp' | 'unitWind', value: string): void {
+    this.save({ [key]: value }, 'Units saved');
+  }
+
+  private loadOutdoor(): void {
+    const i = this.latest;
+    if (!i || !i.weatherPlace || i.weatherLat === undefined || i.weatherLon === undefined) return;
+    this.meteo.weather(i.weatherLat, i.weatherLon, i.unitTemp ?? 'c', i.unitWind ?? 'kmh').subscribe({
+      next: w => { this.weather = w; this.weatherError = ''; },
+      error: () => this.weatherError = 'Weather unavailable. Check that this browser can reach open-meteo.com.'
+    });
+    this.meteo.air(i.weatherLat, i.weatherLon).subscribe({
+      next: a => { this.outdoorAir = a; this.airError = ''; },
+      error: () => this.airError = 'Air quality unavailable. Check that this browser can reach open-meteo.com.'
+    });
+  }
+
+  private save(update: Record<string, unknown>, ok: string): void {
+    this.api.update(update).subscribe({
+      next: () => this.toastr.success(ok),
+      error: (err: HttpErrorResponse) => this.toastr.error(`Could not save (${err.status || 'no response'})`)
+    });
+  }
+}
+
+function round4(v: number): number {
+  return Math.round(v * 10000) / 10000;
+}

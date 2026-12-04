@@ -11,6 +11,40 @@ static i2c_master_dev_handle_t emc2101_dev_handle;
 
 static int temp_offset;
 
+// Hard cap for the fan setting register (0x4C). Defaults to the full 6-bit range.
+// Boards such as the Heatbit Bitair lower it once at init; it can never be raised.
+static uint8_t max_fan_reg = EMC2101_FAN_REG_MAX;
+static uint8_t last_fan_reg = 0;
+
+void EMC2101_set_max_fan_reg(uint8_t reg)
+{
+    if (reg < max_fan_reg) {
+        max_fan_reg = reg;
+        ESP_LOGI(TAG, "Fan setting register hard-capped at 0x%02X", max_fan_reg);
+    }
+}
+
+uint8_t EMC2101_get_max_fan_reg(void)
+{
+    return max_fan_reg;
+}
+
+uint8_t EMC2101_get_last_fan_reg(void)
+{
+    return last_fan_reg;
+}
+
+// Single choke point for every write to the fan setting register.
+esp_err_t EMC2101_set_fan_reg(uint8_t reg)
+{
+    if (reg > max_fan_reg) {
+        reg = max_fan_reg;
+    }
+    ESP_RETURN_ON_ERROR(i2c_bitaxe_register_write_byte(emc2101_dev_handle, EMC2101_REG_FAN_SETTING, reg), TAG, "Failed to set fan speed");
+    last_fan_reg = reg;
+    return ESP_OK;
+}
+
 /**
  * @brief Initialize the EMC2101 sensor.
  *
@@ -72,11 +106,11 @@ esp_err_t EMC2101_set_beta_compensation(uint8_t beta){
 // takes a fan speed percent
 esp_err_t EMC2101_set_fan_speed(float percent)
 {
-    uint8_t speed;
+    if (!(percent > 0.0f)) percent = 0.0f; // also catches NaN
+    if (percent > 1.0f) percent = 1.0f;
 
-    speed = (uint8_t) (63.0 * percent);
-    ESP_RETURN_ON_ERROR(i2c_bitaxe_register_write_byte(emc2101_dev_handle, EMC2101_REG_FAN_SETTING, speed), TAG, "Failed to set fan speed");
-    return ESP_OK;
+    uint8_t speed = (uint8_t) (63.0 * percent);
+    return EMC2101_set_fan_reg(speed);
 }
 
 // RPM = 5400000/reading
@@ -102,6 +136,9 @@ uint16_t EMC2101_get_fan_speed(void)
     // ESP_LOGI(TAG, "Raw Fan Speed = %02X %02X", tach_msb, tach_lsb);
 
     reading = tach_lsb | (tach_msb << 8);
+    if (reading == 0) {
+        return 0;
+    }
     RPM = 5400000 / reading;
 
     // ESP_LOGI(TAG, "Fan Speed = %d RPM", RPM);

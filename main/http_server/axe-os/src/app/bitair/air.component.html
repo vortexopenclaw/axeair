@@ -1,0 +1,270 @@
+@if (info$ | async; as info) {
+  @if (!isBitair(info)) {
+    <div class="card" data-testid="air-not-bitair">
+      <h4 class="font-medium">Air</h4>
+      <p class="text-secondary m-0">This page is only available on Bitair hardware.</p>
+    </div>
+  } @else {
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+      <h2 class="m-0">Air</h2>
+      <app-segmented class="w-64" [options]="tabs" [value]="tab" ariaLabel="Indoor or outdoor" (valueChange)="setTab($event)" />
+    </div>
+
+    @if (tab === 'indoor') {
+      <!-- Overall status -->
+      @let q = quality(info);
+      <div class="card aq-banner" data-testid="indoor-banner" [style.border-left-color]="QUALITY_COLOR[q]">
+        <div class="flex flex-col md:flex-row md:items-center gap-4">
+          <div class="flex items-center gap-4 flex-1 min-w-0">
+            <i class="pi text-3xl" [ngClass]="q === 'good' ? 'pi-check-circle' : q === 'unknown' ? 'pi-hourglass' : 'pi-exclamation-triangle'"
+               [style.color]="QUALITY_COLOR[q]"></i>
+            <div class="min-w-0">
+              <div class="text-secondary text-sm">Indoor air</div>
+              <div class="text-2xl font-medium" [style.color]="QUALITY_COLOR[q]" data-testid="indoor-quality">{{ QUALITY_LABEL[q] }}</div>
+              <div class="text-secondary text-sm">{{ QUALITY_TEXT[q] }}</div>
+            </div>
+          </div>
+          <div class="flex gap-6 shrink-0">
+            <div>
+              <div class="text-secondary text-sm">Temperature</div>
+              <div class="text-xl font-medium">{{ roomTemp(info) }}</div>
+            </div>
+            <div>
+              <div class="text-secondary text-sm">Humidity</div>
+              <div class="text-xl font-medium">{{ (info.roomHumidity ?? -1) >= 0 ? (info.roomHumidity | number:'1.0-0') + ' %' : '--' }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pollutants -->
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-4">
+        <div class="card" data-testid="co2-card">
+          <h6 class="flex justify-between mb-1">CO₂<span>{{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span></h6>
+          <app-rating-bar [scale]="CO2_SCALE" [value]="info.airCO2" />
+          <div class="flex justify-between text-xs text-secondary mt-2"><span>600</span><span>1000</span><span>1500</span><span>ppm</span></div>
+        </div>
+        <div class="card" data-testid="tvoc-card">
+          <h6 class="flex justify-between mb-1">TVOC<span>{{ (info.airTVOC ?? -1) >= 0 ? (info.airTVOC | number:'1.3-3') + ' mg/m³' : '--' }}</span></h6>
+          <app-rating-bar [scale]="TVOC_SCALE" [value]="info.airTVOC" />
+          <div class="flex justify-between text-xs text-secondary mt-2"><span>0.3</span><span>0.6</span><span>1.2</span><span>mg/m³</span></div>
+        </div>
+        @if ((info.airCH2O ?? -1) >= 0) {
+          <div class="card" data-testid="ch2o-card">
+            <h6 class="flex justify-between mb-1">
+              <span appTooltip="Formaldehyde channel of the air sensor, with the scale the stock firmware uses. Not verified against a reference meter." tooltipPosition="top">
+                Formaldehyde <i class="pi pi-info-circle text-xs text-secondary"></i>
+              </span>
+              <span>{{ info.airCH2O | number:'1.3-3' }} mg/m³</span>
+            </h6>
+            <app-progressbar [value]="((info.airCH2O ?? 0) / 0.1) * 100"
+              [markers]="[{ value: 80, label: '0.08' }]" />
+            <div class="text-xs text-secondary mt-2">WHO guideline: 0.1 mg/m³ (30 min)</div>
+          </div>
+        }
+      </div>
+
+      <!-- Purifier and filter -->
+      <div class="grid grid-cols-1 xl:grid-cols-3 gap-x-4">
+        <div class="card xl:col-span-2" data-testid="purifier-controls">
+          <h4 class="font-medium">Purifier</h4>
+          <app-purifier-control [info]="info" />
+        </div>
+        <div class="card" data-testid="filter-card">
+          <h4 class="font-medium">HEPA filter</h4>
+          <h6 class="flex justify-between mb-1">Estimated life left<span>{{ info.filterRemainingPercent ?? 0 | number:'1.0-0' }} %</span></h6>
+          <app-progressbar [value]="info.filterRemainingPercent ?? 0" />
+          <div class="flex justify-between text-sm mt-2">
+            <span class="text-secondary">Used</span>
+            <span>{{ info.filterUsedHours ?? 0 | number:'1.0-0' }} of {{ info.filterLifeHours }} h at full speed</span>
+          </div>
+          @if ((info.filterRemainingPercent ?? 100) <= 5) {
+            <div class="text-sm text-yellow-500 mt-1">Time to check or replace the filter.</div>
+          }
+          <p class="text-xs text-secondary mt-3 mb-3">
+            An estimate from fan run time weighted by fan speed, not a measurement. Dusty or smoky rooms wear filters faster.
+          </p>
+          <div class="flex items-end gap-2">
+            <label class="flex-1 text-sm">
+              <span class="text-secondary block mb-1">Filter life (hours at full speed)</span>
+              <input class="input-text" type="number" min="100" max="20000" step="100" [(ngModel)]="filterLife"
+                     data-testid="filter-life" />
+            </label>
+            <button type="button" class="btn btn-secondary" (click)="saveFilterLife()" [disabled]="!filterLifeValid">Save</button>
+          </div>
+          <button type="button" class="btn btn-secondary w-full mt-3" (click)="resetFilter()" data-testid="filter-reset">
+            <i class="pi pi-refresh mr-2"></i>I replaced the filter
+          </button>
+        </div>
+      </div>
+
+      <!-- History -->
+      <div class="card" data-testid="history-card">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <h4 class="font-medium m-0">Last 24 hours</h4>
+          <app-segmented class="w-80" [options]="historyOptions" [value]="historySeries" ariaLabel="History series"
+                         (valueChange)="setHistorySeries($event)" />
+        </div>
+        @if (historyCount > 1) {
+          <div class="h-64">
+            <app-chart [data]="chartData" [options]="chartOptions" />
+          </div>
+        } @else {
+          <p class="text-secondary m-0">Collecting data. The device keeps a 2-minute average for the last 24 hours, cleared on restart.</p>
+        }
+      </div>
+
+      <!-- Heatbit app -->
+      <div class="card" data-testid="heatbit-app">
+        <div class="flex flex-wrap items-center gap-3">
+          <h4 class="font-medium m-0 mr-auto">Heatbit app</h4>
+          <span class="status-pill" data-testid="heatbit-status" [ngClass]="heatbitPillClass(info)">{{ heatbitStatusLabel(info) }}</span>
+          <label class="flex items-center gap-2 cursor-pointer select-none" for="heatbitLinkToggle">
+            <app-checkbox inputId="heatbitLinkToggle" name="heatbitLinkToggle" [ngModel]="info.heatbitLink === 1"
+                          [disabled]="info.heatbitConfigured !== 1 && info.heatbitLink !== 1"
+                          (ngModelChange)="setHeatbitLink($event)" />
+            Link
+          </label>
+        </div>
+        @if (info.heatbitConfigured !== 1 && info.heatbitLink !== 1) {
+          <p class="text-sm text-secondary mt-3 mb-0">
+            Optional and off by default. To use the official app, set the Heatbit endpoints in
+            <a routerLink="/settings" class="text-primary">Settings</a> first.
+          </p>
+        }
+        @if (info.heatbitLink === 1) {
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-1 text-sm mt-3" data-testid="heatbit-details">
+            <div class="flex justify-between gap-2"><span class="text-secondary">Last command</span>
+              <span data-testid="heatbit-last-command" class="truncate">{{ info.heatbitLastCommand || '--' }}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-secondary">Pool in app</span>
+              <span class="truncate" [title]="info.heatbitAppPoolUrl">{{ info.heatbitAppPoolUrl || '--' }}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-secondary">Use app pool</span>
+              <span>{{ info.heatbitPoolSync === 1 ? 'Yes' : 'No' }}</span></div>
+            @if (info.heatbitWorkMode === 'air_purifier' || info.heatbitPower === 0) {
+              <div class="md:col-span-3 text-yellow-500">Mining paused from the app ({{ info.heatbitPower === 0 ? 'unit off' : 'air purifier mode' }})</div>
+            }
+            @if (info.heatbitLastError) {
+              <div class="md:col-span-3 text-secondary">Last error: {{ info.heatbitLastError }}</div>
+            }
+            @if (info.heatbitRestartRequired === 1) {
+              <div class="md:col-span-3 text-yellow-500">Restart to apply the pool from the app</div>
+            }
+          </div>
+          <p class="text-xs text-secondary mt-3 mb-0">The app gets a status update every 10 seconds, so its CO₂ and TVOC can lag this page slightly.</p>
+        }
+      </div>
+    }
+
+    @if (tab === 'outdoor') {
+      <div class="grid grid-cols-1 xl:grid-cols-3 gap-x-4">
+        <!-- Location -->
+        <div class="card" data-testid="location-card">
+          <h4 class="font-medium">Location</h4>
+          @if (info.weatherPlace) {
+            <div class="flex justify-between text-sm mb-3">
+              <span class="text-secondary">Saved</span>
+              <span data-testid="saved-place">{{ info.weatherPlace }}</span>
+            </div>
+          }
+          <form class="flex gap-2" (ngSubmit)="search()">
+            <input class="input-text" name="placeQuery" placeholder="City or postal code" [(ngModel)]="query" data-testid="place-query" />
+            <button type="submit" class="btn btn-secondary" [disabled]="!query.trim() || searching"><i class="pi pi-search"></i></button>
+          </form>
+          @if (results.length) {
+            <ul class="list-none p-0 m-0 mt-2" data-testid="place-results">
+              @for (r of results; track $index) {
+                <li>
+                  <button type="button" class="result w-full text-left px-2 py-1.5 text-sm" (click)="pick(r)">
+                    {{ r.name }}<span class="text-secondary">{{ r.admin1 ? ', ' + r.admin1 : '' }}{{ r.country ? ', ' + r.country : '' }}</span>
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+          @if (searchError) {
+            <div class="text-sm text-yellow-500 mt-2">{{ searchError }}</div>
+          }
+          <details class="mt-3 text-sm">
+            <summary class="cursor-pointer text-secondary">Enter latitude and longitude</summary>
+            <div class="flex gap-2 mt-2">
+              <input class="input-text" type="number" step="0.0001" min="-90" max="90" placeholder="Latitude" [(ngModel)]="lat" />
+              <input class="input-text" type="number" step="0.0001" min="-180" max="180" placeholder="Longitude" [(ngModel)]="lon" />
+              <button type="button" class="btn btn-secondary" (click)="saveLatLon()" [disabled]="!latLonValid">Save</button>
+            </div>
+          </details>
+          <div class="grid grid-cols-2 gap-3 mt-4">
+            <div>
+              <span class="text-secondary text-sm block mb-1">Temperature</span>
+              <app-segmented [options]="tempUnits" [value]="info.unitTemp ?? 'c'" (valueChange)="setUnit('unitTemp', $event)" />
+            </div>
+            <div>
+              <span class="text-secondary text-sm block mb-1">Wind</span>
+              <app-segmented [options]="windUnits" [value]="info.unitWind ?? 'kmh'" (valueChange)="setUnit('unitWind', $event)" />
+            </div>
+          </div>
+          <p class="text-xs text-secondary mt-4 mb-0">
+            Saved on the device so every browser shows the same place. Your browser fetches the weather;
+            the device never contacts a weather service.
+          </p>
+        </div>
+
+        <!-- Weather -->
+        <div class="card" data-testid="weather-card">
+          <h4 class="font-medium">Weather</h4>
+          @if (!hasPlace(info)) {
+            <p class="text-secondary m-0">Set a location to see the weather.</p>
+          } @else if (weather) {
+            <div class="flex items-center gap-4 mb-4">
+              <i [class]="weatherIcon(weather.weatherCode, weather.isDay) + ' text-4xl text-primary'"></i>
+              <div>
+                <div class="text-3xl font-medium" data-testid="outdoor-temp">{{ weather.temperature | number:'1.0-0' }}{{ tempSuffix(info) }}</div>
+                <div class="text-secondary">{{ weatherText(weather.weatherCode) }}</div>
+              </div>
+            </div>
+            <div class="flex justify-between text-sm"><span class="text-secondary">Feels like</span><span>{{ weather.apparent | number:'1.0-0' }}{{ tempSuffix(info) }}</span></div>
+            <div class="flex justify-between text-sm"><span class="text-secondary">High / low</span><span>{{ weather.high | number:'1.0-0' }} / {{ weather.low | number:'1.0-0' }}{{ tempSuffix(info) }}</span></div>
+            <div class="flex justify-between text-sm"><span class="text-secondary">Humidity</span><span>{{ weather.humidity | number:'1.0-0' }} %</span></div>
+            <div class="flex justify-between text-sm"><span class="text-secondary">Wind</span><span>{{ weather.windSpeed | number:'1.0-0' }} {{ info.unitWind === 'mph' ? 'mph' : 'km/h' }} {{ compass(weather.windDirection) }}</span></div>
+          } @else if (weatherError) {
+            <p class="text-yellow-500 m-0">{{ weatherError }}</p>
+          } @else {
+            <p class="text-secondary m-0">Loading...</p>
+          }
+        </div>
+
+        <!-- Outdoor air -->
+        <div class="card" data-testid="outdoor-air-card">
+          <h4 class="font-medium">Outdoor air</h4>
+          @if (!hasPlace(info)) {
+            <p class="text-secondary m-0">Set a location to see the outdoor air quality.</p>
+          } @else if (outdoorAir) {
+            @let cat = aqiCategory(outdoorAir.usAqi);
+            <div class="flex items-center gap-3 mb-4">
+              <div class="text-3xl font-medium" data-testid="outdoor-aqi">{{ outdoorAir.usAqi ?? '--' }}</div>
+              <div>
+                <div class="text-secondary text-sm">US AQI</div>
+                <app-quality-pill [quality]="cat.quality" [label]="cat.label" />
+              </div>
+            </div>
+            <h6 class="flex justify-between mb-1">PM2.5<span>{{ outdoorAir.pm25 ?? '--' }} µg/m³</span></h6>
+            <app-rating-bar [scale]="PM25_SCALE" [value]="outdoorAir.pm25 ?? undefined" />
+            <h6 class="flex justify-between mb-1 mt-4">PM10<span>{{ outdoorAir.pm10 ?? '--' }} µg/m³</span></h6>
+            <app-rating-bar [scale]="PM10_SCALE" [value]="outdoorAir.pm10 ?? undefined" />
+            @if (comparison(info); as cmp) {
+              <p class="text-sm text-secondary mt-4 mb-0" data-testid="indoor-outdoor">{{ cmp }}</p>
+            }
+          } @else if (airError) {
+            <p class="text-yellow-500 m-0">{{ airError }}</p>
+          } @else {
+            <p class="text-secondary m-0">Loading...</p>
+          }
+        </div>
+      </div>
+      <p class="text-xs text-secondary mt-1" data-testid="open-meteo-attribution">
+        Weather and air quality data by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" class="text-primary">Open-Meteo.com</a>,
+        licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" class="text-primary">CC BY 4.0</a>.
+        Air quality data includes CAMS (Copernicus Atmosphere Monitoring Service) forecasts.
+      </p>
+    }
+  }
+}

@@ -66,6 +66,12 @@ static void theme_apply(lv_theme_t *theme, lv_obj_t *obj) {
 
 static esp_err_t read_display_config(GlobalState * GLOBAL_STATE)
 {
+    if (GLOBAL_STATE->DEVICE_CONFIG.no_display) {
+        GLOBAL_STATE->DISPLAY_CONFIG = *get_display_config("NONE");
+        ESP_LOGI(TAG, "No display fitted on this board");
+        return ESP_OK;
+    }
+
     if (GLOBAL_STATE->DEVICE_CONFIG.pins.i80 != NULL) {
         const DisplayConfig * display_config = get_display_config("ST7789 (320x170)");
         GLOBAL_STATE->DISPLAY_CONFIG = *display_config;

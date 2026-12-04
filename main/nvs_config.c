@@ -19,6 +19,9 @@
 #include "cJSON.h"
 #include "utils.h"
 
+#include "sdkconfig.h"
+#include "bitair_settings.h"
+
 #define NVS_CONFIG_NAMESPACE "main"
 #define NVS_STR_LIMIT (4000 - 1) // See nvs_set_str
 
@@ -127,6 +130,40 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_TPS546_SYNC_CONFIG]                    = {.nvs_key_name = "tps546_sync",    .type = TYPE_U16},
     [NVS_CONFIG_TPS546_FREQUENCY]                      = {.nvs_key_name = "tps546_freq",    .type = TYPE_U16},
     [NVS_CONFIG_NOMINAL_VOLTAGE]                       = {.nvs_key_name = "nominal_voltage", .type = TYPE_U16},
+
+    [NVS_CONFIG_PURIFIER_FAN_MODE]                     = {.nvs_key_name = "pfan_mode",       .type = TYPE_STR,   .default_value = {.str = "auto"},                                      .rest_name = "purifierFanMode",                    .min = 2,  .max = 8},
+    [NVS_CONFIG_PURIFIER_MANUAL_FAN]                   = {.nvs_key_name = "pfan_manual",     .type = TYPE_U16,   .default_value = {.u16 = 56},                                          .rest_name = "purifierManualFanPercent",           .min = 0,  .max = 75},
+    [NVS_CONFIG_LED_BRIGHTNESS]                        = {.nvs_key_name = "led_bright",      .type = TYPE_U16,   .default_value = {.u16 = 100},                                         .rest_name = "ledBrightness",                      .min = 0,  .max = 100},
+    [NVS_CONFIG_NIGHT_MODE]                            = {.nvs_key_name = "night_mode",      .type = TYPE_BOOL,  .default_value = {.b = false},                                         .rest_name = "nightMode",                          .min = 0,  .max = 1},
+
+    // Heatbit app link. Off by default; the stock Heatbit NVS namespaces are never written.
+    [NVS_CONFIG_HEATBIT_LINK]                          = {.nvs_key_name = "hb_link",         .type = TYPE_BOOL,  .default_value = {.b = false},                                         .rest_name = "heatbitLink",                        .min = 0,  .max = 1},
+    [NVS_CONFIG_HEATBIT_POOL_SYNC]                     = {.nvs_key_name = "hb_pool_sync",    .type = TYPE_BOOL,  .default_value = {.b = true},                                          .rest_name = "heatbitPoolSync",                    .min = 0,  .max = 1},
+    [NVS_CONFIG_HEATBIT_MQTT]                          = {.nvs_key_name = "hb_mqtt",         .type = TYPE_BOOL,  .default_value = {.b = true},                                          .rest_name = "heatbitMqtt",                        .min = 0,  .max = 1},
+    [NVS_CONFIG_HEATBIT_REPORTED_VERSION]              = {.nvs_key_name = "hb_rep_ver",      .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_REPORTED_VERSION},                .rest_name = "heatbitReportedVersion",             .min = 0,  .max = 31},
+    [NVS_CONFIG_HEATBIT_WORK_MODE]                     = {.nvs_key_name = "hb_work_mode",    .type = TYPE_STR,   .default_value = {.str = "heater"}},
+    [NVS_CONFIG_HEATBIT_POWER]                         = {.nvs_key_name = "hb_power",        .type = TYPE_BOOL,  .default_value = {.b = true}},
+    // Heatbit endpoints: runtime settings, empty unless a private build seeds them (bitair_settings.h)
+    [NVS_CONFIG_HEATBIT_API_URL]                       = {.nvs_key_name = "hb_api_url",      .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_API_URL},                         .rest_name = "heatbitApiUrl",                      .min = 0,  .max = 127},
+    [NVS_CONFIG_HEATBIT_METRICS_PATH]                  = {.nvs_key_name = "hb_metrics_p",    .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_METRICS_PATH},                    .rest_name = "heatbitMetricsPath",                 .min = 0,  .max = 95},
+    [NVS_CONFIG_HEATBIT_POOL_CONFIG_PATH]              = {.nvs_key_name = "hb_config_p",     .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_POOL_CONFIG_PATH},                .rest_name = "heatbitPoolConfigPath",              .min = 0,  .max = 95},
+    [NVS_CONFIG_HEATBIT_WS_URL]                        = {.nvs_key_name = "hb_ws_url",       .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_WS_URL},                          .rest_name = "heatbitWsUrl",                       .min = 0,  .max = 159},
+    [NVS_CONFIG_HEATBIT_MQTT_HOST]                     = {.nvs_key_name = "hb_mqtt_host",    .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_MQTT_HOST},                       .rest_name = "heatbitMqttHost",                    .min = 0,  .max = 95},
+    [NVS_CONFIG_HEATBIT_MQTT_PORT]                     = {.nvs_key_name = "hb_mqtt_port",    .type = TYPE_U16,   .default_value = {.u16 = BITAIR_SEED_MQTT_PORT},                       .rest_name = "heatbitMqttPort",                    .min = 0,  .max = UINT16_MAX},
+    [NVS_CONFIG_HEATBIT_TELEMETRY_TOPIC]               = {.nvs_key_name = "hb_topic_tel",    .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_TELEMETRY_TOPIC},                 .rest_name = "heatbitMqttTelemetryTopic",          .min = 0,  .max = 95},
+    [NVS_CONFIG_HEATBIT_COMMANDS_TOPIC]                = {.nvs_key_name = "hb_topic_cmd",    .type = TYPE_STR,   .default_value = {.str = BITAIR_SEED_COMMANDS_TOPIC},                  .rest_name = "heatbitMqttCommandsTopic",           .min = 0,  .max = 95},
+
+    // Bitair extras
+    [NVS_CONFIG_FILTER_LIFE_HOURS]                     = {.nvs_key_name = "flt_life_h",      .type = TYPE_U16,   .default_value = {.u16 = BITAIR_FILTER_LIFE_DEFAULT_H},                .rest_name = "filterLifeHours",                    .min = 100, .max = 20000},
+    [NVS_CONFIG_FILTER_USED_HOURS]                     = {.nvs_key_name = "flt_used_h",      .type = TYPE_FLOAT, .default_value = {.f = 0.0f},                                      .rest_name = "filterUsedHours",                    .min = 0,  .max = 100000},
+    [NVS_CONFIG_OC_PRESET]                             = {.nvs_key_name = "oc_preset",       .type = TYPE_STR,   .default_value = {.str = "custom"},                                    .rest_name = "ocPreset",                           .min = 3,  .max = 15},
+    [NVS_CONFIG_OC_POWER_LIMIT]                        = {.nvs_key_name = "oc_pwr_limit",    .type = TYPE_U16,   .default_value = {.u16 = BITAIR_OC_POWER_LIMIT_DEFAULT_W},             .rest_name = "ocPowerLimit",                       .min = 15, .max = BITAIR_OC_POWER_LIMIT_MAX_W},
+    [NVS_CONFIG_OC_AUTO_STEP_DOWN]                     = {.nvs_key_name = "oc_stepdown",     .type = TYPE_BOOL,  .default_value = {.b = true},                                      .rest_name = "ocAutoStepDown",                     .min = 0,  .max = 1},
+    [NVS_CONFIG_WEATHER_LAT]                           = {.nvs_key_name = "wx_lat",          .type = TYPE_FLOAT, .default_value = {.f = 0.0f},                                      .rest_name = "weatherLat",                         .min = -90, .max = 90},
+    [NVS_CONFIG_WEATHER_LON]                           = {.nvs_key_name = "wx_lon",          .type = TYPE_FLOAT, .default_value = {.f = 0.0f},                                      .rest_name = "weatherLon",                         .min = -180, .max = 180},
+    [NVS_CONFIG_WEATHER_PLACE]                         = {.nvs_key_name = "wx_place",        .type = TYPE_STR,   .default_value = {.str = ""},                                          .rest_name = "weatherPlace",                       .min = 0,  .max = 63},
+    [NVS_CONFIG_UNIT_TEMP]                             = {.nvs_key_name = "unit_temp",       .type = TYPE_STR,   .default_value = {.str = "c"},                                         .rest_name = "unitTemp",                           .min = 1,  .max = 1},
+    [NVS_CONFIG_UNIT_WIND]                             = {.nvs_key_name = "unit_wind",       .type = TYPE_STR,   .default_value = {.str = "kmh"},                                       .rest_name = "unitWind",                           .min = 2,  .max = 3},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)
@@ -273,8 +310,76 @@ static void migrate_legacy_pools(void) {
     ESP_LOGI(TAG, "Legacy pool migration completed successfully");
 }
 
+// One-time import of settings stored by the stock Heatbit Bitair firmware.
+// Heatbit keeps Wi-Fi in namespace "device_state" (wifi_ssid/wifi_pass) instead of
+// main.wifissid/wifipass, and its purifier fan mode in device_state.fan_mode.
+// Values are never logged.
+#define HEATBIT_NAMESPACE "device_state"
+#define HEATBIT_MIGRATED_KEY "hb_migrated"
+
+static bool main_str_is_empty(const char *key)
+{
+    size_t len = 0;
+    return !(nvs_get_str(handle, key, NULL, &len) == ESP_OK && len > 1);
+}
+
+static void migrate_heatbit_device_state(void)
+{
+    uint16_t done = 0;
+    if (nvs_get_u16(handle, HEATBIT_MIGRATED_KEY, &done) == ESP_OK && done) {
+        return;
+    }
+
+    nvs_handle_t hb;
+    if (nvs_open(HEATBIT_NAMESPACE, NVS_READONLY, &hb) != ESP_OK) {
+        return; // not a Heatbit flash image
+    }
+
+    ESP_LOGI(TAG, "Found Heatbit device_state namespace, running one-time migration");
+
+    if (main_str_is_empty("wifissid")) {
+        char ssid[33] = {0};
+        size_t len = sizeof(ssid);
+        if (nvs_get_str(hb, "wifi_ssid", ssid, &len) == ESP_OK && len > 1) {
+            char pass[65] = {0};
+            size_t pass_len = sizeof(pass);
+            esp_err_t pass_err = nvs_get_str(hb, "wifi_pass", pass, &pass_len);
+            if (nvs_set_str(handle, "wifissid", ssid) == ESP_OK &&
+                (pass_err != ESP_OK || nvs_set_str(handle, "wifipass", pass) == ESP_OK)) {
+                ESP_LOGI(TAG, "Migrated Heatbit Wi-Fi credentials (%s password)", pass_err == ESP_OK ? "with" : "without");
+            } else {
+                ESP_LOGE(TAG, "Failed to migrate Heatbit Wi-Fi credentials");
+            }
+            memset(pass, 0, sizeof(pass));
+        }
+        memset(ssid, 0, sizeof(ssid));
+    }
+
+    if (nvs_find_key(handle, "pfan_mode", NULL) == ESP_ERR_NVS_NOT_FOUND) {
+        char fan_mode[16] = {0};
+        size_t len = sizeof(fan_mode);
+        if (nvs_get_str(hb, "fan_mode", fan_mode, &len) == ESP_OK) {
+            // Heatbit fan_mode values map 1:1 to the Bitair purifier fan modes
+            if (strcmp(fan_mode, "off") == 0 || strcmp(fan_mode, "silent") == 0 ||
+                strcmp(fan_mode, "auto") == 0 || strcmp(fan_mode, "turbo") == 0) {
+                nvs_set_str(handle, "pfan_mode", fan_mode);
+                ESP_LOGI(TAG, "Migrated Heatbit fan_mode '%s'", fan_mode);
+            } else {
+                ESP_LOGW(TAG, "Unknown Heatbit fan_mode, keeping default");
+            }
+        }
+    }
+
+    nvs_close(hb);
+    nvs_set_u16(handle, HEATBIT_MIGRATED_KEY, 1);
+    nvs_commit(handle);
+}
+
 static void nvs_config_init_fallback(NvsConfigKey key, Settings * setting)
 {
+    if (key == NVS_CONFIG_WIFI_SSID) {
+        migrate_heatbit_device_state();
+    }
     if (key == NVS_CONFIG_POOL) {
         migrate_legacy_pools();
     }

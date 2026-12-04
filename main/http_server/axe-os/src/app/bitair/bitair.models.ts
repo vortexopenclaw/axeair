@@ -1,0 +1,223 @@
+// Bitair (purifier board) fields and helpers. The firmware adds these fields
+// to /api/system/info on Bitair boards only, so every one is optional here.
+import { SystemInfo as ISystemInfo } from 'src/app/generated/models';
+
+export type PurifierFanMode = 'off' | 'silent' | 'auto' | 'turbo' | 'manual' | 'autotemp';
+export type AirQuality = 'good' | 'moderate' | 'fair' | 'poor' | 'unknown';
+export type PresetId = 'quiet' | 'stock' | 'performance' | 'max' | 'custom';
+
+export interface BitairFields {
+  purifierFanMode?: PurifierFanMode;
+  purifierManualFanPercent?: number;
+  purifierInputMode?: string;
+  purifierInputDuty?: number;
+  fanPercent?: number;
+  fanMaxPercent?: number;
+  fanOverride?: string;
+  airSensorOk?: number;
+  airCO2?: number;
+  airTVOC?: number;
+  airCH2O?: number;
+  airQuality?: AirQuality;
+  roomTemp?: number;
+  roomHumidity?: number;
+  ledBrightness?: number;
+  nightMode?: number;
+  inputVoltageVbus?: number;
+  filterLifeHours?: number;
+  filterUsedHours?: number;
+  filterRemainingPercent?: number;
+  ocPreset?: PresetId;
+  ocPresetActive?: PresetId;
+  ocPowerLimit?: number;
+  ocAutoStepDown?: number;
+  ocStepDownReason?: string;
+  ocStepDownFrom?: string;
+  ocStepDownAgeS?: number;
+  weatherPlace?: string;
+  weatherLat?: number;
+  weatherLon?: number;
+  unitTemp?: 'c' | 'f';
+  unitWind?: 'kmh' | 'mph';
+  heatbitLink?: number;
+  heatbitPoolSync?: number;
+  heatbitMqtt?: number;
+  heatbitReportedVersion?: string;
+  heatbitWorkMode?: string;
+  heatbitPower?: number;
+  heatbitIdentity?: number;
+  heatbitConfigured?: number;
+  heatbitConnected?: number;
+  heatbitMqttConnected?: number;
+  heatbitStatus?: string;
+  heatbitLastError?: string;
+  heatbitLastCommand?: string;
+  heatbitLastCommandAgeS?: number;
+  heatbitAppPoolUrl?: string;
+  heatbitAppPoolUser?: string;
+  heatbitPoolState?: string;
+  heatbitRestartRequired?: number;
+}
+
+export type BitairInfo = ISystemInfo & BitairFields;
+
+export interface BitairPreset {
+  id: Exclude<PresetId, 'custom'>;
+  label: string;
+  frequency: number;
+  coreVoltage: number;
+  minFanMode: PurifierFanMode;
+  expectedPowerW: number;
+  expectedHashrate: number; // GH/s
+  beyondSpec: boolean;
+}
+
+export interface BitairPresets {
+  presets: BitairPreset[];
+  specPowerW: number;
+  stepDownChipTemp: number;
+  stepDownVrTemp: number;
+  powerLimitMax: number;
+}
+
+export interface BitairHistory {
+  intervalS: number;
+  count: number;
+  lastAgeS?: number;
+  co2?: (number | null)[];
+  tvoc?: (number | null)[];
+  temp?: (number | null)[];
+  rh?: (number | null)[];
+  fan?: number[];
+}
+
+export interface HeatbitEndpoints {
+  heatbitApiUrl: string;
+  heatbitMetricsPath: string;
+  heatbitPoolConfigPath: string;
+  heatbitWsUrl: string;
+  heatbitMqttHost: string;
+  heatbitMqttPort: number;
+  heatbitMqttTelemetryTopic: string;
+  heatbitMqttCommandsTopic: string;
+  heatbitConfigured?: number;
+  heatbitMqttConfigured?: number;
+}
+
+export const FAN_MODES: { value: PurifierFanMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'silent', label: 'Light' },
+  { value: 'auto', label: 'Medium' },
+  { value: 'turbo', label: 'Turbo' },
+  { value: 'manual', label: 'Manual' },
+  { value: 'autotemp', label: 'Temp target' },
+];
+
+export const MANUAL_FAN_MAX = 75;
+
+export function isBitair(info?: Partial<BitairInfo> | null): boolean {
+  return !!info && info.boardVersion === 'bitair' && info.purifierFanMode !== undefined;
+}
+
+export function fanModeLabel(mode?: string): string {
+  if (mode === 'unknown' || !mode) {
+    return 'Unknown';
+  }
+  return FAN_MODES.find(m => m.value === mode)?.label ?? mode;
+}
+
+export function fanOverrideLabel(reason?: string): string {
+  switch (reason) {
+    case 'mining-min': return 'Light minimum while mining';
+    case 'temp': return 'Turbo, ASIC at 65 °C or more';
+    case 'temp-unknown': return 'Turbo, ASIC temperature unknown';
+    case 'overheat': return 'Turbo, overheat protection';
+    case 'preset-min': return 'Preset minimum';
+    case 'none':
+    case undefined:
+    case '':
+      return 'None';
+    default: return reason;
+  }
+}
+
+// Stock firmware thresholds.
+export function airQuality(tvoc?: number, co2?: number): AirQuality {
+  if (tvoc === undefined || co2 === undefined || tvoc < 0 || co2 < 0) {
+    return 'unknown';
+  }
+  if (tvoc <= 0.299 && co2 <= 599) return 'good';
+  if (tvoc > 1.2 || co2 > 1500) return 'poor';
+  if (tvoc > 0.6 || co2 > 1000) return 'fair';
+  return 'moderate';
+}
+
+export const QUALITY_LABEL: Record<AirQuality, string> = {
+  good: 'Good',
+  moderate: 'Moderate',
+  fair: 'Fair',
+  poor: 'Poor',
+  unknown: 'No data',
+};
+
+export const QUALITY_TEXT: Record<AirQuality, string> = {
+  good: 'The air in this room is clean.',
+  moderate: 'Air quality is acceptable.',
+  fair: 'Consider ventilating the room or raising the fan speed.',
+  poor: 'Ventilate the room. Turbo cleans the air fastest.',
+  unknown: 'Waiting for the air sensor.',
+};
+
+// Rating scale segments: [upper bound, quality]. The last bound is open.
+export interface RatingScale {
+  max: number;
+  segments: { upTo: number; quality: AirQuality }[];
+}
+
+export const CO2_SCALE: RatingScale = {
+  max: 2000,
+  segments: [
+    { upTo: 599, quality: 'good' },
+    { upTo: 1000, quality: 'moderate' },
+    { upTo: 1500, quality: 'fair' },
+    { upTo: 2000, quality: 'poor' },
+  ],
+};
+
+export const TVOC_SCALE: RatingScale = {
+  max: 1.6,
+  segments: [
+    { upTo: 0.299, quality: 'good' },
+    { upTo: 0.6, quality: 'moderate' },
+    { upTo: 1.2, quality: 'fair' },
+    { upTo: 1.6, quality: 'poor' },
+  ],
+};
+
+export function ratingFor(scale: RatingScale, value?: number): AirQuality {
+  if (value === undefined || value < 0) {
+    return 'unknown';
+  }
+  for (const s of scale.segments) {
+    if (value <= s.upTo) {
+      return s.quality;
+    }
+  }
+  return scale.segments[scale.segments.length - 1].quality;
+}
+
+// US AQI categories (EPA), used for the outdoor card.
+export function usAqiCategory(aqi?: number | null): { label: string; quality: AirQuality } {
+  if (aqi === undefined || aqi === null || aqi < 0) return { label: 'No data', quality: 'unknown' };
+  if (aqi <= 50) return { label: 'Good', quality: 'good' };
+  if (aqi <= 100) return { label: 'Moderate', quality: 'moderate' };
+  if (aqi <= 150) return { label: 'Unhealthy for sensitive groups', quality: 'fair' };
+  if (aqi <= 200) return { label: 'Unhealthy', quality: 'poor' };
+  if (aqi <= 300) return { label: 'Very unhealthy', quality: 'poor' };
+  return { label: 'Hazardous', quality: 'poor' };
+}
+
+export function celsiusTo(unit: 'c' | 'f' | undefined, c?: number | null): number | null {
+  if (c === undefined || c === null) return null;
+  return unit === 'f' ? c * 9 / 5 + 32 : c;
+}

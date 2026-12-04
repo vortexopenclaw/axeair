@@ -102,6 +102,7 @@
 #define EMC2101_TACH_LIMIT_MSB 0x49  ///< Tach low-speed setting high byte. INVERSE OF THE SPEED
 #define EMC2101_FAN_CONFIG 0x4A      ///< General fan config register
 #define EMC2101_FAN_SPINUP 0x4B      ///< Fan spinup behavior settings
+#define EMC2101_FAN_REG_MAX 63 ///< 6-bit fan setting register full scale
 #define EMC2101_REG_FAN_SETTING 0x4C ///< Fan speed for non-LUT settings, as a % PWM duty cycle
 #define EMC2101_PWM_FREQ 0x4D        ///< PWM frequency setting
 #define EMC2101_PWM_DIV 0x4E         ///< PWM frequency divisor
@@ -169,4 +170,9 @@ float EMC2101_get_external_temp(void);
 float EMC2101_get_internal_temp(void);
 esp_err_t EMC2101_set_ideality_factor(uint8_t);
 esp_err_t EMC2101_set_beta_compensation(uint8_t);
+esp_err_t EMC2101_set_fan_reg(uint8_t reg);
+void EMC2101_set_max_fan_reg(uint8_t reg);
+uint8_t EMC2101_get_max_fan_reg(void);
+uint8_t EMC2101_get_last_fan_reg(void);
+
 #endif /* EMC2101_H_ */

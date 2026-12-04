@@ -1,0 +1,457 @@
+#include <string.h>
+#include "bitair_logic.h"
+
+static const char *const FAN_MODE_NAMES[] = {
+    [BITAIR_FAN_OFF] = "off",
+    [BITAIR_FAN_SILENT] = "silent",
+    [BITAIR_FAN_AUTO] = "auto",
+    [BITAIR_FAN_TURBO] = "turbo",
+    [BITAIR_FAN_MANUAL] = "manual",
+    [BITAIR_FAN_AUTOTEMP] = "autotemp",
+};
+
+const char *bitair_fan_mode_name(bitair_fan_mode_t mode)
+{
+    if (mode >= BITAIR_FAN_OFF && mode < BITAIR_FAN_UNKNOWN) {
+        return FAN_MODE_NAMES[mode];
+    }
+    return "unknown";
+}
+
+bitair_fan_mode_t bitair_fan_mode_from_name(const char *name)
+{
+    if (name == NULL) {
+        return BITAIR_FAN_UNKNOWN;
+    }
+    for (int i = BITAIR_FAN_OFF; i < BITAIR_FAN_UNKNOWN; i++) {
+        if (strcmp(name, FAN_MODE_NAMES[i]) == 0) {
+            return (bitair_fan_mode_t)i;
+        }
+    }
+    return BITAIR_FAN_UNKNOWN;
+}
+
+bool bitair_fan_mode_name_valid(const char *name)
+{
+    return bitair_fan_mode_from_name(name) != BITAIR_FAN_UNKNOWN;
+}
+
+const char *bitair_fan_reason_name(bitair_fan_reason_t reason)
+{
+    switch (reason) {
+        case BITAIR_FAN_REASON_MINING_MIN:   return "mining-min";
+        case BITAIR_FAN_REASON_TEMP:         return "temp";
+        case BITAIR_FAN_REASON_TEMP_UNKNOWN: return "temp-unknown";
+        case BITAIR_FAN_REASON_OVERHEAT:     return "overheat";
+        case BITAIR_FAN_REASON_PRESET_MIN:   return "preset-min";
+        case BITAIR_FAN_REASON_NONE:
+        default:                             return "none";
+    }
+}
+
+static uint8_t cap_reg(int reg)
+{
+    if (reg < 0) return 0;
+    if (reg > BITAIR_FAN_REG_MAX) return BITAIR_FAN_REG_MAX;
+    return (uint8_t)reg;
+}
+
+uint8_t bitair_fan_reg_for_mode(bitair_fan_mode_t mode, uint16_t manual_percent, float asic_temp, uint16_t temp_target)
+{
+    switch (mode) {
+        case BITAIR_FAN_OFF:
+            return BITAIR_FAN_REG_OFF;
+        case BITAIR_FAN_SILENT:
+            return BITAIR_FAN_REG_SILENT;
+        case BITAIR_FAN_TURBO:
+            return BITAIR_FAN_REG_TURBO;
+        case BITAIR_FAN_MANUAL: {
+            if (manual_percent > BITAIR_MANUAL_FAN_MAX_PERCENT) {
+                manual_percent = BITAIR_MANUAL_FAN_MAX_PERCENT;
+            }
+            // percent of full PWM -> 6-bit register, rounded
+            return cap_reg((manual_percent * BITAIR_FAN_REG_FULL_SCALE + 50) / 100);
+        }
+        case BITAIR_FAN_AUTOTEMP: {
+            if (!(asic_temp > 0.0f)) {
+                return BITAIR_FAN_REG_SILENT;
+            }
+            // Linear ramp: silent at (target - 10 C), turbo at target and above.
+            float lo = (float)temp_target - BITAIR_AUTOTEMP_RAMP_C;
+            float frac = (asic_temp - lo) / BITAIR_AUTOTEMP_RAMP_C;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            float reg = BITAIR_FAN_REG_SILENT + frac * (BITAIR_FAN_REG_TURBO - BITAIR_FAN_REG_SILENT);
+            return cap_reg((int)(reg + 0.5f));
+        }
+        case BITAIR_FAN_AUTO:
+        case BITAIR_FAN_UNKNOWN:
+        default:
+            return BITAIR_FAN_REG_AUTO;
+    }
+}
+
+uint8_t bitair_fan_apply_safety(uint8_t reg, bool asic_powered, bool asic_hashing, float asic_temp,
+                                bool temp_unknown_too_long, bool overheat, bool *force_turbo_latch,
+                                bitair_fan_reason_t *reason)
+{
+    bitair_fan_reason_t why = BITAIR_FAN_REASON_NONE;
+    bool latch = force_turbo_latch ? *force_turbo_latch : false;
+    bool temp_valid = asic_hashing && asic_temp > 0.0f;
+
+    reg = cap_reg(reg);
+
+    // 65 C rule with hysteresis (release below 62 C)
+    if (temp_valid) {
+        if (asic_temp >= BITAIR_FORCE_TURBO_TEMP) {
+            latch = true;
+        } else if (asic_temp < BITAIR_FORCE_TURBO_RELEASE_TEMP) {
+            latch = false;
+        }
+    } else if (!asic_hashing) {
+        latch = false;
+    }
+
+    if (overheat) {
+        reg = BITAIR_FAN_REG_TURBO;
+        why = BITAIR_FAN_REASON_OVERHEAT;
+    } else if (latch) {
+        reg = BITAIR_FAN_REG_TURBO;
+        why = BITAIR_FAN_REASON_TEMP;
+    } else if (asic_hashing && !temp_valid && temp_unknown_too_long) {
+        reg = BITAIR_FAN_REG_TURBO;
+        why = BITAIR_FAN_REASON_TEMP_UNKNOWN;
+    } else if ((asic_powered || asic_hashing) && reg < BITAIR_FAN_REG_SILENT) {
+        reg = BITAIR_FAN_REG_SILENT;
+        why = BITAIR_FAN_REASON_MINING_MIN;
+    }
+
+    if (force_turbo_latch) *force_turbo_latch = latch;
+    if (reason) *reason = why;
+    return cap_reg(reg);
+}
+
+float bitair_fan_reg_to_percent(uint8_t reg)
+{
+    return (float)reg * 100.0f / (float)BITAIR_FAN_REG_FULL_SCALE;
+}
+
+bitair_fan_mode_t bitair_classify_duty(float duty_percent)
+{
+    if (duty_percent < BITAIR_DUTY_OFF_BELOW) return BITAIR_FAN_OFF;
+    if (duty_percent <= BITAIR_DUTY_SILENT_MAX) return BITAIR_FAN_SILENT;
+    if (duty_percent <= BITAIR_DUTY_AUTO_MAX) return BITAIR_FAN_AUTO;
+    return BITAIR_FAN_TURBO;
+}
+
+bool bitair_duty_from_edges(const uint32_t *t, const uint8_t *lvl, int n, uint32_t ticks_per_us,
+                            float *duty_percent, float *period_us)
+{
+    if (n < 4 || ticks_per_us == 0) {
+        return false;
+    }
+
+    uint64_t high = 0, low = 0;
+    int high_pairs = 0, low_pairs = 0;
+    int ones = 0;
+
+    for (int i = 0; i < n; i++) {
+        if (lvl[i]) ones++;
+    }
+
+    for (int i = 0; i + 1 < n; i++) {
+        uint32_t dt = t[i + 1] - t[i]; // unsigned wrap-safe
+        if (lvl[i] && !lvl[i + 1]) {
+            high += dt;
+            high_pairs++;
+        } else if (!lvl[i] && lvl[i + 1]) {
+            low += dt;
+            low_pairs++;
+        }
+    }
+
+    if (high_pairs >= 2 && low_pairs >= 2 && (high + low) > 0) {
+        // Use mean high and mean low intervals: the counts of high and low
+        // intervals in a window can differ by one.
+        float mean_high = (float)high / high_pairs;
+        float mean_low = (float)low / low_pairs;
+        float d = mean_high * 100.0f / (mean_high + mean_low);
+        float p = (mean_high + mean_low) / (float)ticks_per_us;
+        if (duty_percent) *duty_percent = d;
+        if (period_us) *period_us = p;
+        return true;
+    }
+
+    // Edges seen but pulses too short to read a consistent level (duty near 0 or 100 %):
+    // fall back to the fraction of samples that read high.
+    if (duty_percent) *duty_percent = (float)ones * 100.0f / (float)n;
+    if (period_us) *period_us = 0.0f;
+    return true;
+}
+
+void bitair_input_debounce_init(bitair_input_debounce_t *d)
+{
+    d->candidate = BITAIR_FAN_UNKNOWN;
+    d->candidate_count = 0;
+    d->accepted = BITAIR_FAN_UNKNOWN;
+    d->has_baseline = false;
+}
+
+bitair_input_event_t bitair_input_debounce_feed(bitair_input_debounce_t *d, bitair_fan_mode_t sample, int required_samples)
+{
+    if (sample != d->candidate) {
+        d->candidate = sample;
+        d->candidate_count = 1;
+    } else if (d->candidate_count < required_samples) {
+        d->candidate_count++;
+    }
+
+    if (d->candidate_count < required_samples || d->candidate == d->accepted) {
+        return BITAIR_INPUT_EVENT_NONE;
+    }
+
+    d->accepted = d->candidate;
+    if (!d->has_baseline) {
+        d->has_baseline = true;
+        return BITAIR_INPUT_EVENT_BASELINE;
+    }
+    return BITAIR_INPUT_EVENT_CHANGED;
+}
+
+void bitair_tpm300a_parser_init(bitair_tpm300a_parser_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+bool bitair_tpm300a_feed(bitair_tpm300a_parser_t *p, uint8_t byte, bitair_tpm300a_reading_t *out)
+{
+    if (p->len == 0 && byte != 0x2C) {
+        return false;
+    }
+    if (p->len == 1 && byte != 0xE4) {
+        // not a TVOC/CO2 frame; resync (byte may itself be a new header)
+        p->len = (byte == 0x2C) ? 1 : 0;
+        if (p->len) p->buf[0] = byte;
+        return false;
+    }
+
+    p->buf[p->len++] = byte;
+    if (p->len < 9) {
+        return false;
+    }
+    p->len = 0;
+
+    uint8_t sum = 0;
+    for (int i = 0; i < 8; i++) {
+        sum += p->buf[i];
+    }
+    if (sum != p->buf[8]) {
+        p->frames_bad++;
+        return false;
+    }
+
+    uint16_t w1 = ((uint16_t)p->buf[2] << 8) | p->buf[3];
+    uint16_t w2 = ((uint16_t)p->buf[4] << 8) | p->buf[5];
+    uint16_t w3 = ((uint16_t)p->buf[6] << 8) | p->buf[7];
+
+    // Sanity ranges (sensor spec: TVOC 0-10 mg/m3 scale, CO2-eq 400-5000 ppm)
+    if (w1 > 10000 || w3 > 10000) {
+        p->frames_bad++;
+        return false;
+    }
+
+    p->frames_ok++;
+    if (out) {
+        out->tvoc_raw = w1;
+        out->ch2o_raw = w2;
+        out->co2_ppm = w3;
+    }
+    return true;
+}
+
+bool bitair_aht20_convert(const uint8_t b[6], float *temp_c, float *rh_percent)
+{
+    if (b[0] & 0x80) {
+        return false; // busy
+    }
+    uint32_t h = ((uint32_t)b[1] << 12) | ((uint32_t)b[2] << 4) | (b[3] >> 4);
+    uint32_t t = (((uint32_t)b[3] & 0x0F) << 16) | ((uint32_t)b[4] << 8) | b[5];
+    float rh = (float)h / 1048576.0f * 100.0f;
+    float tc = (float)t / 1048576.0f * 200.0f - 50.0f;
+    if (rh < 0.0f || rh > 100.0f || tc < -40.0f || tc > 85.0f) {
+        return false;
+    }
+    if (temp_c) *temp_c = tc;
+    if (rh_percent) *rh_percent = rh;
+    return true;
+}
+
+uint32_t bitair_led_duty(uint16_t brightness_percent, bool night_mode)
+{
+    if (night_mode) {
+        return 0;
+    }
+    if (brightness_percent > 100) {
+        brightness_percent = 100;
+    }
+    return ((uint32_t)brightness_percent * 1023u + 50u) / 100u;
+}
+
+uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, bool asic_powered, bitair_fan_reason_t *reason)
+{
+    if (!asic_powered) {
+        return reg;
+    }
+    uint8_t min_reg;
+    switch (min_mode) {
+        case BITAIR_FAN_SILENT: min_reg = BITAIR_FAN_REG_SILENT; break;
+        case BITAIR_FAN_AUTO:   min_reg = BITAIR_FAN_REG_AUTO; break;
+        case BITAIR_FAN_TURBO:  min_reg = BITAIR_FAN_REG_TURBO; break;
+        default:                return reg;
+    }
+    if (reg < min_reg) {
+        if (reason) *reason = BITAIR_FAN_REASON_PRESET_MIN;
+        return cap_reg(min_reg);
+    }
+    return reg;
+}
+
+// ---------------------------------------------------------------------------
+// Overclock presets
+// Power estimates scale the measured stock point (600 MHz / 1150 mV, about
+// 18.8 W core in AxeOS) by f * V^2. Hashrate = frequency * 2040 cores.
+// ---------------------------------------------------------------------------
+static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
+    {"quiet",       "Quiet",       525, 1100, BITAIR_FAN_SILENT, 15.0f, 1071.0f, false},
+    {"stock",       "Stock",       600, 1150, BITAIR_FAN_SILENT, 18.8f, 1224.0f, false},
+    {"performance", "Performance", 650, 1200, BITAIR_FAN_AUTO,   22.2f, 1326.0f, false},
+    {"max",         "Max",         700, 1250, BITAIR_FAN_TURBO,  25.9f, 1428.0f, true},
+};
+
+const bitair_preset_t *bitair_preset_get(int index)
+{
+    return (index >= 0 && index < BITAIR_PRESET_COUNT) ? &PRESETS[index] : NULL;
+}
+
+int bitair_preset_index(const char *id)
+{
+    if (id == NULL) return -2;
+    if (strcmp(id, "custom") == 0) return BITAIR_PRESET_CUSTOM;
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
+        if (strcmp(id, PRESETS[i].id) == 0) return i;
+    }
+    return -2;
+}
+
+bool bitair_preset_id_valid(const char *id)
+{
+    return bitair_preset_index(id) >= BITAIR_PRESET_CUSTOM;
+}
+
+int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv)
+{
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
+        float d = frequency_mhz - (float)PRESETS[i].frequency_mhz;
+        if (d > -0.5f && d < 0.5f && core_voltage_mv == PRESETS[i].core_voltage_mv) {
+            return i;
+        }
+    }
+    return BITAIR_PRESET_CUSTOM;
+}
+
+const char *bitair_step_reason_name(bitair_step_reason_t reason)
+{
+    switch (reason) {
+        case BITAIR_STEP_CHIP_TEMP: return "chip-temp";
+        case BITAIR_STEP_VR_TEMP:   return "vr-temp";
+        case BITAIR_STEP_POWER:     return "power";
+        case BITAIR_STEP_NONE:
+        default:                    return "none";
+    }
+}
+
+static bool temp_valid(float t)
+{
+    return t > 0.0f && t < 127.0f;
+}
+
+int bitair_stepdown_eval(bitair_stepdown_t *st, int preset_index, float chip_temp, float vr_temp, float power_w,
+                         float power_limit_w, int64_t now_us, bitair_step_reason_t *reason)
+{
+    bitair_step_reason_t why = BITAIR_STEP_NONE;
+    if (temp_valid(chip_temp) && chip_temp >= BITAIR_STEP_CHIP_TEMP_C) {
+        why = BITAIR_STEP_CHIP_TEMP;
+    } else if (temp_valid(vr_temp) && vr_temp >= BITAIR_STEP_VR_TEMP_C) {
+        why = BITAIR_STEP_VR_TEMP;
+    } else if (power_limit_w > 0.0f && power_w > power_limit_w) {
+        why = BITAIR_STEP_POWER;
+    }
+    if (reason) *reason = why;
+    if (st == NULL) return -1;
+
+    if (why == BITAIR_STEP_NONE || preset_index <= 0) {
+        // Nothing to do, custom settings, or already at the lowest preset.
+        st->over_since_us = 0;
+        return -1;
+    }
+    if (st->over_since_us == 0) {
+        st->over_since_us = now_us;
+    }
+    if (now_us - st->over_since_us < BITAIR_STEP_HOLD_US) {
+        return -1;
+    }
+    if (st->last_step_us != 0 && now_us - st->last_step_us < BITAIR_STEP_COOLDOWN_US) {
+        return -1;
+    }
+    st->last_step_us = now_us;
+    st->over_since_us = 0;
+    return preset_index - 1;
+}
+
+// ---------------------------------------------------------------------------
+// Air quality
+// ---------------------------------------------------------------------------
+bitair_air_quality_t bitair_air_quality(float tvoc_mg_m3, int co2_ppm)
+{
+    if (tvoc_mg_m3 < 0.0f || co2_ppm < 0) {
+        return BITAIR_AQ_UNKNOWN;
+    }
+    if (tvoc_mg_m3 <= 0.299f && co2_ppm <= 599) return BITAIR_AQ_GOOD;
+    if (tvoc_mg_m3 > 1.2f || co2_ppm > 1500) return BITAIR_AQ_POOR;
+    if (tvoc_mg_m3 > 0.6f || co2_ppm > 1000) return BITAIR_AQ_FAIR;
+    return BITAIR_AQ_MODERATE;
+}
+
+const char *bitair_air_quality_name(bitair_air_quality_t q)
+{
+    switch (q) {
+        case BITAIR_AQ_GOOD:     return "good";
+        case BITAIR_AQ_MODERATE: return "moderate";
+        case BITAIR_AQ_FAIR:     return "fair";
+        case BITAIR_AQ_POOR:     return "poor";
+        case BITAIR_AQ_UNKNOWN:
+        default:                 return "unknown";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Filter estimate
+// ---------------------------------------------------------------------------
+double bitair_filter_add_hours(double used_hours, uint8_t fan_reg, double elapsed_s)
+{
+    if (elapsed_s <= 0.0 || fan_reg == 0) {
+        return used_hours;
+    }
+    if (fan_reg > BITAIR_FAN_REG_MAX) fan_reg = BITAIR_FAN_REG_MAX;
+    double weight = (double)fan_reg / (double)BITAIR_FAN_REG_MAX;
+    return used_hours + weight * elapsed_s / 3600.0;
+}
+
+float bitair_filter_remaining_percent(double used_hours, uint16_t life_hours)
+{
+    if (life_hours == 0) return 0.0f;
+    double r = 100.0 * (1.0 - used_hours / (double)life_hours);
+    if (r < 0.0) r = 0.0;
+    if (r > 100.0) r = 100.0;
+    return (float)r;
+}

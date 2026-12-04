@@ -30,6 +30,10 @@
 #include "log_buffer.h"
 #include "setup_ble.h"
 #include "esp_ota_ops.h"
+#include "bitair.h"
+#ifdef CONFIG_HEATBIT_CLOUD
+#include "heatbit_cloud.h"
+#endif
 
 static GlobalState GLOBAL_STATE;
 
@@ -156,6 +160,12 @@ void app_main(void)
     }
 
     esp_err_t system_init_ret = SYSTEM_init_peripherals(&GLOBAL_STATE);
+
+    if (GLOBAL_STATE.DEVICE_CONFIG.bitair) {
+        if (bitair_init(&GLOBAL_STATE) != ESP_OK) {
+            ESP_LOGE(TAG, "Bitair purifier init failed");
+        }
+    }
     
     if (system_init_ret == ESP_OK) {
         if (xTaskCreate(POWER_MANAGEMENT_task, "power management", 8192, (void *) &GLOBAL_STATE, 10, NULL) != pdPASS) {
@@ -177,6 +187,12 @@ void app_main(void)
     if (!GLOBAL_STATE.SELF_TEST_MODULE.is_active) {
         // start the API for AxeOS
         start_rest_server(&GLOBAL_STATE);
+#ifdef CONFIG_HEATBIT_CLOUD
+        // Heatbit app link: idle (no network traffic) until heatbitLink is enabled.
+        if (GLOBAL_STATE.DEVICE_CONFIG.bitair && heatbit_cloud_start(&GLOBAL_STATE) != ESP_OK) {
+            ESP_LOGE(TAG, "Heatbit app link failed to start");
+        }
+#endif
     }
 
     // Pre-cache partition descriptions and space usage percentage

@@ -1,0 +1,54 @@
+#ifndef BITAIR_H_
+#define BITAIR_H_
+
+// Heatbit Bitair purifier mainboard support (bitaxeGamma 601 derivative).
+//
+// Pin usage (verified from schematic + stock firmware):
+//   GPIO40  purifier fan-mode request, ~20 kHz PWM INPUT. Never driven.
+//   GPIO39  UART2 RX from TPM300A TVOC/CO2 sensor, 9600 8N1 (TX unused).
+//   GPIO41  purifier display LED, LEDC 5 kHz 10-bit, active high.
+//   GPIO6   VBUS sense, ADC1_CH5, V = pin_mV * 63 / 12.
+//   I2C     AHT20 @0x38 on the main bus (SDA 47 / SCL 48).
+
+#include "esp_err.h"
+#include "cJSON.h"
+#include "bitair_logic.h"
+
+typedef struct GlobalState GlobalState;
+
+esp_err_t bitair_init(GlobalState * GLOBAL_STATE);
+
+// Called by the fan controller task every poll on Bitair boards instead of the
+// generic AxeOS fan logic. Writes the EMC2101 register (hard-capped at 0x2F).
+void bitair_fan_update(GlobalState * GLOBAL_STATE);
+
+// Adds the purifier telemetry/settings to the /api/system/info (and websocket) JSON.
+void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE);
+
+typedef struct {
+    bool air_ok;
+    uint16_t co2_ppm;
+    uint16_t tvoc_raw;   // TPM300A word 1 (ug/m3)
+    uint16_t ch2o_raw;   // TPM300A word 2 (Heatbit reports it / 1000 as mg/m3 "gas")
+    float room_temp;     // -1 = unknown
+    float room_rh;       // -1 = unknown
+    float input_duty;    // purifier PWM request, percent; -1 = unknown
+    uint8_t fan_reg;     // EMC2101 register written last
+} bitair_snapshot_t;
+
+// Copy of the latest sensor/purifier readings (used by the Heatbit app link).
+void bitair_get_snapshot(bitair_snapshot_t *out);
+
+// GET /api/bitair/<what>: "history", "presets" or "heatbit". Returns a new
+// cJSON object (caller deletes it) or NULL for an unknown path.
+cJSON *bitair_api_get(const char *what);
+
+// PATCH /api/system: validates every Bitair and Heatbit app link setting in
+// the body. Returns false to reject the whole request.
+bool bitair_validate_patch(const cJSON *root);
+
+// Registers GET /api/bitair/* (main/bitair/bitair_http.c).
+#include "esp_http_server.h"
+esp_err_t bitair_register_http(httpd_handle_t server);
+
+#endif /* BITAIR_H_ */

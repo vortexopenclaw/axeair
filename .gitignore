@@ -40,3 +40,9 @@ debug.log
 
 # Device list file for tools/upload2device.py
 devices.txt
+
+# Heatbit app link: backend endpoints are not public and never committed
+sdkconfig.defaults.heatbit
+build-*/
+# Personal patterns for tools/privacy_check.sh (never commit)
+.privacy-patterns.local

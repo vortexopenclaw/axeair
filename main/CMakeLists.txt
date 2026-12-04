@@ -61,6 +61,12 @@ SRCS
     "./power/vcore.c"
     "./power/asic_reset.c"
     "./power/asic_init.c"
+    "./bitair/bitair.c"
+    "./bitair/bitair_logic.c"
+    "./bitair/bitair_http.c"
+    "./heatbit_cloud/hb_protocol.c"
+    "./heatbit_cloud/hb_crypto_psa.c"
+    "./heatbit_cloud/heatbit_cloud.c"
     "${CMAKE_CURRENT_BINARY_DIR}/embedded_web_ui.c"
 
 INCLUDE_DIRS
@@ -72,6 +78,8 @@ INCLUDE_DIRS
     "bap"
     "thermal"
     "power"
+    "bitair"
+    "heatbit_cloud"
     "${CMAKE_CURRENT_BINARY_DIR}"
 
 REQUIRES
@@ -98,9 +106,16 @@ PRIV_REQUIRES
     "vfs"
     "esp_driver_i2c"
     "esp_driver_uart"
+    "esp_driver_ledc"
     "tcp_transport"
     "esp_mm"
     "bt"
+    "esp_http_client"
+    "mbedtls"
+    "efuse"
+    "bootloader_support"
+    "esp_bootloader_format"
+    "mqtt"
 
 EMBED_FILES "http_server/recovery_page.html"
 )

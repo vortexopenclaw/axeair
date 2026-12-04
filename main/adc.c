@@ -89,6 +89,45 @@ void ADC_init(void)
 
 }
 
+// Optional extra ADC1 channel (e.g. Bitair VBUS sense on GPIO6 = ADC1_CH5).
+// Only boards that call ADC_init_aux_channel() switch that pad to analog mode.
+static adc_cali_handle_t adc1_cali_aux_handle;
+static int adc_aux_channel = -1;
+
+esp_err_t ADC_init_aux_channel(int channel)
+{
+    adc_oneshot_chan_cfg_t config = {
+        .atten = ADC_ATTEN,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    esp_err_t err = adc_oneshot_config_channel(adc1_handle, (adc_channel_t)channel, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to configure aux ADC channel %d", channel);
+        return err;
+    }
+    adc_calibration_init(ADC_UNIT_1, (adc_channel_t)channel, ADC_ATTEN, &adc1_cali_aux_handle);
+    adc_aux_channel = channel;
+    return ESP_OK;
+}
+
+// returns the aux channel pin voltage in mV, or -1 if unavailable
+int ADC_get_aux_mv(void)
+{
+    if (adc_aux_channel < 0) {
+        return -1;
+    }
+    int adc_raw = 0;
+    int voltage = 0;
+    if (adc_oneshot_read(adc1_handle, (adc_channel_t)adc_aux_channel, &adc_raw) != ESP_OK) {
+        return -1;
+    }
+    if (adc1_cali_aux_handle == NULL || adc_cali_raw_to_voltage(adc1_cali_aux_handle, adc_raw, &voltage) != ESP_OK) {
+        // uncalibrated fallback: 12 dB attenuation full scale is roughly 3100 mV
+        voltage = adc_raw * 3100 / 4095;
+    }
+    return voltage;
+}
+
 // returns the ADC voltage in mV
 uint16_t ADC_get_vcore(void)
 {

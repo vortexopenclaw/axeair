@@ -13,6 +13,7 @@ import { DesignComponent } from './components/design/design.component';
 import { PoolComponent } from './components/pool/pool.component';
 import { AppLayoutComponent } from './layout/app.layout.component';
 import { ApModeGuard } from './guards/ap-mode.guard';
+import { AirComponent } from './bitair/air.component';
 
 const TITLE_PREFIX = 'AxeOS';
 
@@ -37,6 +38,11 @@ const routes: Routes = [
         path: '',
         component: HomeComponent,
         title: TITLE_PREFIX,
+      },
+      {
+        path: 'air',
+        component: AirComponent,
+        title: `${TITLE_PREFIX} Air`,
       },
       {
         path: 'logs',

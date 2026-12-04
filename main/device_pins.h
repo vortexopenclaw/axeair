@@ -41,7 +41,12 @@ extern const I80Pins ST7789_I80_PINS;
 #define BITAXE_ORIGINAL_DEVICE_PINS { .bap = &DEFAULT_BAP_PINS, .i2c = &DEFAULT_I2C_PINS, .i80 = NULL }
 #define BITAXE_COLOR_DEVICE_PINS    { .bap = NULL,              .i2c = &BITAXE_COLOR_I2C_PINS, .i80 = &ST7789_I80_PINS }
 
+// Heatbit Bitair: same I2C bus as Gamma, but GPIO39/GPIO40 are purifier
+// sensor/mode inputs, so the BAP UART (TX39/RX40) must never be enabled.
+#define BITAIR_DEVICE_PINS          { .bap = NULL,              .i2c = &DEFAULT_I2C_PINS, .i80 = NULL }
+
 #define BITAXE_ORIGINAL_PINS        BITAXE_ORIGINAL_DEVICE_PINS
+#define BITAIR_PINS                 BITAIR_DEVICE_PINS
 #define BITAXE_COLOR_PINS           BITAXE_COLOR_DEVICE_PINS
 
 esp_err_t device_pins_init(DevicePins * pins);

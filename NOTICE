@@ -1,0 +1,114 @@
+ESP-Miner Air
+An ESP-Miner (AxeOS) fork with support for Bitair hardware.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License version 3 (see LICENSE). It is
+distributed WITHOUT ANY WARRANTY, without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+
+1. Upstream
+-----------
+This is a modified version of ESP-Miner, https://github.com/bitaxeorg/ESP-Miner,
+copyright the ESP-Miner contributors, licensed under the GNU General Public
+License version 3.
+
+Base: tag v2.15.4, commit d212a0f948cb3ffd90c7ca9572e9b2cf2d865d80.
+The exact base of any build is in UPSTREAM_VERSION and in the git history.
+
+
+2. Modifications (GPLv3 section 5a)
+-----------------------------------
+The ESP-Miner Air contributors modified ESP-Miner from September to December
+2026. Every change is in the git history after the upstream base. In summary:
+
+- Added Bitair board support: board configuration, purifier fan modes with a
+  hardware fan cap, purifier mode input, TVOC/CO2 and temperature/humidity
+  sensors, display LED, VBUS sensing, NVS import of the stock Wi-Fi settings
+  (main/bitair/, main/device_config.*, main/device_pins.h, main/adc.*,
+  main/thermal/*, main/tasks/fan_controller_task.c, main/display.c,
+  main/nvs_config.*).
+- Added a HEPA filter life estimate, a 24 h air history, performance presets
+  with an automatic step-down, and weather location settings (main/bitair/).
+- Added the optional Heatbit app link with runtime endpoint settings
+  (main/heatbit_cloud/, main/Kconfig.projbuild, main/idf_component.yml,
+  CMakeLists.txt, main/main.c, main/http_server/http_server.c,
+  main/http_server/system_api_json.c).
+- Added the Air page, the dashboard air strip, the presets and Heatbit app link
+  settings to the AxeOS web UI (main/http_server/axe-os/src/app/bitair/ and
+  small hooks in the routing, menu, dashboard, and settings components).
+- Added host tests (test/bitair_host/, test/heatbit_host/), tools (tools/),
+  documentation (readme.md, docs/, NOTICE, TRADEMARKS.md, CONTRIBUTING.md,
+  MAINTAINING.md), and CI workflows (.github/). Upstream's workflows are
+  replaced by this fork's.
+
+Modified files are distributed under the GNU General Public License version 3.
+
+
+3. Code from the Bitair firmware (Heatbit Inc., GPL-3.0)
+--------------------------------------------------------
+Portions of main/heatbit_cloud/hb_protocol.c and hb_protocol.h are derived
+from the Bitair firmware, https://github.com/heatbitinc/bitair-firmware,
+commit 14ec84b (components/heatbit, components/backend_auth,
+components/device_identity):
+
+    Bitair firmware
+    Copyright (C) 2025-2026 Heatbit Inc.
+    Licensed under the GNU General Public License version 3.
+
+Modified in 2026: split into host-testable functions, crypto moved behind
+hooks, the no-certificate authentication path, endpoints as runtime settings
+with an allowlist, and integration into this firmware. main/heatbit_cloud/
+README.md lists what was ported. The modified code is distributed under the
+same license.
+
+
+4. Third-party components
+-------------------------
+Firmware (linked into esp-miner.bin):
+- ESP-IDF v6.0.2, Espressif Systems: Apache-2.0
+- libsecp256k1 (components/libsecp256k1, git submodule), Pieter Wuille and
+  contributors: MIT
+- espressif/mqtt 1.x: Apache-2.0
+- espressif/cjson (cJSON), Dave Gamble and cJSON contributors: MIT
+- espressif/mdns: Apache-2.0
+- espressif/esp_lvgl_port and espressif/esp_lcd_sh1107: Apache-2.0
+- LVGL 9.x: MIT
+
+Web UI (embedded, main/http_server/axe-os/package.json):
+- Angular 19 (@angular/*): MIT
+- RxJS 7: Apache-2.0
+- zone.js: MIT
+- Chart.js 4 and chartjs-adapter-moment: MIT
+- Moment.js: MIT
+- gridstack: MIT
+- ngx-toastr: MIT
+- PrimeIcons (font and CSS in src/app/layout/styles): MIT
+- Tailwind CSS 4 (build time): MIT
+
+Each component's own license file ships with its source (ESP-IDF, the
+component manager cache, node_modules, or the submodule).
+
+
+5. Data
+-------
+The Air page shows weather and air quality data from Open-Meteo,
+https://open-meteo.com/, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Air quality data includes CAMS
+(Copernicus Atmosphere Monitoring Service) forecasts. The data is fetched by
+the user's browser. None of it is part of this repository.
+
+
+6. Hardware
+-----------
+The Bitair mainboard design is published by Heatbit Inc. under
+CERN-OHL-S-2.0: https://github.com/heatbitinc/bitair-mainboard. It is not
+included here. This firmware only runs on it.
+
+
+7. Trademarks
+-------------
+"Heatbit", "Bitair", and the Heatbit logo are trademarks of Heatbit Inc.
+Bitaxe is a trademark of its respective owner. This firmware is not made or
+endorsed by Heatbit Inc. or by the Bitaxe project. The licenses above grant no
+trademark rights. See TRADEMARKS.md.

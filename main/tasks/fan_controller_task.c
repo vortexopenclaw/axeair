@@ -8,6 +8,7 @@
 #include "nvs_config.h"
 #include "thermal.h"
 #include "PID.h"
+#include "bitair.h"
 
 #define EPSILON 0.0001f
 #define POLL_TIME_MS 100
@@ -68,6 +69,14 @@ void FAN_CONTROLLER_task(void * pvParameters)
     TickType_t taskWakeTime = xTaskGetTickCount();
 
     while (1) {
+        if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+            // Purifier fan: own mode logic + safety rules, EMC2101 reg hard-capped at 0x2F,
+            // no tach (RPM is never read or used for fan-fail decisions).
+            bitair_fan_update(GLOBAL_STATE);
+            vTaskDelayUntil(&taskWakeTime, POLL_TIME_MS / portTICK_PERIOD_MS);
+            continue;
+        }
+
         if (nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE)) {
             update_fan_speed(GLOBAL_STATE, 100.0f, "Overheat");
         } else if (GLOBAL_STATE->SYSTEM_MODULE.mining_paused) {

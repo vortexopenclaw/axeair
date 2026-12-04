@@ -96,6 +96,15 @@ typedef struct DeviceConfig {
     bool DS4432U : 1;
     bool INA260  : 1;
     bool TPS546  : 1;
+    // Heatbit Bitair purifier mainboard (bitaxeGamma 601 derivative)
+    bool bitair         : 1; // board-specific purifier logic (fan modes, sensors, NVS migration)
+    bool purifier_input : 1; // GPIO40 PWM mode request from purifier controller (INPUT ONLY)
+    bool aht20          : 1; // AHT20 room temperature/humidity sensor on main I2C bus
+    bool tpm300a        : 1; // TPM300A TVOC/CO2 sensor on UART2 RX (GPIO39)
+    bool status_led     : 1; // purifier display LED on GPIO41 (LEDC)
+    bool no_tach        : 1; // fan tach not connected: RPM is never available
+    bool no_display     : 1; // no OLED/LCD fitted
+    uint8_t emc_fan_max_reg; // hard cap for EMC2101 reg 0x4C (0 = no extra cap)
     // test values
     uint16_t power_consumption_target;
     uint16_t power_consumption_margin;
@@ -175,6 +184,8 @@ static const DeviceConfig default_configs[] = {
     { .board_version = "601",  .family = FAMILY_GAMMA,       .pins = BITAXE_ORIGINAL_PINS, .EMC2101 = true, .emc_ideality_factor = 0x24, .emc_beta_compensation = 0x00,                     .TPS546 = true,                                                           .power_consumption_target = 19, },
     { .board_version = "602",  .family = FAMILY_GAMMA,       .pins = BITAXE_ORIGINAL_PINS, .EMC2101 = true, .emc_ideality_factor = 0x24, .emc_beta_compensation = 0x00,                     .TPS546 = true,                                                           .power_consumption_target = 22, },
     { .board_version = "603",  .family = FAMILY_GAMMA,       .pins = BITAXE_ORIGINAL_PINS, .EMC2101 = true, .emc_ideality_factor = 0x24, .emc_beta_compensation = 0x00,                     .TPS546 = true,                                                           .power_consumption_target = 22, },
+    { .board_version = "bitair", .family = FAMILY_GAMMA,     .pins = BITAIR_PINS,          .EMC2101 = true, .emc_ideality_factor = 0x24, .emc_beta_compensation = 0x00,                     .TPS546 = true,                                                           .power_consumption_target = 19,
+      .bitair = true, .purifier_input = true, .aht20 = true, .tpm300a = true, .status_led = true, .no_tach = true, .no_display = true, .emc_fan_max_reg = 0x2F, },
     { .board_version = "650",  .family = FAMILY_GAMMA_DUO,   .pins = BITAXE_ORIGINAL_PINS, .EMC2101 = true, .emc_ideality_factor = 0x24, .emc_beta_compensation = 0x00,                     .TPS546 = true,                                                           .power_consumption_target = 35, },
     { .board_version = "701",  .family = FAMILY_SUPRA_HEX,   .pins = BITAXE_ORIGINAL_PINS, .EMC2302 = true, .TMP1075 = true,                                            .temp_offset = 10,  .TPS546 = true,                                                           .power_consumption_target = 90, },
     { .board_version = "702",  .family = FAMILY_SUPRA_HEX,   .pins = BITAXE_ORIGINAL_PINS, .EMC2302 = true, .TMP1075 = true,                                            .temp_offset = 10,  .TPS546 = true,                                                           .power_consumption_target = 90, },

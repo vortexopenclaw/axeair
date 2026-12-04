@@ -1,0 +1,7 @@
+# Files this fork owns outright. When upstream changes them, tools/sync_upstream.sh
+# keeps the fork's version without asking (bash glob patterns, one per line).
+readme.md
+NOTICE
+UPSTREAM_VERSION
+.github/workflows/*
+.github/ISSUE_TEMPLATE/*

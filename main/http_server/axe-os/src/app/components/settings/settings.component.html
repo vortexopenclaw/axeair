@@ -1,4 +1,14 @@
 <div [ngClass]="{'card': (form$ | async), 'hidden': !(form$ | async)}">
     <h2>Settings</h2>
+    @if (info$ | async; as info) {
+        @if (info.boardVersion === 'bitair') {
+            <app-oc-presets [info]="info" (applied)="onPresetApplied($event)"></app-oc-presets>
+        }
+    }
     <app-edit></app-edit>
+    @if (info$ | async; as info) {
+        @if (info.boardVersion === 'bitair' && info.heatbitLink !== undefined) {
+            <app-heatbit-settings [info]="info"></app-heatbit-settings>
+        }
+    }
 </div>
