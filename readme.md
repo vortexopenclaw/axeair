@@ -14,6 +14,14 @@ this project's releases, and an optional link to the official Heatbit phone app.
 > Heatbit update. A Heatbit production update can permanently burn an eFuse HMAC key and encrypt the identity data in
 > NVS. eFuses can't be reset, so after that AxeAir can't run on the unit again. See [docs/chip-lock.md](docs/chip-lock.md).
 
+## Download
+
+[![Latest release](https://img.shields.io/github/v/release/vortexopenclaw/axeair?label=latest%20firmware)](https://github.com/vortexopenclaw/axeair/releases/latest)
+
+Get the current firmware from the **[latest release](https://github.com/vortexopenclaw/axeair/releases/latest)**. Each
+release lists its version and which file you need. For a first install, follow [Install](#install). Units already on
+AxeAir can update from the Update page.
+
 ![AxeAir dashboard with the air strip, fan modes, and mining stats](docs/images/dashboard.png)
 
 ![AxeAir Air page with air quality, purifier controls, and HEPA filter life](docs/images/air.png)
