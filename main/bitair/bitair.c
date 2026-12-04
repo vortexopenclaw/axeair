@@ -159,6 +159,8 @@ static esp_err_t purifier_input_init(void)
 }
 
 // Returns the classified mode for this sample, updates duty/period telemetry.
+// BITAIR_FAN_UNKNOWN: the capture was disturbed (a flash write stalled the
+// edge ISR), don't feed it to the debounce.
 static bitair_fan_mode_t purifier_input_sample(void)
 {
     static uint32_t t[PWM_EDGE_BUF];
@@ -178,6 +180,9 @@ static bitair_fan_mode_t purifier_input_sample(void)
     }
 
     float duty = 0.0f, period = 0.0f;
+    if (!bitair_edges_consistent(t, n)) {
+        return BITAIR_FAN_UNKNOWN;
+    }
     if (bitair_duty_from_edges(t, lvl, n, esp_rom_get_cpu_ticks_per_us(), &duty, &period)) {
         s_state.input_active = true;
     } else {
@@ -490,8 +495,16 @@ static void preset_apply(int idx, const char *why)
     if (p == NULL) return;
     ESP_LOGW(TAG, "Overclock preset %s: %u MHz, %u mV, fan at least %s (%s)", p->label, p->frequency_mhz,
              p->core_voltage_mv, bitair_fan_mode_name(p->min_fan), why);
-    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, p->core_voltage_mv);
-    nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, (float)p->frequency_mhz);
+    // The settings cache updates one queued write at a time, and the power
+    // management loop may read in between: frequency first when it goes down,
+    // so the chip never runs the old frequency on the new, lower voltage.
+    if (bitair_preset_freq_first(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY), (float)p->frequency_mhz)) {
+        nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, (float)p->frequency_mhz);
+        nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, p->core_voltage_mv);
+    } else {
+        nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, p->core_voltage_mv);
+        nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, (float)p->frequency_mhz);
+    }
     s_preset_applied_us = esp_timer_get_time();
     s_state.preset_active = idx;
 }
@@ -552,6 +565,8 @@ static bool s_lim_ready;
 static SemaphoreHandle_t s_lim_lock;
 static bitair_input_est_t s_est;
 static uint32_t s_tps_fail_seen;
+static volatile uint32_t s_pm_seq;      // bumped by the power management loop after each sensor refresh
+static bitair_sample_age_t s_pm_age;
 static int64_t s_lim_next_us;
 static lim_log_t s_lim_log[LIM_LOG_LEN];
 static int s_lim_log_head, s_lim_log_n;
@@ -577,11 +592,15 @@ static void limiter_poll(int64_t now)
     uint32_t fails = TPS546_get_read_fail_count();
     bool read_ok = fails == s_tps_fail_seen;
     s_tps_fail_seen = fails;
-    bool running = g->ASIC_initalized && !sys->mining_paused && !sys->hardware_fault && !sys->pools_unavailable &&
-                   !sys->overheat_mode;
+    // Readings the power management loop hasn't refreshed for a while (it was
+    // blocked in a long step) are stale: invalid, never trusted as current.
+    bool fresh = bitair_sample_fresh(&s_pm_age, s_pm_seq, now, BITAIR_SAMPLE_MAX_AGE_US);
+    // overheat_mode is not part of this: it can be left set in NVS while the
+    // ASIC mines again, and the limits must keep working then.
+    bool running = g->ASIC_initalized && !sys->mining_paused && !sys->hardware_fault && !sys->pools_unavailable;
     bitair_input_est_t est;
     bitair_input_estimate(pm->core_voltage / 1000.0f, pm->current / 1000.0f, pm->voltage / 1000.0f, s_state.vbus_v,
-                          read_ok, running, &est);
+                          read_ok && fresh, running, &est);
 
     bitair_lim_in_t in = {
         .now_us = now,
@@ -589,6 +608,7 @@ static void limiter_poll(int64_t now)
         .req_mhz = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
         .req_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE),
         .est_valid = est.valid,
+        .est_over_range = est.over_range,
         .input_a = est.input_a,
         .core_power_w = pm->power,
     };
@@ -603,7 +623,7 @@ static void limiter_poll(int64_t now)
     bitair_thermal_in_t th_in = {
         .now_us = now,
         .enabled = th_enabled,
-        .running = running && !bitair_limiter_wants_pause(&s_lim),
+        .running = running && fresh && !bitair_limiter_wants_pause(&s_lim),
         .req_mhz = in.req_mhz,
         .eff_mhz = bitair_limiter_effective_mhz(&s_lim, in.req_mhz),
         .chip_temp = pm->chip_temp_avg,
@@ -668,6 +688,47 @@ void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv)
     if (core_voltage_mv) *core_voltage_mv = bitair_caps_effective_mv(&s_lim, &s_thermal, req, *core_voltage_mv);
     if (frequency_mhz) *frequency_mhz = bitair_caps_effective_mhz(&s_lim, &s_thermal, req);
     xSemaphoreGive(s_lim_lock);
+}
+
+void bitair_pm_sample_done(void)
+{
+    s_pm_seq = s_pm_seq + 1;
+}
+
+static volatile bool s_init_deferred;
+
+void bitair_set_init_deferred(void)
+{
+    s_init_deferred = true;
+}
+
+bool bitair_take_init_deferred(void)
+{
+    bool d = s_init_deferred;
+    s_init_deferred = false;
+    return d;
+}
+
+bool bitair_overheat_recovery(void)
+{
+    float f = 0.0f;
+    uint16_t mv = 0;
+    float cur_f = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    uint16_t cur_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    if (!bitair_overheat_recovery_setting(cur_f, cur_mv, &f, &mv)) {
+        ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV is at or below Quiet, left as is", cur_f, cur_mv);
+        return false;
+    }
+    ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> Quiet %.0f MHz / %u mV", cur_f, cur_mv, f, mv);
+    if (bitair_preset_freq_first(cur_f, f)) {
+        nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
+        nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
+    } else {
+        nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
+        nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
+    }
+    nvs_config_set_string(NVS_CONFIG_OC_PRESET, BITAIR_QUIET_PRESET_ID);
+    return true;
 }
 
 bool bitair_power_wants_pause(void)
@@ -813,8 +874,11 @@ static void bitair_task(void *pv)
     while (1) {
         int64_t now = esp_timer_get_time();
 
-        if (s_purifier_ok) {
-            bitair_fan_mode_t sample = purifier_input_sample();
+        // No input sampling during a firmware upload: flash writes stall the
+        // edge ISR and the readings would turn into fake button presses.
+        bool flashing = s_global != NULL && s_global->SYSTEM_MODULE.is_firmware_update;
+        bitair_fan_mode_t sample = (s_purifier_ok && !flashing) ? purifier_input_sample() : BITAIR_FAN_UNKNOWN;
+        if (s_purifier_ok && sample != BITAIR_FAN_UNKNOWN) {
             bitair_input_event_t ev = bitair_input_debounce_feed(&deb, sample, INPUT_STABLE_SAMPLES);
             if (ev != BITAIR_INPUT_EVENT_NONE) {
                 const char *name = bitair_fan_mode_name(deb.accepted);
@@ -1275,6 +1339,20 @@ bool bitair_validate_patch(const cJSON *root)
         bool acked = cJSON_IsTrue(ack) || (cJSON_IsNumber(ack) && ack->valueint == 1);
         if (!cJSON_IsNumber(i) || !bitair_input_limit_valid(i->valueint, acked)) {
             ESP_LOGW(TAG, "inputCurrentLimitMa refused (1000-2000 mA, up to 2250 mA with inputBeyondSpecAck)");
+            ok = false;
+        }
+    }
+    // Frequency and core voltage: a sane Bitair range. Out-of-range values
+    // (a typo like 6000 MHz, or 1900 mV) are refused, not clamped.
+    if (s_global != NULL && s_global->DEVICE_CONFIG.bitair) {
+        const cJSON *fq = cJSON_GetObjectItem(root, "frequency");
+        const cJSON *cv = cJSON_GetObjectItem(root, "coreVoltage");
+        if (fq != NULL && !(cJSON_IsNumber(fq) && bitair_core_setting_valid((int)fq->valuedouble, BITAIR_CORE_MV_MIN))) {
+            ESP_LOGW(TAG, "frequency refused (%d-%d MHz on Bitair)", BITAIR_FREQ_MIN_MHZ, BITAIR_FREQ_MAX_MHZ);
+            ok = false;
+        }
+        if (cv != NULL && !(cJSON_IsNumber(cv) && bitair_core_setting_valid(BITAIR_FREQ_MIN_MHZ, cv->valueint))) {
+            ESP_LOGW(TAG, "coreVoltage refused (%d-%d mV on Bitair)", BITAIR_CORE_MV_MIN, BITAIR_CORE_MV_MAX);
             ok = false;
         }
     }

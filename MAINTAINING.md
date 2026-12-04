@@ -6,14 +6,21 @@ attention only when a sync breaks.
 ## How the automation works
 
 - **`build.yml`** runs on pushes to `main`, on release tags (`v<upstream>-air.<n>`), on pull requests, and on demand.
-  It runs the privacy check, the Angular tests, the ESP-IDF v6.0.2 build, the host tests, and a check that the build
-  has no Heatbit endpoints. It uploads `esp-miner.bin`, `otadata-select-ota0.bin`, `otadata-select-ota1.bin`, the
+  It runs the call-site check (below), the privacy check, the Angular tests, the ESP-IDF v6.0.2 build, the host tests,
+  and a check that the build has no Heatbit endpoints. It uploads `esp-miner.bin`, `otadata-select-ota0.bin`, `otadata-select-ota1.bin`, the
   source archive, and `SHA256SUMS`. On a release tag it publishes a GitHub Release with those files.
 - **`upstream-sync.yml`** runs daily (and on demand). If `bitaxeorg/ESP-Miner` has a newer release than
   `UPSTREAM_VERSION`, it runs `tools/sync_upstream.sh <tag>`: a new branch from the upstream tag, then the fork's
   commits cherry-picked on top. Conflicts in fork-owned files (`.github/bitair/ours.txt`) resolve automatically. It
   then builds and tests that branch. If everything passes, it force-moves `main` to the new branch and pushes the tag
-  `<upstream>-air.1`, which publishes the release. Nobody has to review anything.
+  `<upstream>-air.1`. That publishes the release as a **pre-release**. Installed units only offer full releases, so
+  nothing reaches them until you review it and promote it:
+  `gh release edit <upstream>-air.1 --prerelease=false --latest`.
+- **Call-site check.** `tools/check_cap_callsites.sh` fails the build when the calls to `VCORE_set_voltage`,
+  `ASIC_set_frequency`, or `do_frequency_transition` differ from `.github/bitair/cap-callsites.txt`. The Bitair fuse
+  limiter and thermal step-down cap the voltage and frequency in `power_management_task.c`, so a new caller from
+  upstream (an autotune feature, a refactor) could bypass them. Check that every new call goes through
+  `bitair_power_apply_caps`, then run `tools/check_cap_callsites.sh --update` and commit the list.
 - On a conflict, or if the build or tests fail, the job fails and opens an issue. GitHub emails you about the failed
   run.
 

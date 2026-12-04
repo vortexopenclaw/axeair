@@ -173,10 +173,19 @@ after 3 minutes.
 ## Code and tests
 
 - `main/bitair/bitair_power.c`: estimator and limiter state machine, no ESP-IDF dependencies.
+- Readings above the plausible range (core voltage above 1.8 V or current above 45 A) count as above the trip level,
+  not as a sensor fault, so the hard trip and the latch still work. Settings outside 400 to 800 MHz and 1000 to
+  1400 mV are refused, and stored values outside that range are capped.
+- The power management loop changes the frequency 25 MHz per pass, so it keeps reading the sensors during a big
+  change and a new cap takes effect right away. Each pass bumps a sample counter. If the limiter sees no new sample
+  for 1.5 s (the loop is busy starting the ASIC, for example), the reading counts as invalid, and after 5 s the
+  sensor fallback caps the unit at Stock.
+- The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
-  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A, and the input limiter
-  together with the thermal step-down (lowest cap wins, the thermal cap steps from the limited frequency).
+  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A, the input limiter
+  together with the thermal step-down (lowest cap wins, the thermal cap steps from the limited frequency), a 1.9 V
+  setting that trips and latches, the setting range, and stale samples during a blocked loop.
 - `main/bitair/bitair_logic.c` (`bitair_thermal_update`) and `test/bitair_host/test_bitair_logic.c`: thermal
   step-down, repeat every 60 s, 400 MHz floor, recovery with hysteresis, no oscillation on a simulated chip,
   manual settings, the lowered chip limit, pause, disable, and the voltage curve.

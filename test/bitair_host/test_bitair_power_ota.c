@@ -702,6 +702,154 @@ static void test_repo(void)
     CHECK(!bitair_repo_valid(NULL));
 }
 
+// ---------------------------------------------------------------------------
+// Review fixes: over-range readings trip, setting range, stale samples,
+// early-boot guard, boot target policy
+// ---------------------------------------------------------------------------
+static void test_over_range_trips(void)
+{
+    bitair_input_est_t e;
+    // 1.9 V read back: invalid as an estimate, but flagged over range.
+    CHECK(!bitair_input_estimate(1.9f, 14.0f, 5.0f, 15.0f, true, true, &e));
+    CHECK(e.over_range);
+    CHECK(!bitair_input_estimate(1.15f, 60.0f, 5.0f, 15.0f, true, true, &e) && e.over_range);
+    // I2C failing or NaN: a sensor fault, not over range.
+    CHECK(!bitair_input_estimate(1.9f, 14.0f, 5.0f, 15.0f, false, true, &e) && !e.over_range);
+    CHECK(!bitair_input_estimate(NAN, 14.0f, 5.0f, 15.0f, true, true, &e) && !e.over_range);
+    CHECK(bitair_input_estimate(1.15f, 12.0f, 5.0f, 15.0f, true, true, &e) && !e.over_range);
+
+    // The audit's scenario: 600 MHz at 1.9 V for an hour. It used to cycle
+    // through sensor fallback with no trip at all. Now: trip, then latch.
+    sim_t s;
+    sim_init(&s, 2000, 600, 1900);
+    int64_t end = s.t + 3600 * S;
+    while (s.t < end) {
+        float v = bitair_limiter_effective_mv(&s.l, s.req_mv) / 1000.0f;
+        bool paused = bitair_limiter_wants_pause(&s.l);
+        float core = paused ? 0.0f : bitair_predict_core_w(13.8f, 600, 1150, bitair_limiter_effective_mhz(&s.l, 600), v * 1000.0f);
+        bitair_input_estimate(paused ? 0.0f : v, paused || v <= 0.0f ? 0.0f : core / v, 5.0f, 15.0f, true, !paused, &e);
+        bitair_lim_in_t in = {
+            .now_us = s.t, .running = s.running && !paused, .req_mhz = s.req_mhz, .req_mv = s.req_mv,
+            .est_valid = e.valid, .est_over_range = e.over_range, .input_a = e.input_a, .core_power_w = core,
+        };
+        bitair_lim_event_t ev = bitair_limiter_update(&s.l, &in);
+        if (ev == BITAIR_LIM_EV_TRIP) s.trips++;
+        if (ev == BITAIR_LIM_EV_LATCH) s.latches++;
+        if (ev == BITAIR_LIM_EV_SENSOR_FALLBACK) s.fallbacks++;
+        s.t += BITAIR_LIM_SAMPLE_US;
+    }
+    CHECK(s.trips >= 1);
+    CHECK(s.latches == 1 && s.l.latched);
+    CHECK(s.fallbacks == 0);
+    // While tripped the voltage is capped at Quiet's 1150 mV.
+    CHECK(bitair_limiter_effective_mv(&s.l, 1900) == BITAIR_LIM_TRIP_MV);
+}
+
+static void test_setting_range_and_clamp(void)
+{
+    CHECK(bitair_core_setting_valid(600, 1200));
+    CHECK(bitair_core_setting_valid(400, 1000));
+    CHECK(bitair_core_setting_valid(800, 1400));
+    CHECK(!bitair_core_setting_valid(6000, 1200));   // typo
+    CHECK(!bitair_core_setting_valid(1200, 1200));
+    CHECK(!bitair_core_setting_valid(399, 1200));
+    CHECK(!bitair_core_setting_valid(600, 1900));
+    CHECK(!bitair_core_setting_valid(600, 950));      // below the regulator minimum
+    CHECK(!bitair_core_setting_valid(600, 1401));
+    // Stored values from before the range check are clamped by the caps.
+    bitair_limiter_t l;
+    bitair_thermal_t t;
+    bitair_limiter_init(&l, 2000, 0.0f);
+    bitair_thermal_init(&t);
+    CHECK(bitair_caps_effective_mv(&l, &t, 600, 1900) == BITAIR_CORE_MV_MAX);
+    CHECK(bitair_caps_effective_mhz(&l, &t, 1200) == (float)BITAIR_FREQ_MAX_MHZ);
+    CHECK(bitair_caps_effective_mv(&l, &t, 600, 1200) == 1200);
+    CHECK(bitair_caps_effective_mhz(&l, &t, 600) == 600.0f);
+    // At the highest allowed point the model stays inside the estimator range.
+    float core = bitair_predict_core_w(13.8f, 600, 1150, BITAIR_FREQ_MAX_MHZ, BITAIR_CORE_MV_MAX);
+    bitair_input_est_t e;
+    CHECK(bitair_input_estimate(BITAIR_CORE_MV_MAX / 1000.0f, core / (BITAIR_CORE_MV_MAX / 1000.0f), 5.0f, 15.0f, true, true, &e));
+    CHECK(e.input_a > BITAIR_INPUT_LIMIT_MAX_MA / 1000.0f);   // a valid reading, so the limiter steps it down
+}
+
+static void test_stale_samples(void)
+{
+    bitair_sample_age_t a = {0};
+    CHECK(bitair_sample_fresh(&a, 0, 0, BITAIR_SAMPLE_MAX_AGE_US));             // first sample
+    CHECK(bitair_sample_fresh(&a, 0, 1000 * MS, BITAIR_SAMPLE_MAX_AGE_US));     // 1 s without a refresh: ok
+    CHECK(!bitair_sample_fresh(&a, 0, 1600 * MS, BITAIR_SAMPLE_MAX_AGE_US));    // 1.6 s: stale
+    CHECK(bitair_sample_fresh(&a, 1, 1700 * MS, BITAIR_SAMPLE_MAX_AGE_US));     // refreshed
+    CHECK(bitair_sample_fresh(&a, 1, 3200 * MS, BITAIR_SAMPLE_MAX_AGE_US));
+    CHECK(!bitair_sample_fresh(&a, 1, 3300 * MS, BITAIR_SAMPLE_MAX_AGE_US));
+    CHECK(bitair_sample_fresh(&a, 5, 9000 * MS, BITAIR_SAMPLE_MAX_AGE_US));     // any change counts
+
+    // The audit's ramp scenario: a blocking 9.6 s ramp froze the readings at
+    // the pre-ramp value, so the limiter saw a valid 1.4 A the whole time.
+    // Frozen readings now count as invalid: the limiter falls back after 5 s
+    // instead of trusting them.
+    sim_t s;
+    sim_init(&s, 2000, 600, 1300);
+    sim_run(&s, 31 * S, true, 1.4f);
+    bitair_sample_age_t age = {0};
+    uint32_t seq = 7;
+    int fallbacks = 0;
+    for (int i = 0; i < 20; i++) {          // 10 s with the PM loop blocked
+        bool fresh = bitair_sample_fresh(&age, seq, s.t, BITAIR_SAMPLE_MAX_AGE_US);
+        if (sim_step(&s, fresh, 1.4f, 10.0f) == BITAIR_LIM_EV_SENSOR_FALLBACK) fallbacks++;
+    }
+    CHECK(fallbacks == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 1200) == BITAIR_LIM_FALLBACK_MHZ);
+}
+
+static void test_early_guard(void)
+{
+    bitair_early_rec_t r;
+    memset(&r, 0xA5, sizeof(r));                         // random RTC memory after a power cut
+    CHECK(!bitair_early_armed(&r));
+    CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_NONE);
+    CHECK(r.magic == 0);
+    // Upload from ota_1 to ota_0 arms it.
+    bitair_early_arm(&r, "ota_1", "ota_0");
+    CHECK(bitair_early_armed(&r));
+    // First boot after the upload (a software restart): not a crash.
+    CHECK(bitair_early_on_boot(&r, "ota_0", false) == BITAIR_EARLY_ACT_CONTINUE && r.boots == 0);
+    CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_CONTINUE && r.boots == 1);
+    CHECK(bitair_early_on_boot(&r, "ota_0", false) == BITAIR_EARLY_ACT_CONTINUE && r.boots == 1);  // user restart
+    CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_CONTINUE && r.boots == 2);
+    CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_ROLLBACK);
+    CHECK(!bitair_early_armed(&r));
+    // The previous slot boots next: nothing armed any more.
+    CHECK(bitair_early_on_boot(&r, "ota_1", true) == BITAIR_EARLY_ACT_NONE);
+    // Bootloader ran another slot: disarm.
+    bitair_early_arm(&r, "ota_1", "ota_0");
+    CHECK(bitair_early_on_boot(&r, "ota_1", false) == BITAIR_EARLY_ACT_DISARM && !bitair_early_armed(&r));
+    // A corrupted record (bit flip) is ignored.
+    bitair_early_arm(&r, "ota_1", "ota_0");
+    r.boots ^= 4;
+    CHECK(!bitair_early_armed(&r));
+    CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_NONE);
+    // Unterminated labels are refused.
+    bitair_early_arm(&r, "ota_1", "ota_0");
+    memset(r.next, 'x', sizeof(r.next));
+    r.check = bitair_early_check(&r);
+    CHECK(!bitair_early_armed(&r));
+    // Disarm after a commit.
+    bitair_early_arm(&r, "ota_1", "ota_0");
+    bitair_early_disarm(&r);
+    CHECK(!bitair_early_armed(&r));
+    CHECK(bitair_early_on_boot(NULL, "ota_0", true) == BITAIR_EARLY_ACT_NONE);
+}
+
+static void test_boot_target(void)
+{
+    CHECK(bitair_boot_target_allowed(BITAIR_IMG_OURS, true, false));
+    CHECK(bitair_boot_target_allowed(BITAIR_IMG_STOCK, true, false));
+    CHECK(!bitair_boot_target_allowed(BITAIR_IMG_FOREIGN, true, false));   // upstream ESP-Miner
+    CHECK(!bitair_boot_target_allowed(BITAIR_IMG_OURS, false, false));     // does not verify
+    CHECK(!bitair_boot_target_allowed(BITAIR_IMG_INVALID, false, false));  // erased first sector
+    CHECK(bitair_boot_target_allowed(BITAIR_IMG_FOREIGN, false, true));    // the running slot: a no-op
+}
+
 int main(void)
 {
     test_estimator();
@@ -725,6 +873,11 @@ int main(void)
     test_stock_pick();
     test_trial();
     test_repo();
+    test_over_range_trips();
+    test_setting_range_and_clamp();
+    test_stale_samples();
+    test_early_guard();
+    test_boot_target();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

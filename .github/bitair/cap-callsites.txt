@@ -1,0 +1,12 @@
+# Reviewed call sites: <file> <function> <count>. See tools/check_cap_callsites.sh.
+components/asic/asic.c do_frequency_transition 5
+components/asic/bm1366.c do_frequency_transition 1
+components/asic/bm1368.c do_frequency_transition 1
+components/asic/bm1370.c do_frequency_transition 1
+components/asic/bm1373.c do_frequency_transition 1
+components/asic/bm1397.c do_frequency_transition 1
+main/bap/bap_handlers.c ASIC_set_frequency 1
+main/self_test/self_test.c VCORE_set_voltage 1
+main/system.c VCORE_set_voltage 1
+main/tasks/power_management_task.c ASIC_set_frequency 2
+main/tasks/power_management_task.c VCORE_set_voltage 4

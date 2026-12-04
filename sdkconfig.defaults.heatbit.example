@@ -5,9 +5,9 @@
 #   cp sdkconfig.defaults.heatbit.example sdkconfig.defaults.heatbit
 #
 # sdkconfig.defaults.heatbit is gitignored: never commit it and never publish
-# a binary built with it. The values only pre-seed the runtime settings'
-# defaults; a value stored in NVS wins. tools/extract_heatbit_endpoints.py
-# finds them in your own stock firmware backup.
+# a binary built with it. A build with these values uses them only: values
+# stored in NVS are ignored and the API refuses changes.
+# tools/extract_heatbit_endpoints.py finds them in your own stock firmware backup.
 # There are no OTA or enrollment options on purpose: the build refuses them.
 CONFIG_HEATBIT_API_HOST=""
 CONFIG_HEATBIT_API_METRICS_PATH=""

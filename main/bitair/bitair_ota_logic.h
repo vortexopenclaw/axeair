@@ -142,6 +142,49 @@ typedef enum {
 bitair_trial_tick_t bitair_trial_tick(bitair_trial_rt_t *rt, bool healthy_now, int64_t uptime_us);
 const char *bitair_trial_state_name(uint8_t s);
 
+// ---------------------------------------------------------------------------
+// Early-boot guard. The NVS trial above only starts once NVS is up, so a build
+// that crashes or hangs (watchdog) before that would loop forever. The upload
+// arms a small record in RTC memory that survives software and crash resets
+// (not a power cut). The new build counts its boots at the very top of
+// app_main and returns to the previous slot after BITAIR_EARLY_MAX_RESETS
+// crash resets without reaching the commit point.
+// ---------------------------------------------------------------------------
+#define BITAIR_EARLY_MAGIC        0x41584541u   // "AXEA"
+#define BITAIR_EARLY_MAX_RESETS   3
+
+typedef struct {
+    uint32_t magic;
+    uint32_t armed;           // 1 = trial running
+    uint32_t boots;           // crash resets of the new image so far
+    char prev[17];            // slot to return to
+    char next[17];            // slot on trial
+    uint8_t pad[2];
+    uint32_t check;           // bitair_early_check() over the fields above
+} bitair_early_rec_t;
+
+typedef enum {
+    BITAIR_EARLY_ACT_NONE = 0,    // no valid armed record
+    BITAIR_EARLY_ACT_CONTINUE,    // counted this boot, keep going
+    BITAIR_EARLY_ACT_ROLLBACK,    // too many resets: boot prev
+    BITAIR_EARLY_ACT_DISARM,      // running another slot than the one on trial
+} bitair_early_action_t;
+
+uint32_t bitair_early_check(const bitair_early_rec_t *r);
+void bitair_early_arm(bitair_early_rec_t *r, const char *prev, const char *next);
+void bitair_early_disarm(bitair_early_rec_t *r);
+// Valid magic, checksum and an armed trial.
+bool bitair_early_armed(const bitair_early_rec_t *r);
+// Called once per boot, first thing. crash_reset: panic, watchdog or brownout
+// (a software restart from the API doesn't count). Updates the record.
+bitair_early_action_t bitair_early_on_boot(bitair_early_rec_t *r, const char *running, bool crash_reset);
+
+// ---------------------------------------------------------------------------
+// POST /api/system/boot on Bitair: only a verified Heatbit stock image or a
+// verified build of this firmware (marker present), or the running slot.
+// ---------------------------------------------------------------------------
+bool bitair_boot_target_allowed(bitair_img_kind_t kind, bool verified, bool is_running);
+
 // Owner/name validation for the update repository setting ("owner/repo").
 bool bitair_repo_valid(const char *repo);
 

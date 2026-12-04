@@ -48,6 +48,8 @@ static void mining_stop(GlobalState * GLOBAL_STATE)
 
     // Mark uninitialized immediately so tasks stop issuing UART commands
     GLOBAL_STATE->ASIC_initalized = false;
+    // Bitair: the next start gets the full diode fault-code grace again.
+    Thermal_reset_diode_grace();
 
     // Give tasks time to complete any in-progress UART operation
     vTaskDelay(500 / portTICK_PERIOD_MS);
@@ -147,6 +149,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         power_management->chip_temp2_avg = Thermal_get_chip_temp2(GLOBAL_STATE);
 
         power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
+        if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+            bitair_pm_sample_done(); // fresh readings for the fuse limiter
+        }
         // User pause, hardware fault, or all pools unreachable
         bool wants_stop = sys_module->mining_paused || sys_module->hardware_fault || sys_module->pools_unavailable;
         // Bitair: hard input power trip pauses mining (the fan keeps running)
@@ -157,8 +162,16 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             mining_stop(GLOBAL_STATE);
             is_paused = true;
         } else if (!wants_stop && is_paused) {
+            if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+                bitair_take_init_deferred();
+            }
             mining_start(GLOBAL_STATE);
             is_paused = false;
+        } else if (!wants_stop && GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->ASIC_initalized &&
+                   bitair_take_init_deferred()) {
+            // Boot with mining paused (app_main deferred the cold-boot init),
+            // and the pause ended before this loop saw it.
+            mining_start(GLOBAL_STATE);
         }
 
         // If we've paused or have a hardware fault, skip doing anything else
@@ -221,11 +234,20 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             uint16_t reduced_voltage = last_known_asic_voltage > ASIC_REDUCTION ? last_known_asic_voltage - ASIC_REDUCTION : 1000;
             float reduced_asic_frequency = last_known_asic_frequency > ASIC_REDUCTION ? last_known_asic_frequency - ASIC_REDUCTION : 400.0;
             
-            nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, reduced_voltage);
-            nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, reduced_asic_frequency);
-            
-            ESP_LOGI(TAG, "Restoring at reduced settings: %umV (was %umV), %.0f MHz (was %.0f MHz)",
-                     reduced_voltage, last_known_asic_voltage, reduced_asic_frequency, last_known_asic_frequency);
+            if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+                // Bitair: the Quiet preset instead of -100 mV / -100 MHz, which
+                // undervolts (and can fall below the regulator minimum).
+                bitair_overheat_recovery();
+                // The settings cache updates asynchronously: give it a moment
+                // so mining_start() reads the new values.
+                vTaskDelay(500 / portTICK_PERIOD_MS);
+            } else {
+                nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, reduced_voltage);
+                nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, reduced_asic_frequency);
+
+                ESP_LOGI(TAG, "Restoring at reduced settings: %umV (was %umV), %.0f MHz (was %.0f MHz)",
+                         reduced_voltage, last_known_asic_voltage, reduced_asic_frequency, last_known_asic_frequency);
+            }
 
             uint8_t chip_count = mining_start(GLOBAL_STATE);
 
@@ -252,6 +274,13 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         // on the new, lower voltage (raising: voltage first, as before).
         bool freq_first = GLOBAL_STATE->DEVICE_CONFIG.bitair && last_core_voltage != 0 &&
                           core_voltage < last_core_voltage && asic_frequency < last_asic_frequency;
+        // Bitair: at most one 25 MHz ramp step per loop, so the sensors are read
+        // (and new caps apply) while the frequency changes, instead of one
+        // blocking ramp of several seconds.
+        float bitair_target_mhz = asic_frequency;
+        if (GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->SELF_TEST_MODULE.is_active) {
+            asic_frequency = bitair_ramp_next_mhz(last_asic_frequency, asic_frequency, BITAIR_RAMP_STEP_MHZ);
+        }
         if (core_voltage != last_core_voltage && !freq_first) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
             VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
@@ -270,7 +299,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             last_asic_frequency = asic_frequency;
         }
 
-        if (core_voltage != last_core_voltage) {
+        // Frequency first: the lower voltage follows once the frequency has
+        // reached its target (on Bitair that can take a few loops).
+        if (core_voltage != last_core_voltage && (!freq_first || asic_frequency == bitair_target_mhz)) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
             VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
             last_core_voltage = core_voltage;

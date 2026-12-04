@@ -1,6 +1,7 @@
 // Update policy for Bitair builds. Pure logic, unit tested on the host.
 #include <string.h>
 #include <ctype.h>
+#include <stddef.h>
 
 #include "bitair_ota_logic.h"
 
@@ -195,6 +196,68 @@ const char *bitair_trial_state_name(uint8_t s)
         case BITAIR_TRIAL_NOT_BOOTED:  return "not-booted";
     }
     return "none";
+}
+
+uint32_t bitair_early_check(const bitair_early_rec_t *r)
+{
+    // FNV-1a over everything before the check field.
+    const uint8_t *p = (const uint8_t *)r;
+    size_t len = offsetof(bitair_early_rec_t, check);
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void bitair_early_arm(bitair_early_rec_t *r, const char *prev, const char *next)
+{
+    memset(r, 0, sizeof(*r));
+    r->magic = BITAIR_EARLY_MAGIC;
+    r->armed = 1;
+    strncpy(r->prev, prev ? prev : "", sizeof(r->prev) - 1);
+    strncpy(r->next, next ? next : "", sizeof(r->next) - 1);
+    r->check = bitair_early_check(r);
+}
+
+void bitair_early_disarm(bitair_early_rec_t *r)
+{
+    memset(r, 0, sizeof(*r));
+}
+
+bool bitair_early_armed(const bitair_early_rec_t *r)
+{
+    return r != NULL && r->magic == BITAIR_EARLY_MAGIC && r->armed == 1 && r->check == bitair_early_check(r) &&
+           memchr(r->prev, 0, sizeof(r->prev)) != NULL && memchr(r->next, 0, sizeof(r->next)) != NULL &&
+           r->prev[0] != '\0' && r->next[0] != '\0';
+}
+
+bitair_early_action_t bitair_early_on_boot(bitair_early_rec_t *r, const char *running, bool crash_reset)
+{
+    if (!bitair_early_armed(r)) {
+        // Random RTC memory after a power cut, or nothing armed.
+        if (r != NULL) bitair_early_disarm(r);
+        return BITAIR_EARLY_ACT_NONE;
+    }
+    if (running == NULL || strcmp(running, r->next) != 0) {
+        bitair_early_disarm(r);
+        return BITAIR_EARLY_ACT_DISARM;
+    }
+    if (crash_reset) r->boots++;
+    if (r->boots >= BITAIR_EARLY_MAX_RESETS) {
+        r->armed = 0;
+        r->check = bitair_early_check(r);
+        return BITAIR_EARLY_ACT_ROLLBACK;
+    }
+    r->check = bitair_early_check(r);
+    return BITAIR_EARLY_ACT_CONTINUE;
+}
+
+bool bitair_boot_target_allowed(bitair_img_kind_t kind, bool verified, bool is_running)
+{
+    if (is_running) return true;
+    return verified && (kind == BITAIR_IMG_OURS || kind == BITAIR_IMG_STOCK);
 }
 
 bool bitair_repo_valid(const char *repo)

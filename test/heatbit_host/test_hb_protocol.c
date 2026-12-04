@@ -637,6 +637,38 @@ static void test_off_interplay(void)
     CHECK(!s.mining_paused);
 }
 
+/* Endpoint changes: compiled-in endpoints are fixed, otherwise only right
+ * after plugging the unit in (any LAN client can PATCH /api/system). */
+static void test_endpoint_change_policy(void)
+{
+    const int64_t MIN = 60LL * 1000 * 1000;
+    const char *cur = "https://api.example.invalid";
+    const char *evil = "https://attacker.example.invalid";
+    /* Same value (the settings page always resends every field): fine. */
+    CHECK(hb_endpoint_change_allowed(true, false, 99 * MIN, cur, cur) == HB_EP_CHANGE_OK);
+    CHECK(hb_endpoint_change_allowed(false, false, 99 * MIN, cur, cur) == HB_EP_CHANGE_OK);
+    /* Private build: never, not even right after a power-on. */
+    CHECK(hb_endpoint_change_allowed(true, true, 1 * MIN, cur, evil) == HB_EP_CHANGE_FIXED);
+    CHECK(hb_endpoint_change_allowed(true, true, 1 * MIN, cur, "") == HB_EP_CHANGE_FIXED);
+    /* Public build: within 10 min of a power-on reset only. */
+    CHECK(hb_endpoint_change_allowed(false, true, 1 * MIN, "", evil) == HB_EP_CHANGE_OK);
+    CHECK(hb_endpoint_change_allowed(false, true, 9 * MIN, cur, evil) == HB_EP_CHANGE_OK);
+    CHECK(hb_endpoint_change_allowed(false, true, 10 * MIN, cur, evil) == HB_EP_CHANGE_NEEDS_POWER_ON);
+    /* A software restart (API) or a crash doesn't open the window. */
+    CHECK(hb_endpoint_change_allowed(false, false, 1 * MIN, "", evil) == HB_EP_CHANGE_NEEDS_POWER_ON);
+    CHECK(hb_endpoint_change_allowed(false, false, 1 * MIN, cur, evil) == HB_EP_CHANGE_NEEDS_POWER_ON);
+    /* Clearing is always allowed (it only switches the link off). */
+    CHECK(hb_endpoint_change_allowed(false, false, 99 * MIN, cur, "") == HB_EP_CHANGE_OK);
+    CHECK(hb_endpoint_change_allowed(false, false, 99 * MIN, cur, NULL) == HB_EP_CHANGE_OK);
+    CHECK(hb_endpoint_change_allowed(false, true, -1, cur, evil) == HB_EP_CHANGE_NEEDS_POWER_ON);
+    /* Window left, for the settings page. */
+    CHECK(hb_endpoint_edit_window_left_s(false, true, 0) == 600);
+    CHECK(hb_endpoint_edit_window_left_s(false, true, 9 * MIN + 500000) == 60);
+    CHECK(hb_endpoint_edit_window_left_s(false, true, 10 * MIN) == 0);
+    CHECK(hb_endpoint_edit_window_left_s(false, false, 1 * MIN) == 0);
+    CHECK(hb_endpoint_edit_window_left_s(true, true, 1 * MIN) == 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *token_file = argc > 1 ? argv[1] : "hb_tokens.txt";
@@ -651,6 +683,7 @@ int main(int argc, char **argv)
     test_allowlist();
     test_backoff_and_fan();
     test_off_interplay();
+    test_endpoint_change_policy();
     printf("hb_protocol host tests: %d checks, %d failures\n", s_checks, s_failures);
     return s_failures == 0 ? 0 : 1;
 }

@@ -276,6 +276,10 @@ export interface HeatbitEndpoints {
   heatbitMqttCommandsTopic: string;
   heatbitConfigured?: number;
   heatbitMqttConfigured?: number;
+  // 1: this build uses compiled-in endpoints, they can't be changed
+  heatbitEndpointsFixed?: number;
+  // Seconds left to change them after the unit was plugged in, 0 = closed
+  heatbitEndpointsEditableS?: number;
 }
 
 export const FAN_MODES: { value: PurifierFanMode; label: string }[] = [

@@ -304,6 +304,26 @@ bool hb_mqtt_host_allowed(const hb_endpoints_t *e, const char *host);
 /* True if a path or URL looks like a firmware update endpoint. */
 bool hb_url_is_ota_like(const char *url);
 
+/* Who may change the endpoint settings. Any LAN client can PATCH
+ * /api/system, and the endpoints receive the device identity, so a change
+ * needs more than a request:
+ *  - fixed build (the private build with endpoints compiled in): never. The
+ *    compiled values are used and NVS values are ignored.
+ *  - otherwise only in the first HB_ENDPOINT_EDIT_WINDOW_US after a power-on
+ *    reset (unplug the unit and plug it back in). A software restart or a
+ *    crash doesn't open the window.
+ * Clearing a value (empty) and resending the current value are always fine. */
+#define HB_ENDPOINT_EDIT_WINDOW_US (10LL * 60 * 1000 * 1000)
+typedef enum {
+    HB_EP_CHANGE_OK = 0,
+    HB_EP_CHANGE_FIXED,          /* private build: compiled-in endpoints */
+    HB_EP_CHANGE_NEEDS_POWER_ON, /* outside the window after a power-on reset */
+} hb_ep_change_t;
+hb_ep_change_t hb_endpoint_change_allowed(bool fixed_build, bool power_on_boot, int64_t uptime_us,
+                                          const char *current, const char *requested);
+/* Seconds left in the edit window, 0 when closed. */
+int hb_endpoint_edit_window_left_s(bool fixed_build, bool power_on_boot, int64_t uptime_us);
+
 /* Splits "scheme://host[:port][/path]". Port defaults to 443. path gets "/"
  * when the URL has none. Returns false on anything malformed. */
 bool hb_url_split(const char *url, const char *scheme, char *host, size_t host_size, uint16_t *port,

@@ -15,5 +15,8 @@ uint16_t Thermal_get_fan2_speed(DeviceConfig * DEVICE_CONFIG);
 
 float Thermal_get_chip_temp(GlobalState * GLOBAL_STATE);
 float Thermal_get_chip_temp2(GlobalState * GLOBAL_STATE);
+// Bitair: restart the diode fault-code grace on the next ASIC start (called
+// when mining stops).
+void Thermal_reset_diode_grace(void);
 
 #endif // THERMAL_H

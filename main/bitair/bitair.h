@@ -52,6 +52,18 @@ bool bitair_validate_patch(const cJSON *root);
 // after a hard trip. No-ops until bitair_init ran.
 void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv);
 bool bitair_power_wants_pause(void);
+// The power management loop refreshed its sensor readings (voltage, current,
+// power, temperatures). The limiter treats readings without a refresh for
+// BITAIR_SAMPLE_MAX_AGE_US as invalid.
+void bitair_pm_sample_done(void);
+// Boot with mining paused: app_main skipped the cold-boot ASIC init. The power
+// management task starts mining once nothing holds the pause any more, even
+// if it never saw the pause itself. take() returns and clears the flag.
+void bitair_set_init_deferred(void);
+bool bitair_take_init_deferred(void);
+// Upstream overheat recovery on a Bitair: moves the setting to the Quiet
+// preset (frequency written first). Returns true when it changed anything.
+bool bitair_overheat_recovery(void);
 // Clears a latched trip (POST /api/bitair/power-clear). True if one was cleared.
 bool bitair_power_clear(void);
 

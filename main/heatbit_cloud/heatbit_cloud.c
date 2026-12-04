@@ -61,6 +61,8 @@
 
 #include "hb_protocol.h"
 #include "heatbit_cloud.h"
+#include "bitair_settings.h"
+#include "esp_system.h"
 
 /* Static guard: this build must never contain a Heatbit OTA client or the
  * certificate enrollment client. Their Kconfig options do not exist here; if
@@ -211,9 +213,30 @@ static void copy_setting(NvsConfigKey key, char *out, size_t len)
     free(v);
 }
 
+/* Private builds with the endpoints compiled in (sdkconfig.defaults.heatbit)
+ * use those values only. NVS values are ignored and changes are refused, so
+ * no LAN client can point the identity at another server. */
+#define HB_FIXED_BUILD BITAIR_STR_SET(CONFIG_HEATBIT_API_HOST)
+
+static bool power_on_boot(void)
+{
+    return esp_reset_reason() == ESP_RST_POWERON;
+}
+
 static void read_endpoint_settings(hb_endpoint_store_t *s)
 {
     memset(s, 0, sizeof(*s));
+    if (HB_FIXED_BUILD) {
+        snprintf(s->api_url, sizeof(s->api_url), "%s", BITAIR_SEED_API_URL);
+        snprintf(s->metrics_path, sizeof(s->metrics_path), "%s", BITAIR_SEED_METRICS_PATH);
+        snprintf(s->pool_config_path, sizeof(s->pool_config_path), "%s", BITAIR_SEED_POOL_CONFIG_PATH);
+        snprintf(s->ws_url, sizeof(s->ws_url), "%s", BITAIR_SEED_WS_URL);
+        snprintf(s->mqtt_host, sizeof(s->mqtt_host), "%s", BITAIR_SEED_MQTT_HOST);
+        s->mqtt_port = BITAIR_SEED_MQTT_PORT;
+        snprintf(s->telemetry_topic, sizeof(s->telemetry_topic), "%s", BITAIR_SEED_TELEMETRY_TOPIC);
+        snprintf(s->commands_topic, sizeof(s->commands_topic), "%s", BITAIR_SEED_COMMANDS_TOPIC);
+        return;
+    }
     copy_setting(NVS_CONFIG_HEATBIT_API_URL, s->api_url, sizeof(s->api_url));
     copy_setting(NVS_CONFIG_HEATBIT_METRICS_PATH, s->metrics_path, sizeof(s->metrics_path));
     copy_setting(NVS_CONFIG_HEATBIT_POOL_CONFIG_PATH, s->pool_config_path, sizeof(s->pool_config_path));
@@ -1493,6 +1516,8 @@ bool heatbit_cloud_validate_patch(const cJSON *root)
     size_t dst_len[] = {sizeof(merged.api_url), sizeof(merged.metrics_path), sizeof(merged.pool_config_path),
                         sizeof(merged.ws_url), sizeof(merged.mqtt_host), sizeof(merged.telemetry_topic),
                         sizeof(merged.commands_topic)};
+    const bool pob = power_on_boot();
+    const int64_t up = esp_timer_get_time();
     for (size_t i = 0; i < sizeof(ENDPOINT_SETTINGS) / sizeof(ENDPOINT_SETTINGS[0]); i++) {
         const cJSON *item = cJSON_GetObjectItem(root, ENDPOINT_SETTINGS[i].rest);
         if (item == NULL) {
@@ -1503,11 +1528,30 @@ bool heatbit_cloud_validate_patch(const cJSON *root)
             ok = false;
             continue;
         }
+        hb_ep_change_t ch = hb_endpoint_change_allowed(HB_FIXED_BUILD, pob, up, dst[i], item->valuestring);
+        if (ch != HB_EP_CHANGE_OK) {
+            ESP_LOGW(TAG, "%s refused: %s", ENDPOINT_SETTINGS[i].rest,
+                     ch == HB_EP_CHANGE_FIXED ? "this build uses its compiled-in endpoints"
+                                              : "endpoints can only change within 10 min after plugging the unit in");
+            ok = false;
+            continue;
+        }
         snprintf(dst[i], dst_len[i], "%s", item->valuestring);
     }
     const cJSON *port = cJSON_GetObjectItem(root, "heatbitMqttPort");
     if (cJSON_IsNumber(port)) {
-        merged.mqtt_port = (uint16_t)port->valueint;
+        char cur[8], req[8];
+        snprintf(cur, sizeof(cur), "%u", (unsigned)merged.mqtt_port);
+        snprintf(req, sizeof(req), "%u", (unsigned)(uint16_t)port->valueint);
+        /* Port 0 = unset, like an empty string. */
+        hb_ep_change_t ch = hb_endpoint_change_allowed(HB_FIXED_BUILD, pob, up, cur,
+                                                       (uint16_t)port->valueint == 0 ? "" : req);
+        if (ch != HB_EP_CHANGE_OK) {
+            ESP_LOGW(TAG, "heatbitMqttPort refused");
+            ok = false;
+        } else {
+            merged.mqtt_port = (uint16_t)port->valueint;
+        }
     }
 
     /* The link can only be turned on once the endpoints are complete. */
@@ -1543,6 +1587,9 @@ void heatbit_cloud_add_endpoints_json(cJSON *root)
     bind_endpoints(&e, &s);
     cJSON_AddNumberToObject(root, "heatbitConfigured", hb_endpoints_configured(&e) ? 1 : 0);
     cJSON_AddNumberToObject(root, "heatbitMqttConfigured", hb_mqtt_configured(&e) ? 1 : 0);
+    cJSON_AddNumberToObject(root, "heatbitEndpointsFixed", HB_FIXED_BUILD ? 1 : 0);
+    cJSON_AddNumberToObject(root, "heatbitEndpointsEditableS",
+                            hb_endpoint_edit_window_left_s(HB_FIXED_BUILD, power_on_boot(), esp_timer_get_time()));
     memset(&s, 0, sizeof(s));
 }
 

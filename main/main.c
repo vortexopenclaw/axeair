@@ -67,6 +67,11 @@ static void cjson_free_psram(void *ptr)
 
 void app_main(void)
 {
+    // Bitair update trial, before anything that could crash: counts boots of a
+    // freshly uploaded build in RTC memory and returns to the previous slot
+    // after repeated resets (bitair_ota.c). No-op unless an upload armed it.
+    bitair_ota_early_boot_guard();
+
     ESP_ERROR_CHECK(heap_caps_register_failed_alloc_callback(heap_alloc_failed_hook));
 
     cJSON_Hooks hooks = {
@@ -255,7 +260,28 @@ void app_main(void)
     }
 
     if (system_init_ret == ESP_OK) {
-        if (asic_initialize(&GLOBAL_STATE, ASIC_INIT_COLD_BOOT, 0) == 0) {
+        // Bitair: purifier Off, the app link's power off, or a power trip can
+        // pause mining before this point. The core rail is off then, so a cold
+        // boot init can't find the chip. Skip it and create the mining tasks
+        // anyway: they wait for ASIC_initalized, and mining_start() does the
+        // init when the pause ends.
+        bool bitair_held = GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active &&
+                           (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause());
+        uint8_t chips = 0;
+        if (bitair_held) {
+            ESP_LOGW(TAG, "Mining is paused at boot: ASIC init deferred until it resumes");
+            bitair_set_init_deferred();
+        } else {
+            chips = asic_initialize(&GLOBAL_STATE, ASIC_INIT_COLD_BOOT, 0);
+            if (chips == 0 && GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active &&
+                (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause())) {
+                // A pause raced the init and switched the rail off under it.
+                ESP_LOGW(TAG, "ASIC init failed while mining was being paused: deferred until it resumes");
+                bitair_held = true;
+                bitair_set_init_deferred();
+            }
+        }
+        if (chips == 0 && !bitair_held) {
             if (!GLOBAL_STATE.SELF_TEST_MODULE.is_active) {
                 return;
             }

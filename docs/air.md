@@ -48,8 +48,13 @@ What happens:
    and it is held in reset.
 2. The fan keeps running at Light (`fanOverride` is `off-cooldown`) until the chip is below 45 °C and the voltage
    regulator below 50 °C. The chip sensor can't be read once the ASIC is unpowered, so the firmware uses the last
-   reading from before the pause plus time: at least 30 seconds, and at most 3 minutes.
+   reading from before the pause plus time: at least 30 seconds, and at most 3 minutes for the chip. The regulator
+   sensor stays readable, so if it's still at 50 °C or more after 3 minutes the fan keeps going until it cools, for
+   15 minutes at most.
 3. The fan stops (`purifierOffState` is `off`).
+
+If the unit restarts while the purifier is Off (a power cut, an update), mining stays paused and the firmware skips
+the ASIC start at boot. Picking a fan mode later starts the ASIC and mining as usual.
 
 Picking any other fan mode, from any of the three places, resumes mining. Off only releases a pause that it set
 itself. A pause from POST `/api/system/pause`, or the app's fan-only work mode, stays in place. While the purifier is

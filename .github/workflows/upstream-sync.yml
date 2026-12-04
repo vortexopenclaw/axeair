@@ -1,9 +1,12 @@
 name: Upstream sync
 
 # Daily: if bitaxeorg/ESP-Miner has a new release, replay this fork's patch
-# set onto it, build and test it, and publish v<upstream>-air.1 without any
-# manual review. On a conflict or a failed build, the job fails and opens an
-# issue, so the owner gets a notification. See MAINTAINING.md.
+# set onto it, build and test it, and publish v<upstream>-air.1 as a
+# pre-release. Devices don't offer pre-releases, so nothing reaches users
+# until the owner reviews and promotes it. A new caller of the voltage or
+# frequency setters fails the build (tools/check_cap_callsites.sh). On a
+# conflict or a failed build, the job fails and opens an issue, so the owner
+# gets a notification. See MAINTAINING.md.
 #
 # Needs the secret SYNC_TOKEN: a fine-grained token for this repository with
 # Contents and Workflows read/write. GITHUB_TOKEN cannot push commits that
@@ -126,7 +129,8 @@ jobs:
           # The default branch is always upstream + patch set, so it moves by force.
           git push --force origin "HEAD:refs/heads/$DEFAULT"
           # The tag push starts build.yml, which builds again and publishes the release.
-          git tag -a "$TAG-air.1" -m "AxeAir $TAG-air.1 (upstream $TAG)"
+          # build.yml publishes tags with this message as a pre-release.
+          git tag -a "$TAG-air.1" -m "AxeAir $TAG-air.1 (upstream $TAG, automated upstream sync)"
           git push origin "refs/tags/$TAG-air.1"
 
   report-failure:

@@ -48,6 +48,11 @@ it cannot, it falls back to 1883: check it.
 
 ## 2. Save them on the device
 
+The endpoints receive your unit's identity, and any device on your network can reach the web API. So the firmware
+only accepts new endpoint values in the **first 10 minutes after the unit is plugged in** (a power-on, not a restart
+from the web UI or a crash). Unplug the unit, plug it back in, and save within 10 minutes. Clearing the values and
+saving the current values again work any time. The settings page shows whether the window is open.
+
 Either paste them into **Settings > Advanced: Heatbit app link** and click **Save**, or send the JSON file:
 
 ```sh
@@ -110,17 +115,21 @@ released. **Clear all** in Settings removes the server settings too.
   `.bin`, `..`, or an `fw.*` host is refused, both when saved and before every request. HTTP redirects are disabled.
 - HTTPS and WSS use the ESP-IDF certificate bundle.
 - The identity and the pool password are never logged or shown in the API.
-- Anyone who can reach the device's web API can change these settings, like the pool settings. Keep the device on a
-  trusted network.
+- Endpoint changes need someone at the unit: they're only accepted in the 10 minutes after plugging it in. Without
+  that, any device on the network could point the link at its own server and collect the identity, which can't be
+  changed. Other settings, like the pool, can still be changed by anyone who reaches the web API, so keep the device
+  on a trusted network.
 
 ## Private builds (optional)
 
 If you build the firmware yourself for your own unit, you can pre-seed the defaults of these settings at build time:
-copy `sdkconfig.defaults.heatbit.example` to `sdkconfig.defaults.heatbit` (gitignored) and fill it in. A value stored
-in NVS still wins. Never publish a binary built this way.
+copy `sdkconfig.defaults.heatbit.example` to `sdkconfig.defaults.heatbit` (gitignored) and fill it in. Such a build
+uses the built-in endpoints only: values stored in NVS are ignored, and the API refuses changes. Never publish a
+binary built this way.
 
 ## API
 
-`GET /api/bitair/heatbit` returns the endpoint settings. `GET /api/system/info` has the link status fields
+`GET /api/bitair/heatbit` returns the endpoint settings, `heatbitEndpointsFixed` (1 in a build with built-in
+endpoints) and `heatbitEndpointsEditableS` (seconds left to change them, 0 when closed). `GET /api/system/info` has the link status fields
 (`heatbitLink`, `heatbitConfigured`, `heatbitStatus`, `heatbitConnected`, `heatbitLastCommand`, `heatbitLastError`,
 and more). See [patch-layout.md](patch-layout.md#api) for the full list of Bitair fields.

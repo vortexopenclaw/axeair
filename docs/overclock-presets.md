@@ -38,8 +38,11 @@ All upstream and Bitair safety rules stay on with every preset:
 - The fan never drops below Light while the ASIC is powered.
 - At 65 °C ASIC temperature the fan is forced to Turbo (released below 62 °C).
 - If the ASIC temperature is unknown while hashing, the fan is forced to Turbo.
-- Upstream overheat protection still stops mining, cools down, and restarts at lower settings. That switches the
-  preset to Custom.
+- Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts on the Quiet preset
+  (525 MHz / 1150 mV) instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip and,
+  after a second event, go below the regulator's 1.0 V minimum. If you were already at Quiet or lower, your setting
+  stays as it is.
+- Frequency and core voltage only accept 400 to 800 MHz and 1000 to 1400 mV on a Bitair. Anything else is refused.
 - The fan output stays capped at the hardware maximum (register 0x2F, about 75 % PWM).
 - The TPS546 current limits (35 A warning, 40 A fault) are unchanged.
 - The input power limiter (2.0 A sustained, 2.5 A hard trip) applies on top, to presets and manual settings alike.

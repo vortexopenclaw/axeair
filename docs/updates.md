@@ -43,6 +43,11 @@ On the device (`POST /api/system/OTA`, `main/bitair/bitair_ota.c`):
    `X-Image-SHA256`, a mismatch stops the update. ESP-IDF's own image validation runs at the end.
 4. Only then is the new slot selected and the trial started.
 
+The marker sits deep in the image, so it can only be checked once the whole image is written. If anything fails
+after the slot was erased (no marker, a checksum mismatch, a broken upload), the firmware erases the first sector of
+the slot again. That removes the image header, so the refused image can't be booted by hand either. Whatever the slot
+held before is gone at that point, like with any failed update.
+
 The marker (`ESP-MINER-BITAIR-OTA-IMAGE-V1`) does not contain the project name, so updates keep working across a
 rename.
 
@@ -105,7 +110,9 @@ Settings > Danger zone > **Return to Heatbit firmware**, or `POST /api/bitair/re
 3. It restarts. NVS is untouched, so the Heatbit firmware finds its Wi-Fi and identity.
 
 The Heatbit firmware has no local web page, so coming back to AxeAir needs USB (write otadata selecting the AxeAir
-slot, see the README). The same action is still available as `POST /api/system/boot {"partition":"<slot>"}`.
+slot, see the README). The same action is still available as `POST /api/system/boot {"partition":"<slot>"}`. On a
+Bitair that call follows the same rules as uploads: it only boots a slot that holds a verified Heatbit image or a
+verified AxeAir build (marker present), or the running slot. Anything else gets a 400 with the reason.
 
 **Warning.** Keep the Heatbit firmware away from Heatbit cloud updates. A Heatbit production update can permanently
 burn an eFuse HMAC key and re-encrypt the identity data in NVS with it. eFuses can't be reset. After that, AxeAir
@@ -127,11 +134,19 @@ runs a **software trial** after every update:
 - The new version becomes permanent once **Wi-Fi is connected and the web server is up for 10 minutes without a
   break**. If that has not happened **30 minutes** after a boot, it returns to the previous slot.
 - If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
-- The previous slot must still hold an AxeAir build; otherwise the trial is closed and the new version keeps running.
+- The previous slot must still hold an AxeAir build. Otherwise the trial is closed and the new version keeps running.
+- **Early boot guard.** The steps above need NVS, so a build that crashes or hangs (watchdog) before NVS is up would
+  loop forever. The upload therefore also arms a small record in RTC memory, which survives software and crash
+  resets. The new build checks it first thing at boot and counts crash resets. After **3 crash resets** without the
+  trial committing, it selects the previous slot (only if that still holds an AxeAir build) and restarts. A software
+  restart from the web UI doesn't count. A power cut clears RTC memory, so it also clears this guard, and the NVS
+  trial above takes over again.
 
 Status in `/api/system/info`: `otaTrialState` (`none`, `trial`, `committed`, `rolled-back`, `not-booted`),
 `otaTrialVersion`, `otaTrialPrev`, `otaTrialReason`, `otaTrialCrashes`, `otaTrialHealthyS`, `otaTrialHoldS`,
-`otaTrialDeadlineS`. The Update page shows it.
+`otaTrialDeadlineS`, `otaEarlyGuardArmed`, `otaEarlyGuardResets`. The Update page shows it.
+
+Slot verification reads the whole image, so the result is cached per slot and only redone after an upload.
 
 ## Endpoints changed from upstream
 
@@ -142,6 +157,7 @@ Status in `/api/system/info`: `otaTrialState` (`none`, `trial`, `committed`, `ro
 | `POST /api/system/OTA`: any image to the next OTA slot | `bitair_ota_upload()`: image checks, slot policy, checksum, trial |
 | `POST /api/system/OTAWWW` | 403, the web UI is embedded |
 | PATCH `useCustomWWW: 1` | refused on Bitair |
+| `POST /api/system/boot`: any slot with an app description | Bitair slot rules: verified Heatbit or AxeAir image only |
 | (none) | `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock` |
 
 ## Code and tests

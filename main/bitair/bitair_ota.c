@@ -14,6 +14,7 @@
 #include "esp_image_format.h"
 #include "esp_app_desc.h"
 #include "esp_wifi.h"
+#include "esp_attr.h"
 #include "nvs.h"
 #include "psa/crypto.h"
 
@@ -53,6 +54,57 @@ typedef struct {
     const esp_partition_t *target;
 } slots_t;
 
+// Full image verification reads the whole slot (1-2 s each). Slots only change
+// through an upload here, so the results are cached per slot address and
+// dropped when an upload starts writing.
+#define VERIFY_CACHE_N 4
+static struct {
+    uint32_t addr;
+    bool valid;
+    bool ok;
+} s_verify_cache[VERIFY_CACHE_N];
+static SemaphoreHandle_t s_verify_lock;
+
+static void verify_cache_drop(void)
+{
+    if (s_verify_lock == NULL) return;
+    xSemaphoreTake(s_verify_lock, portMAX_DELAY);
+    memset(s_verify_cache, 0, sizeof(s_verify_cache));
+    xSemaphoreGive(s_verify_lock);
+}
+
+static bool verify_cached(const esp_partition_t *p)
+{
+    if (s_verify_lock == NULL) s_verify_lock = xSemaphoreCreateMutex();
+    if (s_verify_lock != NULL) {
+        xSemaphoreTake(s_verify_lock, portMAX_DELAY);
+        for (int i = 0; i < VERIFY_CACHE_N; i++) {
+            if (s_verify_cache[i].valid && s_verify_cache[i].addr == p->address) {
+                bool ok = s_verify_cache[i].ok;
+                xSemaphoreGive(s_verify_lock);
+                return ok;
+            }
+        }
+        xSemaphoreGive(s_verify_lock);
+    }
+    esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
+    esp_image_metadata_t md;
+    bool ok = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+    if (s_verify_lock != NULL) {
+        xSemaphoreTake(s_verify_lock, portMAX_DELAY);
+        for (int i = 0; i < VERIFY_CACHE_N; i++) {
+            if (!s_verify_cache[i].valid) {
+                s_verify_cache[i].addr = p->address;
+                s_verify_cache[i].ok = ok;
+                s_verify_cache[i].valid = true;
+                break;
+            }
+        }
+        xSemaphoreGive(s_verify_lock);
+    }
+    return ok;
+}
+
 static void inspect(const esp_partition_t *p, slot_t *s, bool verify)
 {
     memset(s, 0, sizeof(*s));
@@ -66,9 +118,7 @@ static void inspect(const esp_partition_t *p, slot_t *s, bool verify)
     s->stock = strcmp(d.project_name, BITAIR_STOCK_PROJECT) == 0;
     s->ours = strcmp(d.project_name, BITAIR_OUR_PROJECT) == 0;
     if (verify) {
-        esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
-        esp_image_metadata_t md;
-        s->verified = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+        s->verified = verify_cached(p);
     } else {
         s->verified = true;
     }
@@ -187,6 +237,44 @@ void bitair_ota_refresh_slots(void)
 }
 
 // ---------------------------------------------------------------------------
+// Early-boot guard (RTC memory, see bitair_ota_logic.h)
+// ---------------------------------------------------------------------------
+RTC_NOINIT_ATTR static bitair_early_rec_t s_early;
+static uint32_t s_early_boots;      // copy for the API
+
+void bitair_ota_early_boot_guard(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_reset_reason_t why = esp_reset_reason();
+    bool crash = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
+                 why == ESP_RST_BROWNOUT;
+    bitair_early_action_t act = bitair_early_on_boot(&s_early, running ? running->label : NULL, crash);
+    s_early_boots = act == BITAIR_EARLY_ACT_CONTINUE ? s_early.boots : 0;
+    if (act != BITAIR_EARLY_ACT_ROLLBACK) return;
+    // Too many resets before the trial committed. Only boot a slot that still
+    // holds a build of this firmware, otherwise keep running (never brick).
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, s_early.prev);
+    esp_app_desc_t d;
+    bitair_early_disarm(&s_early);
+    if (p == NULL || p == running || esp_ota_get_partition_description(p, &d) != ESP_OK ||
+        strcmp(d.project_name, BITAIR_OUR_PROJECT) != 0) {
+        ESP_EARLY_LOGE(TAG, "Early trial: previous slot unusable, staying");
+        return;
+    }
+    if (esp_ota_set_boot_partition(p) == ESP_OK) {
+        ESP_EARLY_LOGE(TAG, "Early trial: %d resets before the update was confirmed, booting %s again",
+                       BITAIR_EARLY_MAX_RESETS, p->label);
+        esp_restart();
+    }
+}
+
+static void early_disarm(void)
+{
+    bitair_early_disarm(&s_early);
+    s_early_boots = 0;
+}
+
+// ---------------------------------------------------------------------------
 // Trial record (own NVS namespace, written synchronously)
 // ---------------------------------------------------------------------------
 static bitair_trial_rec_t s_trial;
@@ -264,7 +352,12 @@ static bool boot_previous(const char *prev)
 void bitair_ota_boot_check(void)
 {
     bitair_trial_rec_t r;
-    if (!trial_load(&r)) return;
+    if (!trial_load(&r) || r.state != BITAIR_TRIAL_PENDING) {
+        // No trial running (or it ended): the early guard has nothing to do.
+        early_disarm();
+        s_trial = r;
+        return;
+    }
     const esp_partition_t *running = esp_ota_get_running_partition();
     bitair_trial_action_t act = bitair_trial_on_boot(&r, running ? running->label : "", crash_reset());
     switch (act) {
@@ -282,6 +375,7 @@ void bitair_ota_boot_check(void)
             break;
         case BITAIR_TRIAL_ACT_ROLLBACK:
             ESP_LOGE(TAG, "Trial of %s: %u crash resets, returning to %s", r.version, r.crashes, r.prev);
+            early_disarm();
             if (boot_previous(r.prev)) {
                 trial_save(&r);
                 vTaskDelay(pdMS_TO_TICKS(200));
@@ -311,6 +405,7 @@ void bitair_ota_trial_poll(void)
         s_trial.reason[0] = '\0';
         trial_save(&s_trial);
         s_trial_active = false;
+        early_disarm();
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
         esp_ota_mark_app_valid_cancel_rollback();
 #endif
@@ -319,6 +414,7 @@ void bitair_ota_trial_poll(void)
         ESP_LOGE(TAG, "Trial failed: Wi-Fi and the web server were not up for %d min within %d min",
                  (int)(BITAIR_TRIAL_HEALTHY_HOLD_US / 60000000LL), (int)(BITAIR_TRIAL_DEADLINE_US / 60000000LL));
         s_trial_active = false;
+        early_disarm();
         s_trial.state = BITAIR_TRIAL_ROLLED_BACK;
         strlcpy(s_trial.reason, "not-healthy", sizeof(s_trial.reason));
         if (boot_previous(s_trial.prev)) {
@@ -339,6 +435,8 @@ static void add_trial_json(cJSON *o)
     cJSON_AddStringToObject(o, "otaTrialPrev", s_trial.prev);
     cJSON_AddStringToObject(o, "otaTrialReason", s_trial.reason);
     cJSON_AddNumberToObject(o, "otaTrialCrashes", s_trial.crashes);
+    cJSON_AddNumberToObject(o, "otaEarlyGuardArmed", bitair_early_armed(&s_early) ? 1 : 0);
+    cJSON_AddNumberToObject(o, "otaEarlyGuardResets", s_early_boots);
     int64_t now = esp_timer_get_time();
     double healthy_s = (s_trial_active && s_trial_rt.healthy_since_us) ? (double)((now - s_trial_rt.healthy_since_us) / 1000000LL) : 0;
     double left_s = s_trial_active ? (double)((BITAIR_TRIAL_DEADLINE_US - now) / 1000000LL) : -1;
@@ -498,6 +596,7 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     bool begun = false;
     psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
     bool hashing = false;
+    bool erase_started = false;   // the target slot no longer holds its old image
 
     if (dec == BITAIR_SLOT_REFUSE_TARGET || target == NULL) {
         res = fail(req, gs, "500 Internal Server Error", "No inactive OTA slot to write");
@@ -562,6 +661,8 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     }
 
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Erasing...");
+    verify_cache_drop();
+    erase_started = true;
     if (esp_ota_begin(target, OTA_SIZE_UNKNOWN, &h) != ESP_OK) {
         res = fail(req, gs, "500 Internal Server Error", "Could not start the update");
         goto out;
@@ -631,6 +732,12 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
         res = fail(req, gs, "500 Internal Server Error", "Validation / Activation Error");
         goto out;
     }
+    if (!stock) {
+        // Early-boot guard for the new build (survives the restart below).
+        bitair_early_arm(&s_early, running_label, target->label);
+    } else {
+        early_disarm();
+    }
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Rebooting...");
     SYSTEM_reset_custom_www();
     set_cors_headers(req);
@@ -647,8 +754,59 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
 out:
     if (begun) esp_ota_abort(h);
     if (hashing) psa_hash_abort(&hash);
+    if (erase_started && target != NULL) {
+        // A refused or broken upload must not leave a bootable image behind
+        // (an upstream build passes the header check, and the marker is only
+        // found after the whole image is written). Erasing the first sector
+        // removes the image header, so nothing can select this slot.
+        esp_err_t e = esp_partition_erase_range(target, 0, target->erase_size > 4096 ? target->erase_size : 4096);
+        ESP_LOGW(TAG, "Refused upload: first sector of %s erased (%s)", target->label, esp_err_to_name(e));
+        bitair_ota_refresh_slots();
+    }
     free(buf);
     return res;
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/system/boot on Bitair
+// ---------------------------------------------------------------------------
+bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len)
+{
+    if (p == NULL) {
+        snprintf(msg, msg_len, "Partition not found");
+        return false;
+    }
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_app_desc_t d;
+    bitair_img_desc_t desc = {0};
+    bool has = esp_ota_get_partition_description(p, &d) == ESP_OK;
+    if (has) {
+        desc.header_ok = true;
+        strlcpy(desc.project, d.project_name, sizeof(desc.project));
+        strlcpy(desc.version, d.version, sizeof(desc.version));
+    }
+    bool verified = has && verify_cached(p);
+    bool marker = false;
+    if (verified && strcmp(desc.project, BITAIR_OUR_PROJECT) == 0) {
+        // Look for the image marker (only builds of this firmware carry it).
+        uint8_t *buf = malloc(RX_BUF_LEN);
+        if (buf != NULL) {
+            bitair_marker_scan_t scan;
+            bitair_marker_init(&scan);
+            for (size_t off = 0; off < p->size && !scan.found; off += RX_BUF_LEN) {
+                size_t n = p->size - off < RX_BUF_LEN ? p->size - off : RX_BUF_LEN;
+                if (esp_partition_read(p, off, buf, n) != ESP_OK) break;
+                bitair_marker_feed(&scan, buf, n);
+            }
+            marker = scan.found;
+            free(buf);
+        }
+    }
+    bitair_img_kind_t kind = has ? bitair_img_classify(&desc, marker) : BITAIR_IMG_INVALID;
+    if (bitair_boot_target_allowed(kind, verified, p == running)) return true;
+    snprintf(msg, msg_len, "%s holds %s firmware%s: only this firmware or the Heatbit stock firmware can be booted",
+             p->label, bitair_img_kind_name(kind), has && !verified ? " that does not verify" : "");
+    return false;
 }
 
 // ---------------------------------------------------------------------------

@@ -76,6 +76,13 @@ bitair_fan_mode_t bitair_classify_duty(float duty_percent);
 bool bitair_duty_from_edges(const uint32_t *t, const uint8_t *lvl, int n, uint32_t ticks_per_us,
                             float *duty_percent, float *period_us);
 
+// False when a capture window holds a gap longer than two PWM periods (the
+// shortest pair of consecutive edge intervals). The GPIO ISR can't run while
+// the flash cache is off, so a flash write in the window merges many periods
+// into one interval and the duty reads wrong. Discard such a capture.
+// Fewer than 3 edges: nothing to compare, returns true.
+bool bitair_edges_consistent(const uint32_t *t, int n);
+
 typedef enum {
     BITAIR_INPUT_EVENT_NONE = 0,
     BITAIR_INPUT_EVENT_BASELINE, // first stable mode after boot: not applied
@@ -164,6 +171,10 @@ uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, boo
 #define BITAIR_OFF_VR_COOL_C     50.0f
 #define BITAIR_OFF_MIN_COOL_US   (30LL * 1000 * 1000)
 #define BITAIR_OFF_MAX_COOL_US   (180LL * 1000 * 1000)
+// The chip diode is unreadable once the ASIC is off, so after 3 min the chip
+// counts as cool. The regulator sensor stays readable: while it's still at or
+// above BITAIR_OFF_VR_COOL_C the fan keeps running, up to this hard limit.
+#define BITAIR_OFF_VR_MAX_COOL_US (15LL * 60 * 1000 * 1000)
 
 typedef enum {
     BITAIR_OFF_NONE = 0,     // fan mode is not Off
@@ -254,6 +265,24 @@ int bitair_preset_index(const char *id);
 bool bitair_preset_id_valid(const char *id);
 // Index of the preset whose frequency and voltage match, or BITAIR_PRESET_CUSTOM.
 int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv);
+// Order of the two settings writes for a preset switch: frequency first when
+// it goes down (the chip never runs the old frequency on a lower voltage),
+// voltage first otherwise.
+bool bitair_preset_freq_first(float current_mhz, float new_mhz);
+
+// Upstream overheat recovery (chip 75 C or VR 105 C) on a Bitair: move to the
+// Quiet preset (525 MHz / 1150 mV) instead of upstream's fixed -100 MHz and
+// -100 mV, which leaves an undervolted setting and can reach 950 mV, below
+// the regulator minimum. Never raises either value. Returns true when the
+// setting changes.
+bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, uint16_t *out_mv);
+#define BITAIR_QUIET_PRESET_ID "quiet"
+
+// Frequency changes on Bitair run one step per power management loop, so the
+// sensors keep being read and a new cap applies mid-ramp. Returns the next
+// frequency on the way from current to target.
+#define BITAIR_RAMP_STEP_MHZ 25.0f
+float bitair_ramp_next_mhz(float current_mhz, float target_mhz, float max_step_mhz);
 
 typedef enum {
     BITAIR_STEP_NONE = 0,

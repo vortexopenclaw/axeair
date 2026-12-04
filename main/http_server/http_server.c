@@ -1478,6 +1478,15 @@ static esp_err_t POST_system_boot(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No valid firmware found on partition");
     }
 
+    // Bitair: the same slot policy as uploads (main/bitair/bitair_ota.c)
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        char why[160];
+        if (!bitair_ota_boot_allowed(p, why, sizeof(why))) {
+            cJSON_Delete(root);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
+        }
+    }
+
     esp_err_t err = esp_ota_set_boot_partition(p);
     cJSON_Delete(root);
 

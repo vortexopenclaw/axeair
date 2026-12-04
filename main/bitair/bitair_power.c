@@ -34,6 +34,9 @@ bool bitair_input_estimate(float vout_v, float iout_a, float vin_v, float vbus_v
     bitair_input_est_t e = {0};
     bool ok = read_ok && finite_f(vout_v) && finite_f(iout_a) && finite_f(vin_v);
     // Plausible TPS546 ranges for this board (20 A design, 35/40 A warn/fault).
+    // Readings above the range are not a sensor fault to wait out: the
+    // limiter treats them as above the trip level.
+    if (ok && (vout_v > 1.8f || iout_a > 45.0f)) e.over_range = true;
     if (ok && (vout_v < -0.05f || vout_v > 1.8f)) ok = false;
     if (ok && (iout_a < -1.0f || iout_a > 45.0f)) ok = false;
     // With the core rail on, the regulator needs its 5 V input.
@@ -57,6 +60,23 @@ bool bitair_input_estimate(float vout_v, float iout_a, float vin_v, float vbus_v
     }
     if (out) *out = e;
     return e.valid;
+}
+
+bool bitair_sample_fresh(bitair_sample_age_t *a, uint32_t seq, int64_t now_us, int64_t max_age_us)
+{
+    if (!a->started || seq != a->seq) {
+        a->started = true;
+        a->seq = seq;
+        a->changed_us = now_us;
+        return true;
+    }
+    return now_us - a->changed_us <= max_age_us;
+}
+
+bool bitair_core_setting_valid(int frequency_mhz, int core_voltage_mv)
+{
+    return frequency_mhz >= BITAIR_FREQ_MIN_MHZ && frequency_mhz <= BITAIR_FREQ_MAX_MHZ &&
+           core_voltage_mv >= BITAIR_CORE_MV_MIN && core_voltage_mv <= BITAIR_CORE_MV_MAX;
 }
 
 float bitair_predict_core_w(float ref_core_w, float ref_mhz, float ref_mv, float mhz, float mv)
@@ -241,8 +261,17 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         l->state = BITAIR_LIM_STARTUP;
     }
 
+    // Readings above the plausible range: a real overcurrent, not a sensor
+    // fault, so they feed the hard trip below.
+    bool est_valid = in->est_valid;
+    float input_a = in->input_a;
+    if (!est_valid && in->est_over_range) {
+        est_valid = true;
+        input_a = BITAIR_LIM_OVER_RANGE_A;
+    }
+
     // Sensor validity
-    if (!in->est_valid) {
+    if (!est_valid) {
         l->good_since_us = 0;
         if (l->bad_since_us == 0) l->bad_since_us = now;
         if (!l->sensor_fallback && now - l->bad_since_us >= BITAIR_LIM_SENSOR_BAD_US) {
@@ -258,8 +287,8 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     if (l->sensor_fallback) {
         if (l->good_since_us == 0) l->good_since_us = now;
         if (now - l->good_since_us < BITAIR_LIM_SENSOR_GOOD_US) {
-            filter_push(l, in->input_a, in->core_power_w);
-            l->raw_a = in->input_a;
+            filter_push(l, input_a, in->core_power_w);
+            l->raw_a = input_a;
             update_state(l);
             return ev;
         }
@@ -268,8 +297,8 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         ev = emit(l, BITAIR_LIM_EV_SENSOR_OK, BITAIR_LIM_WHY_SENSOR, now);
     }
 
-    l->raw_a = in->input_a;
-    filter_push(l, in->input_a, in->core_power_w);
+    l->raw_a = input_a;
+    filter_push(l, input_a, in->core_power_w);
     int64_t up = now - l->running_since_us;
 
     // Hard trip on the raw value. After a first-stage trip the frequency and
@@ -277,7 +306,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     // the escalation hold only starts once the step-down settle time is over.
     bool trip_settling = l->trip_active && l->trip_at_us != 0 &&
                          now - l->trip_at_us < BITAIR_LIM_STEP_SETTLE_US;
-    if (up >= BITAIR_LIM_TRIP_GRACE_US && in->input_a > l->trip_a && !trip_settling) {
+    if (up >= BITAIR_LIM_TRIP_GRACE_US && input_a > l->trip_a && !trip_settling) {
         if (l->trip_since_us == 0) l->trip_since_us = now;
         if (now - l->trip_since_us >= BITAIR_LIM_TRIP_HOLD_US) {
             if (!l->trip_active) {
@@ -381,14 +410,17 @@ float bitair_caps_effective_mhz(const bitair_limiter_t *l, const bitair_thermal_
 {
     float f = l ? bitair_limiter_effective_mhz(l, req_mhz) : req_mhz;
     float g = t ? bitair_thermal_effective_mhz(t, req_mhz) : req_mhz;
-    return g < f ? g : f;
+    f = g < f ? g : f;
+    // A stored value from before the range check, or written past the API.
+    return f > (float)BITAIR_FREQ_MAX_MHZ ? (float)BITAIR_FREQ_MAX_MHZ : f;
 }
 
 uint16_t bitair_caps_effective_mv(const bitair_limiter_t *l, const bitair_thermal_t *t, float req_mhz, uint16_t req_mv)
 {
     uint16_t v = l ? bitair_limiter_effective_mv(l, req_mv) : req_mv;
     uint16_t w = t ? bitair_thermal_effective_mv(t, req_mhz, req_mv) : req_mv;
-    return w < v ? w : v;
+    v = w < v ? w : v;
+    return v > BITAIR_CORE_MV_MAX ? BITAIR_CORE_MV_MAX : v;
 }
 
 const char *bitair_caps_reason(const bitair_limiter_t *l, const bitair_thermal_t *t, float req_mhz)

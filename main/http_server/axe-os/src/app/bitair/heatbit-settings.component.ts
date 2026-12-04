@@ -48,6 +48,16 @@ export function otaLike(v: string): boolean {
           Optional. Lets the Heatbit app control this unit. Off until the four required fields are set. Copy the values from your
           own stock firmware backup (docs/heatbit-app-link.md). Heatbit firmware updates stay blocked.
         </p>
+        <p class="text-sm mb-4" data-testid="heatbit-endpoint-lock">
+          @if (endpointsFixed) {
+            This build has the endpoints built in, so they can't be changed here.
+          } @else if (editableMin > 0) {
+            You can change the endpoints for about {{ editableMin }} more min, because the unit was just plugged in.
+          } @else if (!endpointsEditable) {
+            To change the endpoints, unplug the unit, plug it back in, and save within 10 minutes. This keeps other
+            devices on your network from sending the unit's identity somewhere else. Clearing them works any time.
+          }
+        </p>
         <form [formGroup]="form" (ngSubmit)="save()">
           @for (f of fields; track f.key) {
             <div class="flex flex-col md:flex-row md:items-center mb-3 gap-2">
@@ -78,7 +88,9 @@ export function otaLike(v: string): boolean {
           </div>
           <div class="flex flex-wrap gap-2 items-center">
             <button type="submit" class="btn" [disabled]="form.invalid || form.pristine" data-testid="heatbit-save">Save</button>
-            <button type="button" class="btn btn-secondary" (click)="clear()">Clear all</button>
+            @if (!endpointsFixed) {
+              <button type="button" class="btn btn-secondary" (click)="clear()">Clear all</button>
+            }
             @if (info.heatbitLink === 1) {
               <span class="text-sm text-secondary">The link reconnects within a few seconds after a change.</span>
             }
@@ -113,6 +125,29 @@ export class HeatbitSettingsComponent implements OnInit {
     return (this.endpoints?.heatbitConfigured ?? this.info?.heatbitConfigured) === 1;
   }
 
+  get endpointsFixed(): boolean {
+    return this.endpoints?.heatbitEndpointsFixed === 1;
+  }
+
+  // Minutes left to change the endpoints (0 when closed or not reported).
+  get editableMin(): number {
+    const s = this.endpoints?.heatbitEndpointsEditableS;
+    return s === undefined ? 0 : Math.ceil(s / 60);
+  }
+
+  // Older firmware doesn't report the lock fields: no limit there.
+  get endpointsEditable(): boolean {
+    const e = this.endpoints;
+    if (!e) return true;
+    if (e.heatbitEndpointsFixed === 1) return false;
+    return e.heatbitEndpointsEditableS === undefined || e.heatbitEndpointsEditableS > 0;
+  }
+
+  private static readonly ENDPOINT_KEYS = [
+    'heatbitApiUrl', 'heatbitMetricsPath', 'heatbitPoolConfigPath', 'heatbitWsUrl', 'heatbitMqttHost', 'heatbitMqttPort',
+    'heatbitMqttTelemetryTopic', 'heatbitMqttCommandsTopic',
+  ];
+
   ngOnInit(): void {
     this.api.heatbitEndpoints(this.uri).subscribe({
       next: e => { this.endpoints = e; this.buildForm(e); },
@@ -137,6 +172,10 @@ export class HeatbitSettingsComponent implements OnInit {
       heatbitMqtt: [this.info?.heatbitMqtt !== 0],
       heatbitPoolSync: [this.info?.heatbitPoolSync !== 0],
     });
+    if (!this.endpointsEditable) {
+      // The device refuses changes now: show the values read-only.
+      for (const k of HeatbitSettingsComponent.ENDPOINT_KEYS) this.form.get(k)?.disable();
+    }
   }
 
   clear(): void {

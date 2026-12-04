@@ -477,6 +477,85 @@ static void test_thermal_floor(void)
     th_init(&f, 400);
     th_run(&f, 600, 70.0f, 70.0f);
     CHECK(f.steps == 0 && f.floors == 1 && th_eff(&f) == 400.0f && f.t.at_floor);
+    // Cooled down: the floor flag clears even though no cap of its own was
+    // set (it used to stay set forever), so the next hot spell logs again.
+    th_run(&f, 5, 50.0f, 50.0f);
+    CHECK(!f.t.at_floor);
+    th_run(&f, 11, 70.0f, 70.0f);
+    CHECK(f.floors == 2 && f.t.at_floor);
+    // The fuse limiter at the floor (eff 400) with a higher setting: same.
+    th_sim_t g;
+    th_init(&g, 600);
+    g.eff = 400.0f;
+    th_run(&g, 11, 70.0f, 70.0f);
+    CHECK(g.floors == 1 && g.t.at_floor && g.t.cap_mhz == 0.0f);
+    th_run(&g, 2, 50.0f, 50.0f);
+    CHECK(!g.t.at_floor);
+}
+
+// ---------------------------------------------------------------------------
+// Review fixes: ramp steps, preset write order, overheat recovery, PWM gaps
+// ---------------------------------------------------------------------------
+static void test_ramp_and_order(void)
+{
+    // One 25 MHz step per power management loop, both directions.
+    CHECK(bitair_ramp_next_mhz(600, 1200, BITAIR_RAMP_STEP_MHZ) == 625.0f);
+    CHECK(bitair_ramp_next_mhz(675, 525, BITAIR_RAMP_STEP_MHZ) == 650.0f);
+    CHECK(bitair_ramp_next_mhz(600, 610, BITAIR_RAMP_STEP_MHZ) == 610.0f);
+    CHECK(bitair_ramp_next_mhz(600, 600, BITAIR_RAMP_STEP_MHZ) == 600.0f);
+    CHECK(bitair_ramp_next_mhz(0, 600, BITAIR_RAMP_STEP_MHZ) == 600.0f);   // first set: no previous value
+    int loops = 0;
+    for (float f = 600; f != 1200.0f && loops < 100; loops++) f = bitair_ramp_next_mhz(f, 1200, BITAIR_RAMP_STEP_MHZ);
+    CHECK(loops == 24);
+    // Preset switch: frequency first only on the way down.
+    CHECK(bitair_preset_freq_first(675, 600));     // Max -> Stock
+    CHECK(bitair_preset_freq_first(675, 525));     // Max -> Quiet
+    CHECK(!bitair_preset_freq_first(525, 600));    // Quiet -> Stock
+    CHECK(!bitair_preset_freq_first(600, 600));
+    // Overheat recovery: Quiet, never upstream's -100 MHz / -100 mV.
+    float f;
+    uint16_t mv;
+    CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(bitair_overheat_recovery_setting(675, 1225, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(bitair_overheat_recovery_setting(600, 1200, &f, &mv) && f == 525.0f && mv == 1150);
+    // a second event at Quiet changes nothing (upstream: 425 MHz / 1050 mV, then 950 mV)
+    CHECK(!bitair_overheat_recovery_setting(525, 1150, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(!bitair_overheat_recovery_setting(450, 1100, &f, &mv) && f == 450.0f && mv == 1100);
+    CHECK(bitair_overheat_recovery_setting(NAN, 1150, &f, &mv) && f == 525.0f);
+    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
+    CHECK(q && q->frequency_mhz == 525 && q->core_voltage_mv == 1150);
+}
+
+static void test_edges_consistent(void)
+{
+    uint32_t t[96];
+    uint8_t lvl[96];
+    float duty, period;
+    // A clean 20 kHz capture at 45 % (Light) passes.
+    int n = synth(t, lvl, 96, 50.0f, 45.0f, 0xFFFFF000u);
+    CHECK(bitair_edges_consistent(t, n));
+    // A flash write stalls the ISR for 1 ms in the middle: one long interval.
+    // The duty would read as off or auto, so the capture is discarded.
+    n = synth(t, lvl, 40, 50.0f, 45.0f, 1000);
+    for (int i = 20; i < n; i++) t[i] += 1000 * 240;
+    CHECK(bitair_duty_from_edges(t, lvl, n, 240, &duty, &period));
+    CHECK(bitair_classify_duty(duty) != BITAIR_FAN_SILENT);
+    CHECK(!bitair_edges_consistent(t, n));
+    // A 100 us gap (two periods plus) is enough.
+    n = synth(t, lvl, 40, 50.0f, 45.0f, 1000);
+    for (int i = 21; i < n; i++) t[i] += 110 * 240;
+    CHECK(!bitair_edges_consistent(t, n));
+    // Slight jitter is fine.
+    n = synth(t, lvl, 40, 50.0f, 45.0f, 1000);
+    for (int i = 10; i < n; i++) t[i] += 5 * 240;
+    CHECK(bitair_edges_consistent(t, n));
+    // Every duty from 10 to 90 % passes when clean.
+    for (int d = 10; d <= 90; d += 5) {
+        n = synth(t, lvl, 96, 50.0f, (float)d, 7);
+        CHECK(bitair_edges_consistent(t, n));
+    }
+    CHECK(bitair_edges_consistent(t, 2));
+    CHECK(bitair_edges_consistent(NULL, 0));
 }
 
 static void test_thermal_recovery(void)
@@ -778,6 +857,33 @@ static void test_off_cooldown_limits(void)
     CHECK(offdev_run_until_stopped(&d, 400) == 180);
     CHECK(d.reg == 0);
 
+    // Regulator still hot at 3 min (it can't cool here): the fan keeps going
+    // until it reads under 50 C, at most 15 min (it used to stop at 180 s).
+    offdev_init(&d, BITAIR_FAN_TURBO);
+    d.chip = 49.9f;
+    d.vr = 75.0f;
+    offdev_tick(&d);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    int hot = offdev_run_until_stopped(&d, 2000);
+    // 75 C -> 50 C at 0.1 C/s while idle = about 250 s, past the 180 s mark
+    CHECK(hot > 180 && hot < 300);
+    CHECK(d.off.last_vr < BITAIR_OFF_VR_COOL_C);
+    // A regulator that never cools: stop at the 15 min hard limit.
+    offdev_init(&d, BITAIR_FAN_TURBO);
+    d.vr = 100.0f;
+    offdev_tick(&d);
+    d.mode = BITAIR_FAN_OFF;
+    offdev_tick(&d);
+    int never = -1;
+    for (int i = 1; i <= 3000; i++) {
+        d.vr = 100.0f;
+        offdev_tick(&d);
+        if (d.off.phase == BITAIR_OFF_STOPPED) { never = i; break; }
+    }
+    CHECK(never == 900);    // 15 min after entering Off
+    CHECK(d.reg == 0);
+
     // Regulator at 55 C: cools 0.1 C/s while idle, under 50 C after ~51 s
     offdev_init(&d, BITAIR_FAN_SILENT);
     d.vr = 55.0f;
@@ -946,6 +1052,8 @@ int main(void)
     test_off_button();
     test_off_overheat();
     test_off_pause_ownership();
+    test_ramp_and_order();
+    test_edges_consistent();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

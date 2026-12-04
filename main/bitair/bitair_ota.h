@@ -16,6 +16,15 @@
 
 typedef struct GlobalState GlobalState;
 
+// First thing in app_main, before NVS: the RTC-memory early-boot guard of an
+// update trial. May switch back to the previous slot and restart.
+void bitair_ota_early_boot_guard(void);
+
+// POST /api/system/boot on Bitair: only a verified Heatbit stock image, a
+// verified build of this firmware, or the running slot. *msg explains a refusal.
+#include "esp_partition.h"
+bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len);
+
 // Early in app_main, right after NVS init: trial bookkeeping for this boot.
 // May switch back to the previous slot and restart (crash loop).
 void bitair_ota_boot_check(void);

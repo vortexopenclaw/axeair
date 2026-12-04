@@ -8,9 +8,10 @@
 // Advanced: Heatbit app link, or PATCH /api/system). The reported firmware
 // version is empty, which reports the real firmware version.
 //
-// Private builds: an untracked sdkconfig.defaults.heatbit may pre-seed the
-// Kconfig values below. They only act as defaults: a value stored in NVS
-// always wins.
+// Private builds: an untracked sdkconfig.defaults.heatbit may set the Kconfig
+// values below. The app link then uses them only (heatbit_cloud.c): NVS values
+// are ignored and PATCH refuses changes, so no LAN client can redirect the
+// identity. Public builds accept endpoint changes only right after a power-on.
 
 #include "sdkconfig.h"
 

@@ -69,12 +69,15 @@
 // the voltage, it never raises it.
 #define BITAIR_LIM_FALLBACK_MHZ         600.0f
 #define BITAIR_LIM_FALLBACK_MV          1150
+// Input current assumed when the regulator reads above its plausible range.
+#define BITAIR_LIM_OVER_RANGE_A         9.9f
 
 // ---------------------------------------------------------------------------
 // Estimator
 // ---------------------------------------------------------------------------
 typedef struct {
     bool valid;
+    bool over_range;     // invalid because VOUT or IOUT read above the plausible range: the limiter trips
     bool vbus_assumed;   // VBUS reading missing: divided by BITAIR_VBUS_FALLBACK_V
     float core_w;        // VOUT * IOUT
     float input_w;
@@ -90,6 +93,30 @@ bool bitair_input_estimate(float vout_v, float iout_a, float vin_v, float vbus_v
                            bitair_input_est_t *out);
 
 float bitair_input_w_from_core(float core_w);
+
+// Readings are only fresh when the power management loop refreshed them. A
+// long blocking step there (ASIC init, a frequency ramp) freezes the values
+// the limiter samples. The loop bumps a sequence number after every refresh.
+// A sample whose sequence number hasn't changed for longer than max_age_us is
+// stale and counts as an invalid estimate.
+#define BITAIR_SAMPLE_MAX_AGE_US (1500LL * 1000)
+typedef struct {
+    uint32_t seq;
+    int64_t changed_us;
+    bool started;
+} bitair_sample_age_t;
+bool bitair_sample_fresh(bitair_sample_age_t *a, uint32_t seq, int64_t now_us, int64_t max_age_us);
+
+// Accepted range for the frequency and core voltage settings on a Bitair
+// (PATCH /api/system). The caps below clamp stored values to it as well.
+// 1.0 V is the regulator minimum. 1400 mV keeps the core estimate well inside
+// the estimator's plausible range, so an overcurrent is never mistaken for a
+// sensor fault.
+#define BITAIR_FREQ_MIN_MHZ    400
+#define BITAIR_FREQ_MAX_MHZ    800
+#define BITAIR_CORE_MV_MIN     1000
+#define BITAIR_CORE_MV_MAX     1400
+bool bitair_core_setting_valid(int frequency_mhz, int core_voltage_mv);
 float bitair_input_a_from_core(float core_w, float vbus_v);
 
 // Core power scaled from a reference point with P ~ f * V^2.
@@ -174,6 +201,7 @@ typedef struct {
     float req_mhz;             // requested frequency (manual setting or preset)
     uint16_t req_mv;           // requested core voltage
     bool est_valid;
+    bool est_over_range;       // invalid because the readings were too high: handled as above the trip level
     float input_a;             // raw estimate
     float core_power_w;        // power as AxeOS reports it (for ocPowerLimit)
 } bitair_lim_in_t;

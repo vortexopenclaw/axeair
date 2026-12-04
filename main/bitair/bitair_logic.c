@@ -192,6 +192,22 @@ bool bitair_duty_from_edges(const uint32_t *t, const uint8_t *lvl, int n, uint32
     return true;
 }
 
+bool bitair_edges_consistent(const uint32_t *t, int n)
+{
+    if (t == NULL || n < 3) return true;
+    uint32_t min_period = UINT32_MAX;
+    for (int i = 0; i + 2 < n; i++) {
+        uint32_t p = t[i + 2] - t[i];   // one high plus one low interval
+        if (p < min_period) min_period = p;
+    }
+    if (min_period == 0 || min_period == UINT32_MAX) return true;
+    uint64_t max_gap = 2ULL * min_period;
+    for (int i = 0; i + 1 < n; i++) {
+        if ((uint64_t)(t[i + 1] - t[i]) > max_gap) return false;
+    }
+    return true;
+}
+
 void bitair_input_debounce_init(bitair_input_debounce_t *d)
 {
     d->candidate = BITAIR_FAN_UNKNOWN;
@@ -421,6 +437,35 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv)
     return BITAIR_PRESET_CUSTOM;
 }
 
+bool bitair_preset_freq_first(float current_mhz, float new_mhz)
+{
+    return new_mhz < current_mhz;
+}
+
+bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, uint16_t *out_mv)
+{
+    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
+    float f = mhz;
+    uint16_t v = mv;
+    if (q != NULL && (!(mhz > 0.0f) || mhz > (float)q->frequency_mhz)) {
+        // Above Quiet (or garbage): the whole Quiet point, its voltage too.
+        f = (float)q->frequency_mhz;
+        v = q->core_voltage_mv;
+    }
+    if (out_mhz) *out_mhz = f;
+    if (out_mv) *out_mv = v;
+    return f != mhz || v != mv;
+}
+
+float bitair_ramp_next_mhz(float current_mhz, float target_mhz, float max_step_mhz)
+{
+    if (!(max_step_mhz > 0.0f) || !(current_mhz > 0.0f)) return target_mhz;
+    float d = target_mhz - current_mhz;
+    if (d > max_step_mhz) return current_mhz + max_step_mhz;
+    if (d < -max_step_mhz) return current_mhz - max_step_mhz;
+    return target_mhz;
+}
+
 const char *bitair_step_reason_name(bitair_step_reason_t reason)
 {
     switch (reason) {
@@ -572,7 +617,12 @@ bitair_thermal_event_t bitair_thermal_update(bitair_thermal_t *t, const bitair_t
     }
 
     t->over_since_us = 0;
-    if (t->cap_mhz <= 0.0f) return BITAIR_THERMAL_EV_NONE;
+    if (t->cap_mhz <= 0.0f) {
+        // A floor hold without a cap of our own (the fuse limiter was at the
+        // floor) ends once nothing is over a limit.
+        t->at_floor = false;
+        return BITAIR_THERMAL_EV_NONE;
+    }
 
     bool cool = temp_valid(in->chip_temp) && in->chip_temp < chip_limit - BITAIR_STEP_RECOVER_MARGIN_C &&
                 (!temp_valid(in->vr_temp) || in->vr_temp < BITAIR_STEP_VR_TEMP_C - BITAIR_STEP_RECOVER_MARGIN_C) &&
@@ -673,7 +723,11 @@ bitair_off_action_t bitair_off_update(bitair_off_t *s, const bitair_off_in_t *in
         bool chip_ok = !(s->last_chip > 0.0f) || s->last_chip < BITAIR_OFF_CHIP_COOL_C;
         bool vr_ok = !(s->last_vr > 0.0f) || s->last_vr < BITAIR_OFF_VR_COOL_C;
         bool cooled = elapsed >= BITAIR_OFF_MIN_COOL_US && !in->asic_hashing && chip_ok && vr_ok;
-        if (cooled || elapsed >= BITAIR_OFF_MAX_COOL_US) {
+        // After 3 min the chip counts as cool (its diode is unreadable), but
+        // the fan keeps going while the regulator still reads hot, up to the
+        // hard limit.
+        bool chip_timeout = elapsed >= BITAIR_OFF_MAX_COOL_US && !in->asic_hashing && vr_ok;
+        if (cooled || chip_timeout || elapsed >= BITAIR_OFF_VR_MAX_COOL_US) {
             s->phase = BITAIR_OFF_STOPPED;
             ev = BITAIR_OFF_EV_COOLED;
         }

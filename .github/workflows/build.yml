@@ -53,6 +53,11 @@ jobs:
           git rev-parse -q --verify "refs/tags/$base" >/dev/null || \
             git fetch --no-tags "$UPSTREAM_REPO" "refs/tags/$base:refs/tags/$base"
 
+      - name: Cap call sites
+        # New callers of VCORE_set_voltage / ASIC_set_frequency could bypass
+        # the Bitair fuse and thermal caps: a person reviews them first.
+        run: bash tools/check_cap_callsites.sh
+
       - name: Privacy check
         env:
           PRIVACY_PATTERNS: ${{ secrets.PRIVACY_PATTERNS }}
@@ -148,8 +153,19 @@ jobs:
             echo "Provided as is, without support. Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project."
             echo "Source: the tagged commit and the attached source archive (GPL-3.0)."
           } > notes.md
+          # Releases from the automatic upstream sync (tag message says so) are
+          # pre-releases until a person promotes them (MAINTAINING.md). The
+          # update check on the device only offers full releases.
+          pre=""
+          if git for-each-ref --format='%(contents)' "refs/tags/$TAG" | grep -q 'automated upstream sync'; then
+            pre="--prerelease"
+            {
+              echo
+              echo "Built by the automatic upstream sync, not reviewed yet. Pre-release until promoted."
+            } >> notes.md
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag $pre
           fi

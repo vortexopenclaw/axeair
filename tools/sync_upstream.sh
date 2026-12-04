@@ -66,7 +66,7 @@ for c in "${COMMITS[@]}"; do
             left+=("$f")
         fi
     done < <(git diff --name-only --diff-filter=U)
-    if [ ${#left[@]:-0} -gt 0 ] 2>/dev/null && [ -n "${left[*]:-}" ]; then
+    if [ "${#left[@]}" -gt 0 ]; then
         printf '%s\n' "${left[@]}" > sync-conflicts.txt
         echo "conflicts in commit $(git log -1 --format='%h %s' "$c"):" >&2
         printf '  %s\n' "${left[@]}" >&2

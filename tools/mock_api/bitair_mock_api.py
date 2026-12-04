@@ -264,7 +264,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(dict(OTA, slots=OTA_SLOTS))
             if what == "heatbit":
                 return self.send_json(dict(st.endpoints, heatbitConfigured=st.info.get("heatbitConfigured", 0),
-                                           heatbitMqttConfigured=st.info.get("heatbitMqttConfigured", 0)))
+                                           heatbitMqttConfigured=st.info.get("heatbitMqttConfigured", 0),
+                                           heatbitEndpointsFixed=0, heatbitEndpointsEditableS=600))
         if path.startswith("/api/theme"):
             return self.send_json({"colorScheme": "dark", "primaryColor": "#F80421"})
         self.send_json({"error": "not found"}, 404)

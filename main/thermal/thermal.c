@@ -118,12 +118,26 @@ uint16_t Thermal_get_fan2_speed(DeviceConfig * DEVICE_CONFIG)
 }
 
 static int64_t bitair_asic_up_since_us = 0;
+static bool bitair_asic_was_up = false;
+
+void Thermal_reset_diode_grace(void)
+{
+    bitair_asic_up_since_us = 0;
+    bitair_asic_was_up = false;
+}
 
 float Thermal_get_chip_temp(GlobalState * GLOBAL_STATE)
 {
     if (!GLOBAL_STATE->ASIC_initalized) {
-        bitair_asic_up_since_us = 0;
+        Thermal_reset_diode_grace();
         return -1;
+    }
+    // Re-arm the diode grace on every ASIC start. Callers like the overheat
+    // cool-down loop never read the chip while it's down, so the reset above
+    // alone can miss a stop and start.
+    if (!bitair_asic_was_up) {
+        bitair_asic_was_up = true;
+        bitair_asic_up_since_us = 0;
     }
 
     if (GLOBAL_STATE->DEVICE_CONFIG.EMC2101) {
