@@ -286,8 +286,8 @@ float bitair_thermal_effective_mhz(const bitair_thermal_t *t, float req_mhz);
 // While capped: the measured voltage curve at the capped frequency, never above
 // the user's voltage. Otherwise req_mv.
 uint16_t bitair_thermal_effective_mv(const bitair_thermal_t *t, float req_mhz, uint16_t req_mv);
-// Measured voltage curve (525/1150, 600/1150, 650/1200, 675/1225), linear in
-// between, 1150 mV below 600 MHz, rounded to 5 mV.
+// Measured voltage curve (525/1150, 600/1200, 650/1200, 675/1225), linear in
+// between, 1150 mV at 525 MHz and below, rounded to 5 mV.
 uint16_t bitair_curve_mv(float mhz);
 const char *bitair_thermal_event_name(bitair_thermal_event_t ev);
 

@@ -385,8 +385,10 @@ static bool temp_valid(float t)
 // ---------------------------------------------------------------------------
 // Gradual thermal step-down (see bitair_logic.h)
 // ---------------------------------------------------------------------------
+// Measured on one unit: 600 MHz needs 1200 mV for clean hashing (1150 mV gave
+// 10-35 % ASIC errors or a dead hash domain, 1175 mV about 2.5 % errors).
 static const struct { float mhz; float mv; } CURVE[] = {
-    {525.0f, 1150.0f}, {600.0f, 1150.0f}, {650.0f, 1200.0f}, {675.0f, 1225.0f},
+    {525.0f, 1150.0f}, {600.0f, 1200.0f}, {650.0f, 1200.0f}, {675.0f, 1225.0f},
 };
 #define CURVE_N ((int)(sizeof(CURVE) / sizeof(CURVE[0])))
 

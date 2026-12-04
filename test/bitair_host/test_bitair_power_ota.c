@@ -281,7 +281,7 @@ static void test_limiter_with_thermal(void)
     CHECK(th.cap_mhz == 625.0f);
     CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 625.0f);
     CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "chip-temp") == 0);
-    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == 1175);
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == 1200);
     // The fuse limiter releases fully (current well below): still 625 from the thermal cap.
     sim_run(&s, 200 * S, true, 1.5f);
     CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 700.0f);

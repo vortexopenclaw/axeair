@@ -53,8 +53,9 @@ setting: it is a runtime cap, like the input power limiter.
 
 - **Step down.** When the chip is at the **chip temp limit** (67 °C by default) or the voltage regulator at 80 °C,
   for 10 seconds in a row, the frequency drops 25 MHz. The core voltage follows the measured curve for the new
-  frequency (525 MHz / 1150 mV, 600 / 1150, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV),
-  never above your own voltage.
+  frequency (525 MHz / 1150 mV, 600 / 1200, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV),
+  never above your own voltage. On the test unit 600 MHz at 1150 mV gave 10 to 35 % ASIC errors, or one of the four
+  hash domains stopped, while 1175 mV gave about 2.5 % and 1200 mV under 1 %, so the curve uses 1200 mV at 600 MHz.
 - **Again if needed.** Every 60 seconds it checks again and drops another 25 MHz if still over.
 - **Floor.** It stops at 400 MHz. If the chip is still too hot there, the upstream overheat protection (chip 75 °C,
   regulator 105 °C) is the last resort, as before.
@@ -104,6 +105,29 @@ One Bitair, purifier fan on Light unless the preset sets a higher minimum, 3 min
 525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, so Quiet uses 1150 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
 
 The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. Each preset sets a minimum fan mode for that reason.
+
+## Long runs on each fan mode
+
+One unit, case closed, HEPA in, room about 27 °C, steady state (last 5 minutes of 20 to 45 minute runs). Hashrate is
+the 10-minute average. Input is the firmware estimate.
+
+| Setting | Fan | Chip | Regulator | Hashrate | Core power | Input (est.) |
+|---|---|---|---|---|---|---|
+| 600 MHz / 1150 mV | Light | 45.6 °C | 55 °C | see note | 14.8 W | 1.40 A |
+| 600 MHz / 1150 mV | Medium | 40.0 °C | 48 °C | 1.14 TH/s (28 % ASIC errors) | 13.8 W | 1.31 A |
+| 600 MHz / 1150 mV | Turbo | 38.5 °C | 45 °C | 1.11 TH/s (36 % ASIC errors) | 13.7 W | 1.30 A |
+| 650 MHz / 1200 mV | Light | 50.1 °C | 59 °C | 1.32 TH/s | 17.2 W | 1.60 A |
+| 650 MHz / 1200 mV | Medium | 44.8 °C | 53 °C | 1.32 TH/s | 16.6 W | 1.56 A |
+| 650 MHz / 1200 mV | Turbo | 42.6 °C | 50 °C | 1.31 TH/s | 16.4 W | 1.55 A |
+| 675 MHz / 1225 mV | Light | 53.0 °C | 63 °C | 1.38 TH/s | 18.9 W | 1.76 A |
+| 675 MHz / 1225 mV | Medium | 47.1 °C | 56 °C | 1.38 TH/s | 18.2 W | 1.70 A |
+| 675 MHz / 1225 mV | Turbo | 44.8 °C | 53 °C | 1.37 TH/s | 18.0 W | 1.67 A |
+
+- Light is enough for every preset here: even Max settles 14 °C below the chip limit and 17 °C below the regulator
+  limit. A hotter room raises these about one for one.
+- 600 MHz at 1150 mV is marginal on this unit. The colder the chip, the more ASIC errors (10 % on Light, 28 % on
+  Medium, 36 % on Turbo), and after a restart one of the four hash domains can stop altogether. At 1175 mV errors were
+  about 2.5 %, at 1200 mV under 1 % with the full 1.22 TH/s. The 600 MHz Light row above ran with one domain stopped.
 
 ## Wall power
 

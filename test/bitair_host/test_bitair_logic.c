@@ -323,10 +323,11 @@ static void test_curve(void)
 {
     CHECK(bitair_curve_mv(400) == 1150);
     CHECK(bitair_curve_mv(525) == 1150);
-    CHECK(bitair_curve_mv(575) == 1150);
-    CHECK(bitair_curve_mv(600) == 1150);
-    CHECK(bitair_curve_mv(612.5f) == 1165);   // 1162.5 rounds to 1165
-    CHECK(bitair_curve_mv(625) == 1175);
+    CHECK(bitair_curve_mv(550) == 1165);      // 1166.7 rounds to 1165
+    CHECK(bitair_curve_mv(575) == 1185);      // 1183.3 rounds to 1185
+    CHECK(bitair_curve_mv(600) == 1200);      // 1150 mV was not clean at 600 MHz
+    CHECK(bitair_curve_mv(612.5f) == 1200);
+    CHECK(bitair_curve_mv(625) == 1200);
     CHECK(bitair_curve_mv(650) == 1200);
     CHECK(bitair_curve_mv(662.5f) == 1215);
     CHECK(bitair_curve_mv(675) == 1225);
@@ -363,7 +364,8 @@ static void test_thermal_step_down(void)
     CHECK(s.steps == 1);
     th_run(&s, 3, 68.0f, 70.0f);
     CHECK(s.steps == 2 && th_eff(&s) == 625.0f);
-    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1175);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1200);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1175) == 1175);
     // A short dip below the limit restarts the 10 s hold.
     th_run(&s, 30, 66.0f, 70.0f);
     th_run(&s, 31, 66.0f, 70.0f);
