@@ -14,6 +14,10 @@ this project's releases, and an optional link to the official Heatbit phone app.
 > Heatbit update. A Heatbit production update can permanently burn an eFuse HMAC key and encrypt the identity data in
 > NVS. eFuses can't be reset, so after that AxeAir can't run on the unit again. See [docs/chip-lock.md](docs/chip-lock.md).
 
+![AxeAir dashboard with the air strip, fan modes, and mining stats](docs/images/dashboard.png)
+
+![AxeAir Air page with air quality, purifier controls, and HEPA filter life](docs/images/air.png)
+
 ## What it adds
 
 - **Air page** (Bitair only, in the menu): indoor status (Good, Moderate, Fair, or Poor), CO₂ and TVOC with rating
