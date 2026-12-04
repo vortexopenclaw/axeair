@@ -206,10 +206,17 @@ typedef struct {
 #define BITAIR_AXEOS_POWER_OFFSET_W 5.0f
 #define BITAIR_PRESET_MARGIN 1.10f
 
-#define BITAIR_STEP_CHIP_TEMP_C   67.0f
+// Gradual thermal step-down (docs/power-safety.md, docs/overclock-presets.md)
+#define BITAIR_STEP_CHIP_TEMP_C   67.0f   // default chip limit (ocChipLimitC)
+#define BITAIR_STEP_CHIP_MIN_C    45.0f   // ocChipLimitC can only be lowered, down to this
 #define BITAIR_STEP_VR_TEMP_C     80.0f
-#define BITAIR_STEP_HOLD_US       (10LL * 1000 * 1000)
-#define BITAIR_STEP_COOLDOWN_US   (60LL * 1000 * 1000)
+#define BITAIR_STEP_RECOVER_MARGIN_C 5.0f // recover below chip limit - 5 C and VR 75 C
+#define BITAIR_STEP_POWER_MARGIN_W   1.0f // and core power below ocPowerLimit - 1 W
+#define BITAIR_STEP_MHZ           25.0f
+#define BITAIR_STEP_FLOOR_MHZ     400.0f
+#define BITAIR_STEP_HOLD_US       (10LL * 1000 * 1000)       // over a limit this long before the first step
+#define BITAIR_STEP_RECHECK_US    (60LL * 1000 * 1000)       // then one more step per minute while over
+#define BITAIR_STEP_RECOVER_US    (5LL * 60 * 1000 * 1000)   // one step back up per 5 min below
 
 const bitair_preset_t *bitair_preset_get(int index);
 // Index of a preset id, BITAIR_PRESET_CUSTOM for "custom", -2 for unknown.
@@ -225,20 +232,64 @@ typedef enum {
     BITAIR_STEP_POWER,
 } bitair_step_reason_t;
 
-typedef struct {
-    int64_t over_since_us;   // 0 = not over a limit
-    int64_t last_step_us;    // 0 = never stepped
-} bitair_stepdown_t;
-
 const char *bitair_step_reason_name(bitair_step_reason_t reason);
 
-// Evaluates the auto step-down for the active preset. Returns the index of the
-// next lower preset when a limit (chip >= 67 C, VR >= 80 C, or power above
-// power_limit_w) has held for BITAIR_STEP_HOLD_US and no step happened in the
-// last BITAIR_STEP_COOLDOWN_US. Returns -1 otherwise (also for custom and for
-// the lowest preset). Invalid temperatures (<= 0 or >= 127) are ignored.
-int bitair_stepdown_eval(bitair_stepdown_t *st, int preset_index, float chip_temp, float vr_temp, float power_w,
-                         float power_limit_w, int64_t now_us, bitair_step_reason_t *reason);
+// Gradual thermal step-down. A runtime frequency cap (never written to NVS),
+// for presets and manual settings alike:
+//  - chip >= the chip limit (67 C, or lower via ocChipLimitC) or VR >= 80 C for
+//    10 s: cap = current effective frequency - 25 MHz,
+//  - still over 60 s after the last change: another 25 MHz, down to 400 MHz.
+//    Still over at 400 MHz: the cap holds and the stock overheat protection
+//    (chip 75 C / VR 105 C) remains the last resort,
+//  - 5 min below chip limit - 5 C, VR 75 C and core power limit - 1 W: the cap
+//    rises 25 MHz, again every 5 min, until it reaches the user's setting.
+// Core power above ocPowerLimit is handled by the fuse limiter (bitair_power.c),
+// which already steps 25 MHz at a time. The effective frequency is the lowest
+// of both caps; the thermal cap steps down from that effective frequency.
+typedef enum {
+    BITAIR_THERMAL_EV_NONE = 0,
+    BITAIR_THERMAL_EV_STEP,      // cap lowered 25 MHz
+    BITAIR_THERMAL_EV_FLOOR,     // over a limit at the 400 MHz floor
+    BITAIR_THERMAL_EV_RELEASE,   // cap raised 25 MHz (or removed)
+    BITAIR_THERMAL_EV_CLEARED,   // cap removed (disabled, or the setting is now below the cap)
+} bitair_thermal_event_t;
+
+typedef struct bitair_thermal_s {
+    float cap_mhz;               // 0 = no cap
+    bitair_step_reason_t reason; // why the cap was last lowered
+    bool at_floor;
+    int64_t over_since_us;
+    int64_t below_since_us;
+    int64_t last_change_us;
+    uint32_t steps;
+    uint32_t releases;
+} bitair_thermal_t;
+
+typedef struct {
+    int64_t now_us;
+    bool enabled;                // ocAutoStepDown
+    bool running;                // ASIC hashing, not paused
+    float req_mhz;               // the user's setting (manual or preset)
+    float eff_mhz;               // effective frequency from the other caps (fuse limiter), <= req_mhz
+    float chip_temp;
+    float vr_temp;
+    float chip_limit_c;          // ocChipLimitC, clamped to 45..67
+    float core_power_w;
+    float power_limit_w;         // ocPowerLimit, 0 = none (only gates recovery)
+} bitair_thermal_in_t;
+
+void bitair_thermal_init(bitair_thermal_t *t);
+bitair_thermal_event_t bitair_thermal_update(bitair_thermal_t *t, const bitair_thermal_in_t *in);
+float bitair_thermal_chip_limit(float requested_c);
+// min(req, cap)
+float bitair_thermal_effective_mhz(const bitair_thermal_t *t, float req_mhz);
+// While capped: the measured voltage curve at the capped frequency, never above
+// the user's voltage. Otherwise req_mv.
+uint16_t bitair_thermal_effective_mv(const bitair_thermal_t *t, float req_mhz, uint16_t req_mv);
+// Measured voltage curve (525/1150, 600/1150, 650/1200, 675/1225), linear in
+// between, 1150 mV below 600 MHz, rounded to 5 mV.
+uint16_t bitair_curve_mv(float mhz);
+const char *bitair_thermal_event_name(bitair_thermal_event_t ev);
 
 // ---------------------------------------------------------------------------
 // Indoor air quality (thresholds of the stock firmware)

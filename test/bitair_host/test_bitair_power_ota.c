@@ -249,6 +249,53 @@ static void test_limiter_core_power(void)
     CHECK(s.l.last_why == BITAIR_LIM_WHY_CORE_POWER);
 }
 
+// The fuse limiter and the thermal step-down together: the lowest cap wins,
+// each one keeps its own timers, and neither writes the setting.
+static void test_limiter_with_thermal(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 700, 1250);
+    bitair_thermal_t th;
+    bitair_thermal_init(&th);
+    sim_run(&s, 31 * S, true, 1.5f);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 700.0f);
+    CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "none") == 0);
+    // Input current over the limit: the fuse limiter caps at 675, then 650.
+    sim_run(&s, 8 * S, true, 2.1f);
+    sim_run(&s, 9 * S, true, 2.1f);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 650.0f);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 650.0f);
+    CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "input-current") == 0);
+    // The fuse limiter does not touch the voltage.
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == 1250);
+    // Now the chip is hot as well: the thermal cap steps from the effective 650.
+    int64_t t0 = s.t;
+    for (int i = 0; i <= 11; i++) {
+        bitair_thermal_in_t in = {
+            .now_us = t0 + i * S, .enabled = true, .running = true, .req_mhz = 700,
+            .eff_mhz = bitair_limiter_effective_mhz(&s.l, 700), .chip_temp = 68.0f, .vr_temp = 60.0f,
+            .chip_limit_c = 67.0f, .core_power_w = 18.0f, .power_limit_w = 28.0f,
+        };
+        bitair_thermal_update(&th, &in);
+    }
+    CHECK(th.cap_mhz == 625.0f);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 625.0f);
+    CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "chip-temp") == 0);
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == 1175);
+    // The fuse limiter releases fully (current well below): still 625 from the thermal cap.
+    sim_run(&s, 200 * S, true, 1.5f);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 700.0f);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 625.0f);
+    // A hard trip caps at Quiet: the trip wins and the voltage drops to the trip voltage.
+    sim_run(&s, 3 * S, true, 2.7f);
+    CHECK(s.l.trip_active);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == BITAIR_LIM_TRIP_MHZ);
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == BITAIR_LIM_TRIP_MV);
+    CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "trip") == 0);
+    // Without a thermal state the combined helpers equal the fuse limiter alone.
+    CHECK(bitair_caps_effective_mhz(&s.l, NULL, 700) == bitair_limiter_effective_mhz(&s.l, 700));
+}
+
 static void test_limiter_hard_trip(void)
 {
     sim_t s;
@@ -564,6 +611,7 @@ int main(void)
     test_limiter_sustained();
     test_limiter_manual_over_limit();
     test_limiter_core_power();
+    test_limiter_with_thermal();
     test_limiter_hard_trip();
     test_limiter_trip_latch();
     test_limiter_sensor_failure();

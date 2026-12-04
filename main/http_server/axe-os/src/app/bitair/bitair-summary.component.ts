@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { PurifierControlComponent } from './purifier-control.component';
 import { QualityPillComponent } from './quality-pill.component';
-import { BitairInfo, airQuality, formatRoomTemp, limiterAlert, purifierOffDetail, purifierOffLabel } from './bitair.models';
+import { BitairInfo, airQuality, formatRoomTemp, frequencyLimitLabel, limiterAlert, purifierOffDetail, purifierOffLabel } from './bitair.models';
 
 // Compact Air strip above the dashboard grid (Bitair only). Full controls
 // live on the Air page.
@@ -33,6 +33,11 @@ import { BitairInfo, airQuality, formatRoomTemp, limiterAlert, purifierOffDetail
             <span class="text-secondary">· {{ offDetail }}</span>
           </div>
         }
+        @if (limitLabel) {
+          <a routerLink="/settings" class="flex items-center gap-2 text-sm text-yellow-500 shrink-0 no-underline" data-testid="summary-freq-limit">
+            <i class="pi pi-arrow-down"></i><span>{{ limitLabel }}</span>
+          </a>
+        }
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm shrink-0">
           <span><span class="text-secondary">CO₂</span> {{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span>
           <span><span class="text-secondary">TVOC</span> {{ (info.airTVOC ?? -1) >= 0 ? (info.airTVOC | number:'1.2-2') + ' mg/m³' : '--' }}</span>
@@ -59,6 +64,10 @@ export class BitairSummaryComponent {
 
   get roomTemp(): string {
     return formatRoomTemp(this.info);
+  }
+
+  get limitLabel(): string {
+    return frequencyLimitLabel(this.info);
   }
 
   get offLabel(): string {

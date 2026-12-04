@@ -1,4 +1,4 @@
-import { airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
+import { airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, frequencyLimitLabel, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
 
 describe('bitair.models', () => {
   it('rates indoor air with the stock firmware thresholds', () => {
@@ -68,5 +68,15 @@ describe('bitair.models', () => {
     expect(celsiusTo('f', 20)).toBe(68);
     expect(celsiusTo('c', 20)).toBe(20);
     expect(celsiusTo('f', null)).toBeNull();
+  });
+
+  it('labels a frequency limit with its reason', () => {
+    expect(frequencyLimitLabel({ frequencyLimitMhz: 625, frequencyLimitReason: 'chip-temp' } as any)).toBe('Limited to 625 MHz (chip temp)');
+    expect(frequencyLimitLabel({ frequencyLimitMhz: 650, frequencyLimitReason: 'vr-temp' } as any)).toBe('Limited to 650 MHz (regulator temp)');
+    expect(frequencyLimitLabel({ frequencyLimitMhz: 575, frequencyLimitReason: 'input-current' } as any)).toBe('Limited to 575 MHz (input current)');
+    expect(frequencyLimitLabel({ frequencyLimitMhz: 0, frequencyLimitReason: 'none' } as any)).toBe('');
+    expect(frequencyLimitLabel({ frequencyLimitMhz: 625, frequencyLimitReason: 'none' } as any)).toBe('');
+    expect(frequencyLimitLabel({} as any)).toBe('');
+    expect(frequencyLimitLabel(null)).toBe('');
   });
 });

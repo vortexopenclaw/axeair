@@ -47,16 +47,30 @@ All upstream and Bitair safety rules stay on with every preset:
 
 ## Automatic step-down
 
-With **Automatic step-down** on (default), the firmware drops to the next lower preset (Max to Performance to Stock
-to Quiet) when, for 10 seconds in a row:
+With **Automatic step-down** on (default), the firmware lowers the frequency in small steps instead of dropping a
+whole preset. It works the same for presets and for manual (Custom) settings, and it never changes your saved
+setting: it is a runtime cap, like the input power limiter.
 
-- the chip is at 67 °C or more, or
-- the voltage regulator is at 80 °C or more, or
-- core power is above the **core power limit** (default 28 W, settable from 15 to 30 W).
+- **Step down.** When the chip is at the **chip temp limit** (67 °C by default) or the voltage regulator at 80 °C,
+  for 10 seconds in a row, the frequency drops 25 MHz. The core voltage follows the measured curve for the new
+  frequency (525 MHz / 1150 mV, 600 / 1150, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV),
+  never above your own voltage.
+- **Again if needed.** Every 60 seconds it checks again and drops another 25 MHz if still over.
+- **Floor.** It stops at 400 MHz. If the chip is still too hot there, the upstream overheat protection (chip 75 °C,
+  regulator 105 °C) is the last resort, as before.
+- **Recover.** After 5 minutes with the chip below the limit minus 5 °C (62 °C by default), the regulator below
+  75 °C and core power more than 1 W under the core power limit, it goes back up 25 MHz, then again every 5 minutes,
+  until it reaches your setting. Between 62 and 67 °C it holds, so it does not bounce between two steps.
+- **Core power.** Core power above the **core power limit** (default 28 W, settable from 15 to 30 W) is handled by
+  the input power limiter, which also steps 25 MHz at a time (see [power-safety.md](power-safety.md)). The frequency
+  that runs is the lowest of both caps.
 
-After a step it waits at least 60 seconds before stepping again. Quiet is the lowest preset, and Custom settings are
-never changed by the step-down. The Settings page shows the last step-down and its reason. Invalid temperature
-readings (for example while the ASIC is unpowered) are ignored.
+The dashboard, the Air page and Settings show it as **Limited to 625 MHz (chip temp)**. A reboot clears the cap.
+Invalid temperature readings (for example while the ASIC is unpowered) are ignored. While mining is paused the cap is
+kept and the timers restart when mining resumes.
+
+**Chip temp limit** (`ocChipLimitC`) can only be lowered: 45 to 67 °C, default 67 °C. Lower it if you want the unit to
+run cooler or quieter at the cost of hashrate, or to test the step-down without real overheating.
 
 ## API
 
@@ -67,9 +81,14 @@ readings (for example while the ASIC is unpowered) are ignored.
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
 | `ocPowerLimit` | PATCH, info | core power limit in W for the step-down (15 to 30) |
 | `ocAutoStepDown` | PATCH, info | 1 = step-down on (default) |
-| `ocStepDownReason`, `ocStepDownFrom`, `ocStepDownAgeS` | info | last step-down: `chip-temp`, `vr-temp`, or `power`, the preset it left, seconds ago (-1 = none) |
+| `ocChipLimitC` | PATCH, info | chip temperature where the step-down starts, 45 to 67 °C (default 67, lower only) |
+| `ocChipRecoverC`, `ocVrLimitC` | info | recovery chip temperature (limit - 5 °C) and the regulator limit (80 °C) |
+| `thermalLimitMhz`, `thermalLimitReason` | info | the thermal cap in MHz (0 = none) and why: `chip-temp`, `vr-temp`, or `none` |
+| `thermalLimitAtFloor`, `thermalLimitSteps`, `thermalLimitReleases`, `thermalLimitAgeS` | info | at 400 MHz, steps down and up since boot, seconds since the last change (-1 = none) |
+| `frequencyLimitMhz`, `frequencyLimitReason` | info | the lowest cap in effect (thermal or input power, 0 = none) and why: `chip-temp`, `vr-temp`, `input-current`, `core-power`, `trip`, `sensor`, `none` |
+| `frequencyEffective`, `coreVoltageEffective` | info | what actually runs, after every cap |
 
-`GET /api/bitair/presets` returns the preset table and the step-down limits.
+`GET /api/bitair/presets` returns the preset table and the step-down limits and timings.
 
 ## Measured on hardware
 

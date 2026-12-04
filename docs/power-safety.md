@@ -76,7 +76,8 @@ higher than shown until it is measured** with a USB-C power meter. The limits be
 | Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1150 mV). If it is still above 2.5 A 2 s later, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
 | Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. |
 | Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip. |
-| Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. The preset step-down on chip/VR temperature stays as before. |
+| Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. |
+| Chip / regulator temperature | chip 67 °C (`ocChipLimitC`, lower only, 45 to 67), regulator 80 °C | Gradual thermal step-down: 25 MHz down after 10 s over, again every 60 s while over, floor 400 MHz. Voltage follows the measured curve at the capped frequency, never above the setting. Back up 25 MHz per 5 min below chip limit - 5 °C, regulator 75 °C and core power limit - 1 W. See [overclock-presets.md](overclock-presets.md#automatic-step-down). |
 | TPS546 current warn/fault | 35 A / 40 A | Unchanged (regulator protection). |
 | Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1150 mV) until they are valid again for 30 s. |
 | Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. |
@@ -84,6 +85,12 @@ higher than shown until it is measured** with a USB-C power meter. The limits be
 The limiter never changes your saved settings. It caps what is applied, and the UI shows both the set and the
 effective frequency (`frequency` and `frequencyEffective`). A new manual setting or preset drops the cap and the
 limiter checks the new setting from scratch.
+
+The thermal step-down is a second, independent cap. The frequency that runs is the lowest of the two
+(`frequencyEffective`), and `frequencyLimitMhz` / `frequencyLimitReason` say which one sets it. The thermal cap steps
+down from whatever frequency is running, so the two never fight: when the input limiter already holds 625 MHz and the
+chip is still too hot, the thermal cap goes to 600 MHz. The thermal cap is kept when you pick a new setting above it,
+and dropped when the new setting is at or below it. On a step down, the frequency is lowered before the voltage.
 
 ## Presets
 
@@ -116,9 +123,8 @@ at the same time.
 | 650 MHz / 1200 mV | Light | 25.69 W | 23.7 W | 1.59 A | 49.9 °C, still rising | 58 °C |
 | Stock 600 MHz / 1150 mV | Turbo | 24.78 W | 19.5 W | 1.30 A | 39 °C | 46 °C |
 | Stock 600 MHz / 1150 mV | Light | 21.81 W | 19.8 W | 1.33 A | 44 °C | 52 °C |
-<!-- PLACEHOLDER wall-power: the owner is measuring these two rows now. Replace "pending" with the readings. -->
-| Max 675 MHz / 1225 mV (repeat) | Turbo | pending | pending | pending | pending | pending |
-| Mining paused, idle | Off | pending | pending | pending | pending | pending |
+| Max 675 MHz / 1225 mV (repeat) | Turbo | 30.5 W | not recorded | not recorded | not recorded | not recorded |
+| Mining paused, idle | Off | 1.57 W | not recorded | not recorded | ASIC off | not recorded |
 
 What this shows:
 
@@ -156,7 +162,8 @@ after 3 minutes.
 `inputEstimateVbusAssumed`, `corePowerMeasured`, `inputCurrentLimit`, `inputCurrentLimitMa`,
 `inputCurrentLimitDefault`, `inputCurrentLimitSpec`, `inputCurrentLimitMax`, `inputCurrentTrip`, `inputFuseRating`,
 `powerLimiterState` (`idle`, `startup`, `ok`, `limiting`, `tripped`, `sensor-fallback`, `latched`),
-`frequencyEffective`, `coreVoltageEffective`, `powerLimiterFreqCap`, `powerLimiterPaused`, `powerLimiterStepDowns`,
+`frequencyEffective`, `coreVoltageEffective` (after every cap), `frequencyLimitMhz`, `frequencyLimitReason`,
+`thermalLimitMhz`, `thermalLimitReason`, `ocChipLimitC`, `powerLimiterFreqCap`, `powerLimiterPaused`, `powerLimiterStepDowns`,
 `powerLimiterTrips`, `powerLimiterLastEvent`, `powerLimiterLastReason`, `powerLimiterLastEventAgeS`,
 `powerLimiterHoldoffS`.
 
@@ -168,7 +175,11 @@ after 3 minutes.
 - `main/bitair/bitair_power.c`: estimator and limiter state machine, no ESP-IDF dependencies.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
-  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A.
+  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A, and the input limiter
+  together with the thermal step-down (lowest cap wins, the thermal cap steps from the limited frequency).
+- `main/bitair/bitair_logic.c` (`bitair_thermal_update`) and `test/bitair_host/test_bitair_logic.c`: thermal
+  step-down, repeat every 60 s, 400 MHz floor, recovery with hysteresis, no oscillation on a simulated chip,
+  manual settings, the lowered chip limit, pause, disable, and the voltage curve.
 
 ## On-device validation
 

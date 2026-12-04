@@ -247,7 +247,12 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             bitair_power_apply_caps(&asic_frequency, &core_voltage);
         }
 
-        if (core_voltage != last_core_voltage) {
+        // Bitair: a thermal step-down lowers frequency and voltage together.
+        // Lower the frequency first so the chip never runs the old frequency
+        // on the new, lower voltage (raising: voltage first, as before).
+        bool freq_first = GLOBAL_STATE->DEVICE_CONFIG.bitair && last_core_voltage != 0 &&
+                          core_voltage < last_core_voltage && asic_frequency < last_asic_frequency;
+        if (core_voltage != last_core_voltage && !freq_first) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
             VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
             last_core_voltage = core_voltage;
@@ -263,6 +268,12 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             ASIC_set_nonce_space(GLOBAL_STATE);
             
             last_asic_frequency = asic_frequency;
+        }
+
+        if (core_voltage != last_core_voltage) {
+            ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
+            VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
+            last_core_voltage = core_voltage;
         }
 
         // Check for changing of overheat mode

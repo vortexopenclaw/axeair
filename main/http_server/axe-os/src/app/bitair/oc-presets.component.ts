@@ -7,7 +7,7 @@ import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { TooltipDirective } from '../directives/tooltip.directive';
 import { BitairApiService } from './bitair-api.service';
-import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel } from './bitair.models';
+import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLabel } from './bitair.models';
 
 // Overclock presets for Bitair (Settings page), in the AxeOS settings row
 // layout with details in tooltips. Manual frequency and core voltage stay
@@ -60,17 +60,30 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel } from './bitair.
         </div>
         <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
           <label class="w-full md:w-2/12 font-medium">
-            <span [appTooltip]="'Drops one preset when the chip reaches ' + presets.stepDownChipTemp + ' °C, the regulator ' + presets.stepDownVrTemp + ' °C, or core power passes the limit, for 10 s.'"
-                  tooltipPosition="top" [tooltipToggle]="true">Auto Step-down <i class="pi pi-info-circle text-xs text-secondary"></i></span>
+            <span [appTooltip]="stepDownTip" tooltipPosition="top" [tooltipToggle]="true">Auto Step-down <i class="pi pi-info-circle text-xs text-secondary"></i></span>
           </label>
           <div class="w-full md:w-10/12 flex flex-wrap items-center gap-3">
             <app-checkbox inputId="ocAutoStepDown" name="ocAutoStepDown" [ngModel]="info.ocAutoStepDown === 1"
                           (ngModelChange)="save({ ocAutoStepDown: $event ? 1 : 0 }, 'Auto step-down saved')" />
-            @if ((info.ocStepDownAgeS ?? -1) >= 0) {
-              <small class="text-yellow-500" data-testid="stepdown-status">
-                Stepped down from {{ presetLabel(info.ocStepDownFrom) }} ({{ reasonLabel(info.ocStepDownReason) }}), {{ ago(info.ocStepDownAgeS) }}
-              </small>
+            @if (limitLabel) {
+              <small class="text-yellow-500" data-testid="stepdown-status">{{ limitLabel }}@if (info.thermalLimitAtFloor === 1) { · at the floor }</small>
+            } @else if ((info.thermalLimitSteps ?? 0) > 0 && (info.thermalLimitAgeS ?? -1) >= 0) {
+              <small class="text-secondary" data-testid="stepdown-last">Back to the set frequency, last change {{ ago(info.thermalLimitAgeS) }}</small>
             }
+          </div>
+        </div>
+        <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+          <label class="w-full md:w-2/12 font-medium">
+            <span [appTooltip]="chipLimitTip" tooltipPosition="top" [tooltipToggle]="true">Chip Temp Limit <i class="pi pi-info-circle text-xs text-secondary"></i></span>
+          </label>
+          <div class="w-full md:w-10/12">
+            <label class="block mb-1" data-testid="chip-limit-value">{{ chipLimit }} °C</label>
+            <div class="flex items-center gap-3">
+              <app-slider class="flex-1" [min]="presets.stepDownChipMin ?? 45" [max]="presets.stepDownChipTemp" [step]="1" [(ngModel)]="chipLimit"
+                          (ngModelChange)="chipDirty = true" />
+              <button type="button" class="btn btn-secondary text-sm" [disabled]="!chipDirty" (click)="saveChipLimit()"
+                      data-testid="chip-limit-save">Save</button>
+            </div>
           </div>
         </div>
         <div class="flex flex-col md:flex-row md:items-center gap-2">
@@ -116,6 +129,7 @@ export class OcPresetsComponent implements OnInit {
   @Input() set info(v: BitairInfo) {
     this._info = v;
     if (!this.powerDirty && v.ocPowerLimit) this.powerLimit = v.ocPowerLimit;
+    if (!this.chipDirty && v.ocChipLimitC) this.chipLimit = v.ocChipLimitC;
   }
   get info(): BitairInfo { return this._info; }
   @Input() uri = '';
@@ -125,6 +139,8 @@ export class OcPresetsComponent implements OnInit {
   public pendingMax?: BitairPreset;
   public powerLimit = 28;
   public powerDirty = false;
+  public chipLimit = 67;
+  public chipDirty = false;
   private _info!: BitairInfo;
 
   constructor(private api: BitairApiService, private toastr: ToastrService) {}
@@ -157,13 +173,28 @@ export class OcPresetsComponent implements OnInit {
     return fanModeLabel(mode);
   }
 
-  reasonLabel(r?: string): string {
-    switch (r) {
-      case 'chip-temp': return 'chip temperature';
-      case 'vr-temp': return 'regulator temperature';
-      case 'power': return 'power limit';
-      default: return r ?? '';
-    }
+  get limitLabel(): string {
+    return frequencyLimitLabel(this.info);
+  }
+
+  get stepDownTip(): string {
+    const p = this.presets;
+    const chip = this.info?.ocChipLimitC ?? p?.stepDownChipTemp ?? 67;
+    const margin = p?.stepDownRecoverMarginC ?? 5;
+    return `Lowers the frequency ${p?.stepDownMhz ?? 25} MHz when the chip reaches ${chip} °C or the regulator `
+      + `${p?.stepDownVrTemp ?? 80} °C, then another ${p?.stepDownMhz ?? 25} MHz each minute while still hot, down to `
+      + `${p?.stepDownFloorMhz ?? 400} MHz. Voltage follows. Steps back up one step every 5 min once the chip is below `
+      + `${chip - margin} °C and the regulator below ${(p?.stepDownVrTemp ?? 80) - margin} °C. Works for presets and manual settings.`;
+  }
+
+  get chipLimitTip(): string {
+    const max = this.presets?.stepDownChipTemp ?? 67;
+    return `Chip temperature where Auto Step-down starts. Lower only (${this.presets?.stepDownChipMin ?? 45}-${max} °C). `
+      + `Default ${max} °C.`;
+  }
+
+  saveChipLimit(): void {
+    this.save({ ocChipLimitC: Math.round(this.chipLimit) }, 'Chip temp limit saved', () => this.chipDirty = false);
   }
 
   ago(s?: number): string {

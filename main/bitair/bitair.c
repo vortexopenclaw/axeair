@@ -95,9 +95,6 @@ typedef struct {
     volatile double filter_used_h;
     // overclock presets
     volatile int preset_active;         // index or BITAIR_PRESET_CUSTOM
-    volatile int step_reason;           // bitair_step_reason_t of the last step-down
-    volatile int step_from;             // preset index stepped down from
-    volatile int64_t step_us;           // 0 = never
     // purifier Off (bitair_off_update)
     volatile int off_phase;             // bitair_off_phase_t
     volatile bool off_paused;           // mining is paused while the purifier is Off
@@ -110,8 +107,10 @@ static bitair_state_t s_state = {
     .room_rh = -1.0f,
     .vbus_v = -1.0f,
     .preset_active = BITAIR_PRESET_CUSTOM,
-    .step_from = BITAIR_PRESET_CUSTOM,
 };
+
+_Static_assert(BITAIR_OC_CHIP_LIMIT_DEFAULT_C == (int)BITAIR_STEP_CHIP_TEMP_C, "chip limit default mismatch");
+_Static_assert(BITAIR_OC_CHIP_LIMIT_MIN_C == (int)BITAIR_STEP_CHIP_MIN_C, "chip limit minimum mismatch");
 
 static GlobalState *s_global = NULL;
 
@@ -479,11 +478,10 @@ static void history_poll(int64_t now)
 }
 
 // ---------------------------------------------------------------------------
-// Overclock presets and the automatic step-down
+// Overclock presets (the thermal step-down is a runtime cap, see limiter_poll)
 // ---------------------------------------------------------------------------
 static char s_preset_seen[16];         // ocPreset value last handled
 static int64_t s_preset_applied_us;
-static bitair_stepdown_t s_stepdown;
 
 static void preset_apply(int idx, const char *why)
 {
@@ -513,7 +511,6 @@ static void presets_poll(int64_t now)
         snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id);
         if (idx >= 0) {
             preset_apply(idx, "selected");
-            s_stepdown.over_since_us = 0;
         }
     }
     free(id);
@@ -533,29 +530,6 @@ static void presets_poll(int64_t now)
         return;
     }
     s_state.preset_active = idx >= 0 ? idx : BITAIR_PRESET_CUSTOM;
-
-    // Automatic step-down to the next lower preset.
-    GlobalState *g = s_global;
-    if (idx <= 0 || g == NULL || !nvs_config_get_bool(NVS_CONFIG_OC_AUTO_STEP_DOWN) || !g->ASIC_initalized ||
-        g->SYSTEM_MODULE.mining_paused) {
-        s_stepdown.over_since_us = 0;
-        return;
-    }
-    PowerManagementModule *pm = &g->POWER_MANAGEMENT_MODULE;
-    bitair_step_reason_t why;
-    int lower = bitair_stepdown_eval(&s_stepdown, idx, pm->chip_temp_avg, pm->vr_temp, pm->power,
-                                     (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT), now, &why);
-    if (lower >= 0) {
-        const bitair_preset_t *to = bitair_preset_get(lower);
-        ESP_LOGW(TAG, "Auto step-down (%s: chip %.1f C, VR %.1f C, %.1f W): %s -> %s", bitair_step_reason_name(why),
-                 pm->chip_temp_avg, pm->vr_temp, pm->power, bitair_preset_get(idx)->label, to->label);
-        s_state.step_reason = why;
-        s_state.step_from = idx;
-        s_state.step_us = now;
-        snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", to->id);
-        nvs_config_set_string(NVS_CONFIG_OC_PRESET, to->id);
-        preset_apply(lower, "auto step-down");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +546,7 @@ typedef struct {
 } lim_log_t;
 
 static bitair_limiter_t s_lim;
+static bitair_thermal_t s_thermal;      // gradual thermal step-down (bitair_logic.c), under s_lim_lock
 static bool s_lim_ready;
 static SemaphoreHandle_t s_lim_lock;
 static bitair_input_est_t s_est;
@@ -585,6 +560,7 @@ static void limiter_init(void)
     s_lim_lock = xSemaphoreCreateMutex();
     bitair_limiter_init(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT),
                         (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT));
+    bitair_thermal_init(&s_thermal);
     s_tps_fail_seen = TPS546_get_read_fail_count();
     s_lim_ready = s_lim_lock != NULL;
 }
@@ -615,13 +591,31 @@ static void limiter_poll(int64_t now)
         .input_a = est.input_a,
         .core_power_w = pm->power,
     };
+    bool th_enabled = nvs_config_get_bool(NVS_CONFIG_OC_AUTO_STEP_DOWN);
+    float chip_limit = bitair_thermal_chip_limit((float)nvs_config_get_u16(NVS_CONFIG_OC_CHIP_LIMIT));
+    float power_limit = (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT);
     xSemaphoreTake(s_lim_lock, portMAX_DELAY);
     s_est = est;
-    bitair_limiter_set_limits(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT),
-                              (float)nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT));
+    bitair_limiter_set_limits(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT), power_limit);
     bitair_lim_event_t ev = bitair_limiter_update(&s_lim, &in);
-    float eff = bitair_limiter_effective_mhz(&s_lim, in.req_mhz);
-    uint16_t eff_mv = bitair_limiter_effective_mv(&s_lim, in.req_mv);
+    // Gradual thermal step-down: steps from the frequency the fuse limiter leaves.
+    bitair_thermal_in_t th_in = {
+        .now_us = now,
+        .enabled = th_enabled,
+        .running = running && !bitair_limiter_wants_pause(&s_lim),
+        .req_mhz = in.req_mhz,
+        .eff_mhz = bitair_limiter_effective_mhz(&s_lim, in.req_mhz),
+        .chip_temp = pm->chip_temp_avg,
+        .vr_temp = pm->vr_temp,
+        .chip_limit_c = chip_limit,
+        .core_power_w = pm->power,
+        .power_limit_w = power_limit,
+    };
+    bitair_thermal_event_t th_ev = bitair_thermal_update(&s_thermal, &th_in);
+    float th_cap = s_thermal.cap_mhz;
+    bitair_step_reason_t th_why = s_thermal.reason;
+    float eff = bitair_caps_effective_mhz(&s_lim, &s_thermal, in.req_mhz);
+    uint16_t eff_mv = bitair_caps_effective_mv(&s_lim, &s_thermal, in.req_mhz, in.req_mv);
     if (ev != BITAIR_LIM_EV_NONE) {
         lim_log_t *e = &s_lim_log[s_lim_log_head];
         e->us = now;
@@ -634,6 +628,18 @@ static void limiter_poll(int64_t now)
     }
     float avg_a = s_lim.avg_a, raw_a = s_lim.raw_a, limit_a = s_lim.limit_a;
     xSemaphoreGive(s_lim_lock);
+
+    if (th_ev != BITAIR_THERMAL_EV_NONE) {
+        if (th_ev == BITAIR_THERMAL_EV_STEP || th_ev == BITAIR_THERMAL_EV_FLOOR) {
+            ESP_LOGW(TAG, "Thermal step-down %s (%s: chip %.1f C / limit %.0f C, VR %.1f C): limited to %.0f MHz %u mV (set %.0f MHz)",
+                     bitair_thermal_event_name(th_ev), bitair_step_reason_name(th_why), pm->chip_temp_avg, chip_limit,
+                     pm->vr_temp, eff, eff_mv, in.req_mhz);
+        } else {
+            ESP_LOGI(TAG, "Thermal step-down %s (chip %.1f C, VR %.1f C): %s%.0f MHz %u mV (set %.0f MHz)",
+                     bitair_thermal_event_name(th_ev), pm->chip_temp_avg, pm->vr_temp, th_cap > 0.0f ? "limited to " : "",
+                     eff, eff_mv, in.req_mhz);
+        }
+    }
 
     if (ev != BITAIR_LIM_EV_NONE) {
         if (ev == BITAIR_LIM_EV_TRIP || ev == BITAIR_LIM_EV_PAUSE || ev == BITAIR_LIM_EV_LATCH ||
@@ -652,9 +658,11 @@ static void limiter_poll(int64_t now)
 void bitair_power_apply_caps(float *frequency_mhz, uint16_t *core_voltage_mv)
 {
     if (!s_lim_ready) return;
+    // The thermal cap's voltage depends on the requested frequency.
+    float req = frequency_mhz ? *frequency_mhz : nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     xSemaphoreTake(s_lim_lock, portMAX_DELAY);
-    if (frequency_mhz) *frequency_mhz = bitair_limiter_effective_mhz(&s_lim, *frequency_mhz);
-    if (core_voltage_mv) *core_voltage_mv = bitair_limiter_effective_mv(&s_lim, *core_voltage_mv);
+    if (core_voltage_mv) *core_voltage_mv = bitair_caps_effective_mv(&s_lim, &s_thermal, req, *core_voltage_mv);
+    if (frequency_mhz) *frequency_mhz = bitair_caps_effective_mhz(&s_lim, &s_thermal, req);
     xSemaphoreGive(s_lim_lock);
 }
 
@@ -713,10 +721,23 @@ static void power_add_json(cJSON *root)
     cJSON_AddFloatToObject(root, "inputCurrentTrip", BITAIR_INPUT_TRIP_MA / 1000.0f);
     cJSON_AddFloatToObject(root, "inputFuseRating", BITAIR_FUSE_A);
     cJSON_AddStringToObject(root, "powerLimiterState", bitair_lim_state_name(s_lim.state));
-    float eff = bitair_limiter_effective_mhz(&s_lim, req);
+    float lim_eff = bitair_limiter_effective_mhz(&s_lim, req);
+    float eff = bitair_caps_effective_mhz(&s_lim, &s_thermal, req);
     cJSON_AddFloatToObject(root, "frequencyEffective", eff);
-    cJSON_AddNumberToObject(root, "coreVoltageEffective", bitair_limiter_effective_mv(&s_lim, req_mv));
-    cJSON_AddFloatToObject(root, "powerLimiterFreqCap", eff < req ? eff : 0.0f);
+    cJSON_AddNumberToObject(root, "coreVoltageEffective", bitair_caps_effective_mv(&s_lim, &s_thermal, req, req_mv));
+    cJSON_AddFloatToObject(root, "powerLimiterFreqCap", lim_eff < req ? lim_eff : 0.0f);
+    // Combined: the lowest cap and what set it (chip-temp, vr-temp, input-current, core-power, trip, sensor).
+    cJSON_AddFloatToObject(root, "frequencyLimitMhz", eff < req ? eff : 0.0f);
+    cJSON_AddStringToObject(root, "frequencyLimitReason", bitair_caps_reason(&s_lim, &s_thermal, req));
+    // Gradual thermal step-down
+    bool th_on = s_thermal.cap_mhz > 0.0f && s_thermal.cap_mhz < req;
+    cJSON_AddFloatToObject(root, "thermalLimitMhz", th_on ? s_thermal.cap_mhz : 0.0f);
+    cJSON_AddStringToObject(root, "thermalLimitReason", th_on ? bitair_step_reason_name(s_thermal.reason) : "none");
+    cJSON_AddNumberToObject(root, "thermalLimitAtFloor", th_on && s_thermal.at_floor ? 1 : 0);
+    cJSON_AddNumberToObject(root, "thermalLimitSteps", s_thermal.steps);
+    cJSON_AddNumberToObject(root, "thermalLimitReleases", s_thermal.releases);
+    cJSON_AddNumberToObject(root, "thermalLimitAgeS",
+                            s_thermal.last_change_us ? (double)((now - s_thermal.last_change_us) / 1000000LL) : -1);
     cJSON_AddNumberToObject(root, "powerLimiterPaused", bitair_limiter_wants_pause(&s_lim) ? 1 : 0);
     cJSON_AddNumberToObject(root, "powerLimiterStepDowns", s_lim.steps);
     cJSON_AddNumberToObject(root, "powerLimiterTrips", s_lim.trips);
@@ -1061,10 +1082,10 @@ void bitair_add_json(cJSON * root, GlobalState * GLOBAL_STATE)
     cJSON_AddStringToObject(root, "ocPresetActive", active ? active->id : "custom");
     cJSON_AddNumberToObject(root, "ocPowerLimit", nvs_config_get_u16(NVS_CONFIG_OC_POWER_LIMIT));
     cJSON_AddNumberToObject(root, "ocAutoStepDown", nvs_config_get_bool(NVS_CONFIG_OC_AUTO_STEP_DOWN) ? 1 : 0);
-    const bitair_preset_t *from = bitair_preset_get(s_state.step_from);
-    cJSON_AddStringToObject(root, "ocStepDownReason", s_state.step_us ? bitair_step_reason_name((bitair_step_reason_t)s_state.step_reason) : "none");
-    cJSON_AddStringToObject(root, "ocStepDownFrom", from && s_state.step_us ? from->id : "");
-    cJSON_AddNumberToObject(root, "ocStepDownAgeS", s_state.step_us ? (double)((esp_timer_get_time() - s_state.step_us) / 1000000LL) : -1);
+    float chip_limit = bitair_thermal_chip_limit((float)nvs_config_get_u16(NVS_CONFIG_OC_CHIP_LIMIT));
+    cJSON_AddNumberToObject(root, "ocChipLimitC", chip_limit);
+    cJSON_AddNumberToObject(root, "ocChipRecoverC", chip_limit - BITAIR_STEP_RECOVER_MARGIN_C);
+    cJSON_AddNumberToObject(root, "ocVrLimitC", BITAIR_STEP_VR_TEMP_C);
 
     char *place = nvs_config_get_string(NVS_CONFIG_WEATHER_PLACE);
     cJSON_AddStringToObject(root, "weatherPlace", place ? place : "");
@@ -1144,7 +1165,13 @@ static cJSON *presets_json(void)
     cJSON_AddNumberToObject(o, "inputLimitMaxA", BITAIR_INPUT_LIMIT_MAX_MA / 1000.0);
     cJSON_AddNumberToObject(o, "inputTripA", BITAIR_INPUT_TRIP_MA / 1000.0);
     cJSON_AddNumberToObject(o, "stepDownChipTemp", BITAIR_STEP_CHIP_TEMP_C);
+    cJSON_AddNumberToObject(o, "stepDownChipMin", BITAIR_STEP_CHIP_MIN_C);
     cJSON_AddNumberToObject(o, "stepDownVrTemp", BITAIR_STEP_VR_TEMP_C);
+    cJSON_AddNumberToObject(o, "stepDownRecoverMarginC", BITAIR_STEP_RECOVER_MARGIN_C);
+    cJSON_AddNumberToObject(o, "stepDownMhz", BITAIR_STEP_MHZ);
+    cJSON_AddNumberToObject(o, "stepDownFloorMhz", BITAIR_STEP_FLOOR_MHZ);
+    cJSON_AddNumberToObject(o, "stepDownRecheckS", BITAIR_STEP_RECHECK_US / 1000000LL);
+    cJSON_AddNumberToObject(o, "stepDownRecoverS", BITAIR_STEP_RECOVER_US / 1000000LL);
     cJSON_AddNumberToObject(o, "powerLimitMax", BITAIR_OC_POWER_LIMIT_MAX_W);
     return o;
 }

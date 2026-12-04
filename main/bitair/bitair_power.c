@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "bitair_power.h"
+#include "bitair_logic.h"
 
 // ---------------------------------------------------------------------------
 // Estimator
@@ -348,6 +349,36 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     }
     update_state(l);
     return ev;
+}
+
+// ---------------------------------------------------------------------------
+// Fuse limiter + thermal step-down combined
+// ---------------------------------------------------------------------------
+float bitair_caps_effective_mhz(const bitair_limiter_t *l, const bitair_thermal_t *t, float req_mhz)
+{
+    float f = l ? bitair_limiter_effective_mhz(l, req_mhz) : req_mhz;
+    float g = t ? bitair_thermal_effective_mhz(t, req_mhz) : req_mhz;
+    return g < f ? g : f;
+}
+
+uint16_t bitair_caps_effective_mv(const bitair_limiter_t *l, const bitair_thermal_t *t, float req_mhz, uint16_t req_mv)
+{
+    uint16_t v = l ? bitair_limiter_effective_mv(l, req_mv) : req_mv;
+    uint16_t w = t ? bitair_thermal_effective_mv(t, req_mhz, req_mv) : req_mv;
+    return w < v ? w : v;
+}
+
+const char *bitair_caps_reason(const bitair_limiter_t *l, const bitair_thermal_t *t, float req_mhz)
+{
+    float f = l ? bitair_limiter_effective_mhz(l, req_mhz) : req_mhz;
+    float g = t ? bitair_thermal_effective_mhz(t, req_mhz) : req_mhz;
+    if (f >= req_mhz && g >= req_mhz) return "none";
+    if (g < f || (g == f && t && t->cap_mhz > 0.0f)) {
+        return t->reason == BITAIR_STEP_VR_TEMP ? "vr-temp" : "chip-temp";
+    }
+    if (l->trip_active) return "trip";
+    if (l->sensor_fallback) return "sensor";
+    return l->last_why == BITAIR_LIM_WHY_CORE_POWER ? "core-power" : "input-current";
 }
 
 bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us)

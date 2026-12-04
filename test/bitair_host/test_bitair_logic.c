@@ -270,41 +270,292 @@ static void test_presets(void)
     CHECK(bitair_fan_apply_preset_min(0x00, BITAIR_FAN_MANUAL, true, NULL) == 0x00);
 }
 
-static void test_stepdown(void)
+// ---------------------------------------------------------------------------
+// Gradual thermal step-down
+// ---------------------------------------------------------------------------
+typedef struct {
+    bitair_thermal_t t;
+    int64_t now;
+    float req;
+    float eff;      // other caps (fuse limiter), 0 = none
+    float limit;
+    bool enabled, running;
+    int steps, releases, floors, cleared;
+} th_sim_t;
+
+static void th_init(th_sim_t *s, float req)
 {
-    const int64_t S = 1000000;
-    bitair_stepdown_t st = {0};
-    bitair_step_reason_t why;
-    // Below every limit: nothing.
-    CHECK(bitair_stepdown_eval(&st, 3, 60.0f, 70.0f, 25.0f, 28.0f, 100 * S, &why) == -1 && why == BITAIR_STEP_NONE);
-    // Chip at 67 C must hold for 10 s.
-    CHECK(bitair_stepdown_eval(&st, 3, 67.0f, 70.0f, 25.0f, 28.0f, 101 * S, &why) == -1 && why == BITAIR_STEP_CHIP_TEMP);
-    CHECK(bitair_stepdown_eval(&st, 3, 67.5f, 70.0f, 25.0f, 28.0f, 110 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&st, 3, 68.0f, 70.0f, 25.0f, 28.0f, 111 * S, &why) == 2);
-    // Cooldown: another 10 s over the limit within 60 s does not step again.
-    CHECK(bitair_stepdown_eval(&st, 2, 68.0f, 70.0f, 25.0f, 28.0f, 112 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&st, 2, 68.0f, 70.0f, 25.0f, 28.0f, 125 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&st, 2, 68.0f, 70.0f, 25.0f, 28.0f, 171 * S, &why) == 1);
-    // A dip below the limit resets the hold timer.
-    bitair_stepdown_t s2 = {0};
-    CHECK(bitair_stepdown_eval(&s2, 3, 50.0f, 80.0f, 20.0f, 28.0f, 0 * S + 1, &why) == -1 && why == BITAIR_STEP_VR_TEMP);
-    CHECK(bitair_stepdown_eval(&s2, 3, 50.0f, 79.0f, 20.0f, 28.0f, 5 * S, &why) == -1 && why == BITAIR_STEP_NONE);
-    CHECK(bitair_stepdown_eval(&s2, 3, 50.0f, 81.0f, 20.0f, 28.0f, 9 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&s2, 3, 50.0f, 81.0f, 20.0f, 28.0f, 18 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&s2, 3, 50.0f, 81.0f, 20.0f, 28.0f, 19 * S, &why) == 2);
-    // Power limit.
-    bitair_stepdown_t s3 = {0};
-    CHECK(bitair_stepdown_eval(&s3, 2, 50.0f, 60.0f, 28.5f, 28.0f, 1, &why) == -1 && why == BITAIR_STEP_POWER);
-    CHECK(bitair_stepdown_eval(&s3, 2, 50.0f, 60.0f, 28.5f, 28.0f, 10 * S + 1, &why) == 1);
-    // Lowest preset and custom never step; invalid temperatures are ignored.
-    bitair_stepdown_t s4 = {0};
-    CHECK(bitair_stepdown_eval(&s4, 0, 90.0f, 90.0f, 40.0f, 28.0f, 1, &why) == -1);
-    CHECK(bitair_stepdown_eval(&s4, 0, 90.0f, 90.0f, 40.0f, 28.0f, 100 * S, &why) == -1);
-    CHECK(bitair_stepdown_eval(&s4, BITAIR_PRESET_CUSTOM, 90.0f, 90.0f, 40.0f, 28.0f, 200 * S, &why) == -1);
-    bitair_stepdown_t s5 = {0};
-    CHECK(bitair_stepdown_eval(&s5, 3, 127.75f, -1.0f, 20.0f, 28.0f, 1, &why) == -1 && why == BITAIR_STEP_NONE);
-    CHECK(bitair_stepdown_eval(&s5, 3, 127.75f, -1.0f, 20.0f, 28.0f, 100 * S, &why) == -1);
-    CHECK(strcmp(bitair_step_reason_name(BITAIR_STEP_POWER), "power") == 0);
+    memset(s, 0, sizeof(*s));
+    bitair_thermal_init(&s->t);
+    s->now = 1000000;
+    s->req = req;
+    s->limit = 67.0f;
+    s->enabled = s->running = true;
+}
+
+static bitair_thermal_event_t th_step(th_sim_t *s, float chip, float vr, float power_w)
+{
+    bitair_thermal_in_t in = {
+        .now_us = s->now, .enabled = s->enabled, .running = s->running, .req_mhz = s->req,
+        .eff_mhz = s->eff > 0.0f ? s->eff : s->req, .chip_temp = chip, .vr_temp = vr,
+        .chip_limit_c = s->limit, .core_power_w = power_w, .power_limit_w = 28.0f,
+    };
+    bitair_thermal_event_t ev = bitair_thermal_update(&s->t, &in);
+    if (ev == BITAIR_THERMAL_EV_STEP) s->steps++;
+    if (ev == BITAIR_THERMAL_EV_RELEASE) s->releases++;
+    if (ev == BITAIR_THERMAL_EV_FLOOR) s->floors++;
+    if (ev == BITAIR_THERMAL_EV_CLEARED) s->cleared++;
+    s->now += 1000000;   // 1 s per sample
+    return ev;
+}
+
+static void th_run(th_sim_t *s, int seconds, float chip, float vr)
+{
+    for (int i = 0; i < seconds; i++) th_step(s, chip, vr, 20.0f);
+}
+
+static float th_eff(const th_sim_t *s)
+{
+    return bitair_thermal_effective_mhz(&s->t, s->req);
+}
+
+static void test_curve(void)
+{
+    CHECK(bitair_curve_mv(400) == 1150);
+    CHECK(bitair_curve_mv(525) == 1150);
+    CHECK(bitair_curve_mv(575) == 1150);
+    CHECK(bitair_curve_mv(600) == 1150);
+    CHECK(bitair_curve_mv(612.5f) == 1165);   // 1162.5 rounds to 1165
+    CHECK(bitair_curve_mv(625) == 1175);
+    CHECK(bitair_curve_mv(650) == 1200);
+    CHECK(bitair_curve_mv(662.5f) == 1215);
+    CHECK(bitair_curve_mv(675) == 1225);
+    CHECK(bitair_curve_mv(700) == 1250);
+    for (float f = 400; f <= 700; f += 12.5f) CHECK(bitair_curve_mv(f) % 5 == 0);
+    // The chip limit can only be lowered (45..67), anything else is the default.
+    CHECK(bitair_thermal_chip_limit(67) == 67.0f);
+    CHECK(bitair_thermal_chip_limit(46) == 46.0f);
+    CHECK(bitair_thermal_chip_limit(30) == 45.0f);
+    CHECK(bitair_thermal_chip_limit(80) == 67.0f);
+    CHECK(bitair_thermal_chip_limit(0) == 67.0f);
+    CHECK(bitair_thermal_chip_limit(NAN) == 67.0f);
+}
+
+static void test_thermal_step_down(void)
+{
+    th_sim_t s;
+    th_init(&s, 675);
+    // Below the limits: nothing.
+    th_run(&s, 600, 60.0f, 70.0f);
+    CHECK(s.steps == 0 && th_eff(&s) == 675.0f);
+    // 67 C must hold 10 s before the first 25 MHz step.
+    th_run(&s, 9, 67.0f, 70.0f);
+    CHECK(s.steps == 0);
+    th_run(&s, 2, 67.5f, 70.0f);
+    CHECK(s.steps == 1 && th_eff(&s) == 650.0f);
+    CHECK(s.t.reason == BITAIR_STEP_CHIP_TEMP);
+    // Voltage follows the measured curve at the cap.
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1200);
+    // never above the user's voltage
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1150) == 1150);
+    // Still over: one more step per 60 s, not faster.
+    th_run(&s, 58, 68.0f, 70.0f);
+    CHECK(s.steps == 1);
+    th_run(&s, 3, 68.0f, 70.0f);
+    CHECK(s.steps == 2 && th_eff(&s) == 625.0f);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1175);
+    // A short dip below the limit restarts the 10 s hold.
+    th_run(&s, 30, 66.0f, 70.0f);
+    th_run(&s, 31, 66.0f, 70.0f);
+    CHECK(s.steps == 2);
+    th_run(&s, 5, 67.0f, 70.0f);
+    th_step(&s, 66.0f, 70.0f, 20.0f);
+    th_run(&s, 9, 67.0f, 70.0f);
+    CHECK(s.steps == 2);
+    th_run(&s, 2, 67.0f, 70.0f);
+    CHECK(s.steps == 3 && th_eff(&s) == 600.0f);
+    // VR limit (80 C) steps too, with its own reason.
+    th_sim_t v;
+    th_init(&v, 650);
+    th_run(&v, 11, 50.0f, 80.0f);
+    CHECK(v.steps == 1 && th_eff(&v) == 625.0f && v.t.reason == BITAIR_STEP_VR_TEMP);
+    // Invalid readings (unpowered diode 127.75 C, -1) are ignored.
+    th_sim_t z;
+    th_init(&z, 650);
+    th_run(&z, 300, 127.75f, -1.0f);
+    CHECK(z.steps == 0 && th_eff(&z) == 650.0f);
+    CHECK(strcmp(bitair_thermal_event_name(BITAIR_THERMAL_EV_STEP), "step-down") == 0);
+}
+
+static void test_thermal_floor(void)
+{
+    th_sim_t s;
+    th_init(&s, 675);
+    // Hot for an hour: 25 MHz per minute down to 400 MHz, never below.
+    for (int i = 0; i < 3600; i++) {
+        th_step(&s, 70.0f, 70.0f, 20.0f);
+        CHECK(th_eff(&s) >= 400.0f);
+    }
+    CHECK(th_eff(&s) == 400.0f);
+    CHECK(s.steps == 11);              // 675 -> 400
+    CHECK(s.t.at_floor);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1150);
+    // A setting at the floor already: one floor event, nothing else.
+    th_sim_t f;
+    th_init(&f, 400);
+    th_run(&f, 600, 70.0f, 70.0f);
+    CHECK(f.steps == 0 && f.floors == 1 && th_eff(&f) == 400.0f && f.t.at_floor);
+}
+
+static void test_thermal_recovery(void)
+{
+    th_sim_t s;
+    th_init(&s, 675);
+    th_run(&s, 11, 68.0f, 70.0f);
+    th_run(&s, 60, 68.0f, 70.0f);
+    CHECK(th_eff(&s) == 625.0f && s.steps == 2);
+    // Between 62 and 67 C: hold, no matter how long (hysteresis band).
+    th_run(&s, 3 * 3600, 64.0f, 70.0f);
+    CHECK(th_eff(&s) == 625.0f && s.releases == 0 && s.steps == 2);
+    // VR between 75 and 80 C also holds.
+    th_run(&s, 1800, 55.0f, 77.0f);
+    CHECK(th_eff(&s) == 625.0f && s.releases == 0);
+    // Core power within 1 W of the limit holds as well.
+    for (int i = 0; i < 1800; i++) th_step(&s, 55.0f, 60.0f, 27.5f);
+    CHECK(th_eff(&s) == 625.0f && s.releases == 0);
+    // Below 62 C, VR 75 C and the power margin for 5 min: one step up.
+    th_run(&s, 299, 60.0f, 70.0f);
+    CHECK(s.releases == 0);
+    th_run(&s, 2, 60.0f, 70.0f);
+    CHECK(s.releases == 1 && th_eff(&s) == 650.0f);
+    // A 61 s blip above 62 C restarts the 5 min timer.
+    th_run(&s, 200, 60.0f, 70.0f);
+    th_run(&s, 61, 63.0f, 70.0f);
+    th_run(&s, 280, 60.0f, 70.0f);
+    CHECK(s.releases == 1);
+    th_run(&s, 25, 60.0f, 70.0f);
+    CHECK(s.releases == 2);
+    // Back at the setting: the cap is gone.
+    CHECK(s.t.cap_mhz == 0.0f && th_eff(&s) == 675.0f && s.t.reason == BITAIR_STEP_NONE);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1225);
+}
+
+// First-order plant: chip settles to base + k * f with a 2 min time constant.
+static void th_plant(th_sim_t *s, int seconds, float base, float k, float *chip, int *changes)
+{
+    for (int i = 0; i < seconds; i++) {
+        float target = base + k * th_eff(s);
+        *chip += (target - *chip) / 120.0f;
+        bitair_thermal_event_t ev = th_step(s, *chip, 60.0f, 20.0f);
+        if (ev == BITAIR_THERMAL_EV_STEP || ev == BITAIR_THERMAL_EV_RELEASE) (*changes)++;
+    }
+}
+
+static void test_thermal_no_oscillation(void)
+{
+    // 675 MHz settles at 68.3 C, 650 at 66.5 C: one step down, then it holds
+    // (66.5 C is inside the 62..67 C band) for hours.
+    th_sim_t s;
+    th_init(&s, 675);
+    float chip = 50.0f;
+    int changes = 0;
+    th_plant(&s, 3600, 21.0f, 0.07f, &chip, &changes);
+    CHECK(th_eff(&s) == 650.0f);
+    int c1 = changes;
+    th_plant(&s, 6 * 3600, 21.0f, 0.07f, &chip, &changes);
+    CHECK(changes == c1);
+    // A room that cools by 6 C: the cap recovers to the setting and stays there.
+    th_plant(&s, 3600, 15.0f, 0.07f, &chip, &changes);
+    CHECK(th_eff(&s) == 675.0f && s.t.cap_mhz == 0.0f);
+    int c2 = changes;
+    th_plant(&s, 6 * 3600, 15.0f, 0.07f, &chip, &changes);
+    CHECK(changes == c2);
+    // Worst case: a plant whose band is narrower than one step (25 MHz = 5.25 C
+    // here) still changes at most once per 5 min on the way up.
+    th_sim_t w;
+    th_init(&w, 675);
+    float c = 50.0f;
+    int ch = 0;
+    th_plant(&w, 6 * 3600, 26.0f, 0.065f, &c, &ch);
+    CHECK(ch <= 6 * 3600 / 300 + 12);
+    CHECK(th_eff(&w) >= 400.0f);
+}
+
+static void test_thermal_manual_and_limits(void)
+{
+    // Manual settings are limited too (any frequency, not just presets).
+    th_sim_t s;
+    th_init(&s, 662.0f);
+    th_run(&s, 11, 67.0f, 60.0f);
+    CHECK(th_eff(&s) == 637.0f);
+    // The user lowers the setting below the cap: the cap is dropped.
+    s.req = 600.0f;
+    CHECK(th_step(&s, 60.0f, 60.0f, 15.0f) == BITAIR_THERMAL_EV_CLEARED);
+    CHECK(s.t.cap_mhz == 0.0f && th_eff(&s) == 600.0f);
+    // Disabled: no cap, an existing cap is removed.
+    th_sim_t d;
+    th_init(&d, 675);
+    th_run(&d, 11, 68.0f, 60.0f);
+    CHECK(th_eff(&d) == 650.0f);
+    d.enabled = false;
+    th_run(&d, 600, 68.0f, 60.0f);
+    CHECK(d.cleared == 1 && th_eff(&d) == 675.0f && d.steps == 1);
+    // Paused: the cap stays, the timers restart on resume.
+    th_sim_t p;
+    th_init(&p, 675);
+    th_run(&p, 11, 68.0f, 60.0f);
+    p.running = false;
+    th_run(&p, 3600, 30.0f, 30.0f);
+    CHECK(th_eff(&p) == 650.0f && p.releases == 0);
+    p.running = true;
+    th_run(&p, 299, 50.0f, 60.0f);
+    CHECK(p.releases == 0);
+    th_run(&p, 2, 50.0f, 60.0f);
+    CHECK(p.releases == 1 && th_eff(&p) == 675.0f);
+    // A lowered chip limit (test setting): 46 C steps at 46, recovers below 41.
+    th_sim_t l;
+    th_init(&l, 650);
+    l.limit = 46.0f;
+    th_run(&l, 11, 46.0f, 55.0f);
+    CHECK(th_eff(&l) == 625.0f);
+    th_run(&l, 900, 43.0f, 55.0f);
+    CHECK(th_eff(&l) == 625.0f && l.releases == 0);
+    th_run(&l, 301, 40.5f, 55.0f);
+    CHECK(l.releases == 1 && th_eff(&l) == 650.0f);
+    // Raising the limit back to 67 C lets a capped unit recover at 62 C.
+    th_sim_t r;
+    th_init(&r, 650);
+    r.limit = 46.0f;
+    th_run(&r, 11, 50.0f, 55.0f);
+    th_run(&r, 60, 50.0f, 55.0f);
+    CHECK(th_eff(&r) == 600.0f);
+    r.limit = 67.0f;
+    th_run(&r, 301, 50.0f, 55.0f);
+    CHECK(th_eff(&r) == 625.0f);
+    th_run(&r, 300, 50.0f, 55.0f);
+    CHECK(th_eff(&r) == 650.0f && r.t.cap_mhz == 0.0f);
+    // An out-of-range limit is clamped: 30 C behaves like 45 C.
+    th_sim_t c;
+    th_init(&c, 650);
+    c.limit = 30.0f;
+    th_run(&c, 60, 44.0f, 55.0f);
+    CHECK(c.steps == 0);
+    th_run(&c, 11, 45.0f, 55.0f);
+    CHECK(c.steps == 1);
+}
+
+static void test_thermal_other_caps(void)
+{
+    // The fuse limiter already holds 625 MHz: the thermal cap steps from there.
+    th_sim_t s;
+    th_init(&s, 675);
+    s.eff = 625.0f;
+    th_run(&s, 11, 68.0f, 60.0f);
+    CHECK(s.t.cap_mhz == 600.0f);
+    // The fuse cap releases; the thermal cap still limits to 600.
+    s.eff = 0.0f;
+    th_run(&s, 30, 64.0f, 60.0f);
+    CHECK(th_eff(&s) == 600.0f);
 }
 
 static void test_air_quality(void)
@@ -608,7 +859,13 @@ int main(void)
     test_aht20();
     test_led();
     test_presets();
-    test_stepdown();
+    test_curve();
+    test_thermal_step_down();
+    test_thermal_floor();
+    test_thermal_recovery();
+    test_thermal_no_oscillation();
+    test_thermal_manual_and_limits();
+    test_thermal_other_caps();
     test_air_quality();
     test_filter();
     test_off_axeos();

@@ -70,7 +70,7 @@ def bitair_info(heatbit_on, configured):
         "ledBrightness": 80, "nightMode": 0, "inputVoltageVbus": 15.02,
         "filterLifeHours": 4380, "filterUsedHours": 1312.4, "filterRemainingPercent": 70.0,
         "ocPreset": "stock", "ocPresetActive": "stock", "ocPowerLimit": 28, "ocAutoStepDown": 1,
-        "ocStepDownReason": "none", "ocStepDownFrom": "", "ocStepDownAgeS": -1,
+        "ocChipLimitC": 67, "ocChipRecoverC": 62, "ocVrLimitC": 80,
         "weatherPlace": "", "weatherLat": 0.0, "weatherLon": 0.0, "unitTemp": "c", "unitWind": "kmh",
         "heatbitLink": 1 if heatbit_on else 0, "heatbitPoolSync": 1, "heatbitMqtt": 1, "heatbitReportedVersion": "",
         "heatbitWorkMode": "heater", "heatbitPower": 1, "heatbitIdentity": 1,
@@ -88,23 +88,59 @@ def bitair_info(heatbit_on, configured):
 
 PRESETS = {
     "presets": [
-        {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1100, "minFanMode": "silent",
-         "expectedPowerW": 16.0, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 12.2, "expectedInputA": 1.16},
+        {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1150, "minFanMode": "silent",
+         "expectedPowerW": 17.1, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 13.3, "expectedInputA": 1.26},
         {"id": "stock", "label": "Stock", "frequency": 600, "coreVoltage": 1150, "minFanMode": "silent",
          "expectedPowerW": 18.8, "expectedHashrate": 1224, "beyondSpec": False, "expectedCoreW": 15.2, "expectedInputA": 1.42},
-        {"id": "performance", "label": "Performance", "frequency": 625, "coreVoltage": 1175, "minFanMode": "auto",
-         "expectedPowerW": 20.0, "expectedHashrate": 1275, "beyondSpec": False, "expectedCoreW": 16.5, "expectedInputA": 1.54},
+        {"id": "performance", "label": "Performance", "frequency": 650, "coreVoltage": 1200, "minFanMode": "auto",
+         "expectedPowerW": 21.3, "expectedHashrate": 1326, "beyondSpec": False, "expectedCoreW": 17.9, "expectedInputA": 1.66},
         {"id": "max", "label": "Max", "frequency": 675, "coreVoltage": 1225, "minFanMode": "turbo",
          "expectedPowerW": 22.6, "expectedHashrate": 1377, "beyondSpec": True, "expectedCoreW": 19.4, "expectedInputA": 1.79},
     ],
     "specPowerW": 25, "specChipW": 17, "stepDownChipTemp": 67, "stepDownVrTemp": 80, "powerLimitMax": 30,
+    "stepDownChipMin": 45, "stepDownRecoverMarginC": 5, "stepDownMhz": 25, "stepDownFloorMhz": 400,
+    "stepDownRecheckS": 60, "stepDownRecoverS": 300,
     "presetTargetA": 1.8, "inputLimitDefaultA": 2.0, "inputLimitMaxA": 2.25, "inputTripA": 2.5,
 }
 
 
+THERMAL_CAP = 0.0
+CURVE = [(525, 1150), (600, 1150), (650, 1200), (675, 1225)]
+
+
+def curve_mv(f):
+    """Measured voltage curve like bitair_curve_mv()."""
+    if f <= CURVE[0][0]:
+        return 1150
+    for (f0, v0), (f1, v1) in zip(CURVE, CURVE[1:]):
+        if f <= f1:
+            return int(5 * round((v0 + (f - f0) / (f1 - f0) * (v1 - v0)) / 5))
+    return int(5 * round((1225 + (f - 675)) / 5))
+
+
+def thermal_fields(info):
+    """Gradual thermal step-down (bitair_thermal_update), simplified: a cap from --thermal-limit,
+    or 25 MHz below the setting while the chip is at or over ocChipLimitC."""
+    f, mv = float(info.get("frequency", 600)), int(info.get("coreVoltage", 1150))
+    cap = float(THERMAL_CAP or 0)
+    limit = int(info.get("ocChipLimitC", 67))
+    if not cap and info.get("temp", 41) >= limit:
+        cap = max(400.0, f - 25)
+    on = info.get("ocAutoStepDown", 1) == 1 and 0 < cap < f
+    eff = cap if on else f
+    return {
+        "ocChipRecoverC": limit - 5, "thermalLimitMhz": cap if on else 0, "thermalLimitReason": "chip-temp" if on else "none",
+        "thermalLimitAtFloor": 1 if on and cap <= 400 else 0, "thermalLimitSteps": 1 if on else 0,
+        "thermalLimitReleases": 0, "thermalLimitAgeS": 95 if on else -1,
+        "frequencyLimitMhz": eff if on else 0, "frequencyLimitReason": "chip-temp" if on else "none",
+        "frequencyEffective": eff, "coreVoltageEffective": min(mv, curve_mv(eff)) if on else mv,
+    }
+
+
 def power_fields(info):
     """Input power estimate like main/bitair/bitair_power.c (f * V^2 from the stock point)."""
-    f, mv = float(info.get("frequency", 600)), float(info.get("coreVoltage", 1150))
+    th = thermal_fields(info)
+    f, mv = float(th["frequencyEffective"]), float(th["coreVoltageEffective"])
     core = 13.8 * (f / 600) * (mv / 1150) ** 2 * random.uniform(0.98, 1.02)
     p_in = core / 0.85 / 0.90 + 1.5
     vbus = 15.0
@@ -115,7 +151,7 @@ def power_fields(info):
         "inputEstimateVbus": vbus, "inputEstimateVbusAssumed": 0, "corePowerMeasured": round(core, 2),
         "inputCurrentLimit": limit, "inputCurrentLimitMa": int(limit * 1000), "inputCurrentLimitDefault": 2.0,
         "inputCurrentLimitSpec": 2.0, "inputCurrentLimitMax": 2.25, "inputCurrentTrip": 2.5, "inputFuseRating": 3.0,
-        "powerLimiterState": "ok", "frequencyEffective": f, "coreVoltageEffective": int(mv), "powerLimiterFreqCap": 0,
+        "powerLimiterState": "ok", "powerLimiterFreqCap": 0, **th,
         "powerLimiterPaused": 0, "powerLimiterStepDowns": 0, "powerLimiterTrips": 0, "powerLimiterLastEvent": "none",
         "powerLimiterLastReason": "none", "powerLimiterLastEventAgeS": -1, "powerLimiterHoldoffS": 0,
         "power": round(core + 5, 2),
@@ -264,7 +300,10 @@ def main():
     ap.add_argument("--board", default="bitair")
     ap.add_argument("--heatbit-off", action="store_true")
     ap.add_argument("--unconfigured", action="store_true")
+    ap.add_argument("--thermal-limit", type=float, default=0, help="simulate a thermal step-down cap (MHz)")
     a = ap.parse_args()
+    global THERMAL_CAP
+    THERMAL_CAP = a.thermal_limit
     Handler.state = State(a.board, not a.heatbit_off, not a.unconfigured)
     print(f"mock API on http://127.0.0.1:{a.port} (board {a.board})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

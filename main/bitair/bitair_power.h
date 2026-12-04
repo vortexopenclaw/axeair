@@ -183,6 +183,19 @@ const char *bitair_lim_state_name(bitair_lim_state_t s);
 const char *bitair_lim_event_name(bitair_lim_event_t e);
 const char *bitair_lim_why_name(bitair_lim_why_t w);
 
+// ---------------------------------------------------------------------------
+// Fuse limiter + gradual thermal step-down (bitair_logic.h) combined.
+// Effective frequency = min(setting, fuse cap, thermal cap). Voltage: the fuse
+// limiter's trip/fallback caps, then the measured curve at the thermal cap,
+// never above the setting.
+// ---------------------------------------------------------------------------
+struct bitair_thermal_s;
+float bitair_caps_effective_mhz(const bitair_limiter_t *l, const struct bitair_thermal_s *t, float req_mhz);
+uint16_t bitair_caps_effective_mv(const bitair_limiter_t *l, const struct bitair_thermal_s *t, float req_mhz, uint16_t req_mv);
+// Which cap sets the effective frequency: "chip-temp", "vr-temp", "input-current",
+// "core-power", "trip", "sensor", or "none" when nothing limits.
+const char *bitair_caps_reason(const bitair_limiter_t *l, const struct bitair_thermal_s *t, float req_mhz);
+
 // Validates a requested sustained limit. beyond_ack must be set for values
 // above BITAIR_INPUT_LIMIT_SPEC_MA.
 bool bitair_input_limit_valid(int limit_ma, bool beyond_ack);

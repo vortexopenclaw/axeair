@@ -170,6 +170,8 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_UPDATE_REPO]                           = {.nvs_key_name = "update_repo",     .type = TYPE_STR,   .default_value = {.str = BITAIR_UPDATE_REPO_DEFAULT},                  .rest_name = "updateRepo",                         .min = 3,  .max = 100},
     // Sustained input current limit in mA (above 2000 needs inputBeyondSpecAck, docs/power-safety.md)
     [NVS_CONFIG_INPUT_CURRENT_LIMIT]                   = {.nvs_key_name = "in_cur_lim_ma",   .type = TYPE_U16,   .default_value = {.u16 = BITAIR_INPUT_LIMIT_DEFAULT_MA},              .rest_name = "inputCurrentLimitMa",                .min = BITAIR_INPUT_LIMIT_MIN_MA, .max = BITAIR_INPUT_LIMIT_MAX_MA},
+    // Thermal step-down chip limit: lower only (45..67 C), see docs/power-safety.md
+    [NVS_CONFIG_OC_CHIP_LIMIT]                         = {.nvs_key_name = "oc_chip_lim",     .type = TYPE_U16,   .default_value = {.u16 = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},              .rest_name = "ocChipLimitC",                       .min = BITAIR_OC_CHIP_LIMIT_MIN_C, .max = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)

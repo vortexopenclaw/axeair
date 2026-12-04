@@ -58,4 +58,26 @@ describe('OcPresetsComponent', () => {
     expect(req.request.body).toEqual({ ocPreset: 'max', ocBeyondSpecAck: 1 });
     req.flush(null);
   });
+
+  it('shows the thermal step-down limit and saves a lower chip limit', () => {
+    fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'custom', ocPresetActive: 'custom', ocPowerLimit: 28,
+      ocAutoStepDown: 1, ocChipLimitC: 67, frequency: 675, coreVoltage: 1225, frequencyLimitMhz: 625,
+      frequencyLimitReason: 'chip-temp', thermalLimitMhz: 625, thermalLimitReason: 'chip-temp', thermalLimitSteps: 2 } as any;
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="stepdown-status"]')?.textContent).toContain('Limited to 625 MHz (chip temp)');
+    expect(el.querySelector('[data-testid="chip-limit-value"]')?.textContent).toContain('67');
+    fixture.componentInstance.chipLimit = 55.4;
+    fixture.componentInstance.chipDirty = true;
+    fixture.componentInstance.saveChipLimit();
+    const req = http.expectOne(r => r.method === 'PATCH');
+    expect(req.request.body).toEqual({ ocChipLimitC: 55 });
+    req.flush(null);
+  });
+
+  it('shows nothing when the frequency is not limited', () => {
+    fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'stock', ocPresetActive: 'stock', ocPowerLimit: 28,
+      ocAutoStepDown: 1, frequency: 600, coreVoltage: 1150, frequencyLimitMhz: 0, frequencyLimitReason: 'none' } as any;
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="stepdown-status"]')).toBeNull();
+  });
 });

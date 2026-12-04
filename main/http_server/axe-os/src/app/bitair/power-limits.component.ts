@@ -7,7 +7,7 @@ import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { TooltipDirective } from '../directives/tooltip.directive';
 import { BitairApiService } from './bitair-api.service';
-import { BitairInfo, limiterAlert, limiterLabel } from './bitair.models';
+import { BitairInfo, frequencyLimitReasonLabel, limiterAlert, limiterLabel } from './bitair.models';
 
 const SPEC_MA = 2000;
 const MAX_MA = 2250;
@@ -49,7 +49,9 @@ const MIN_MA = 1000;
           <span data-testid="input-current">{{ amps(info.inputCurrentEstimate) }}</span>
           <span class="text-secondary" data-testid="input-power">{{ watts(info.inputPowerEstimate) }}</span>
           <span class="text-secondary" data-testid="effective-frequency">{{ info.frequencyEffective ?? info.frequency }} MHz
-            @if ((info.powerLimiterFreqCap ?? 0) > 0) { <span class="text-yellow-500">(set {{ info.frequency }})</span> }</span>
+            @if ((info.frequencyLimitMhz ?? info.powerLimiterFreqCap ?? 0) > 0) {
+              <span class="text-yellow-500">(set {{ info.frequency }}@if (reasonLabel) {, {{ reasonLabel }}})</span>
+            }</span>
           <span class="status-pill" data-testid="limiter-state" [ngClass]="pillClass"
                 [appTooltip]="'Step-downs ' + (info.powerLimiterStepDowns ?? 0) + ', trips ' + (info.powerLimiterTrips ?? 0) + '. Last event: ' + lastEvent"
                 tooltipPosition="top">{{ stateLabel }}</span>
@@ -118,6 +120,11 @@ export class PowerLimitsComponent {
 
   get alert(): boolean {
     return limiterAlert(this.info);
+  }
+
+  get reasonLabel(): string {
+    const r = this.info?.frequencyLimitReason;
+    return r && r !== 'none' ? frequencyLimitReasonLabel(r) : '';
   }
 
   get stateLabel(): string {

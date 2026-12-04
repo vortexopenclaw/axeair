@@ -33,9 +33,19 @@ export interface BitairFields {
   ocPresetActive?: PresetId;
   ocPowerLimit?: number;
   ocAutoStepDown?: number;
-  ocStepDownReason?: string;
-  ocStepDownFrom?: string;
-  ocStepDownAgeS?: number;
+  ocChipLimitC?: number;        // thermal step-down chip limit, lower only (45..67)
+  ocChipRecoverC?: number;
+  ocVrLimitC?: number;
+  // Gradual thermal step-down (runtime cap, docs/power-safety.md)
+  thermalLimitMhz?: number;     // 0 = none
+  thermalLimitReason?: string;  // chip-temp | vr-temp | none
+  thermalLimitAtFloor?: number;
+  thermalLimitSteps?: number;
+  thermalLimitReleases?: number;
+  thermalLimitAgeS?: number;
+  // Lowest of the thermal and fuse limiter caps, and what set it
+  frequencyLimitMhz?: number;   // 0 = not limited
+  frequencyLimitReason?: string; // chip-temp | vr-temp | input-current | core-power | trip | sensor | none
   weatherPlace?: string;
   weatherLat?: number;
   weatherLon?: number;
@@ -154,6 +164,26 @@ export function purifierOffDetail(info?: Partial<BitairInfo> | null): string {
   return info.purifierOffState === 'cooldown' ? 'Fan at Light while the chip cools' : 'Fan off';
 }
 
+export function frequencyLimitReasonLabel(reason?: string): string {
+  switch (reason) {
+    case 'chip-temp': return 'chip temp';
+    case 'vr-temp': return 'regulator temp';
+    case 'input-current': return 'input current';
+    case 'core-power': return 'core power';
+    case 'trip': return 'power trip';
+    case 'sensor': return 'sensor fallback';
+    default: return reason ?? '';
+  }
+}
+
+// 'Limited to 625 MHz (chip temp)', or '' when the setting runs unlimited.
+export function frequencyLimitLabel(info?: Partial<BitairInfo> | null): string {
+  if (!info) return '';
+  const mhz = info.frequencyLimitMhz ?? 0;
+  if (!(mhz > 0) || !info.frequencyLimitReason || info.frequencyLimitReason === 'none') return '';
+  return `Limited to ${Math.round(mhz * 10) / 10} MHz (${frequencyLimitReasonLabel(info.frequencyLimitReason)})`;
+}
+
 export function limiterAlert(info?: Partial<BitairInfo> | null): boolean {
   return !!info && (info.powerLimiterState === 'tripped' || info.powerLimiterState === 'latched');
 }
@@ -178,7 +208,13 @@ export interface BitairPresets {
   specPowerW: number;
   specChipW?: number;
   stepDownChipTemp: number;
+  stepDownChipMin?: number;
   stepDownVrTemp: number;
+  stepDownRecoverMarginC?: number;
+  stepDownMhz?: number;
+  stepDownFloorMhz?: number;
+  stepDownRecheckS?: number;
+  stepDownRecoverS?: number;
   powerLimitMax: number;
   presetTargetA?: number;
   inputLimitDefaultA?: number;

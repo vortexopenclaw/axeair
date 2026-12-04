@@ -40,6 +40,15 @@ describe('PowerLimitsComponent', () => {
     expect(el.querySelector('[data-testid="power-alert"]')).toBeNull();
   });
 
+  it('names the reason when the thermal step-down limits the frequency', () => {
+    setup({ frequency: 675, frequencyEffective: 625, powerLimiterFreqCap: 0, powerLimiterState: 'ok',
+            frequencyLimitMhz: 625, frequencyLimitReason: 'chip-temp' });
+    const t = el.querySelector('[data-testid="effective-frequency"]')?.textContent ?? '';
+    expect(t).toContain('625 MHz');
+    expect(t).toContain('set 675');
+    expect(t).toContain('chip temp');
+  });
+
   it('saves a lower limit without acknowledgement', () => {
     setup();
     fixture.componentInstance.limitA = 1.5;

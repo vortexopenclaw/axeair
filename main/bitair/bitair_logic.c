@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 #include "bitair_logic.h"
 
@@ -381,37 +382,162 @@ static bool temp_valid(float t)
     return t > 0.0f && t < 127.0f;
 }
 
-int bitair_stepdown_eval(bitair_stepdown_t *st, int preset_index, float chip_temp, float vr_temp, float power_w,
-                         float power_limit_w, int64_t now_us, bitair_step_reason_t *reason)
-{
-    bitair_step_reason_t why = BITAIR_STEP_NONE;
-    if (temp_valid(chip_temp) && chip_temp >= BITAIR_STEP_CHIP_TEMP_C) {
-        why = BITAIR_STEP_CHIP_TEMP;
-    } else if (temp_valid(vr_temp) && vr_temp >= BITAIR_STEP_VR_TEMP_C) {
-        why = BITAIR_STEP_VR_TEMP;
-    } else if (power_limit_w > 0.0f && power_w > power_limit_w) {
-        why = BITAIR_STEP_POWER;
-    }
-    if (reason) *reason = why;
-    if (st == NULL) return -1;
+// ---------------------------------------------------------------------------
+// Gradual thermal step-down (see bitair_logic.h)
+// ---------------------------------------------------------------------------
+static const struct { float mhz; float mv; } CURVE[] = {
+    {525.0f, 1150.0f}, {600.0f, 1150.0f}, {650.0f, 1200.0f}, {675.0f, 1225.0f},
+};
+#define CURVE_N ((int)(sizeof(CURVE) / sizeof(CURVE[0])))
 
-    if (why == BITAIR_STEP_NONE || preset_index <= 0) {
-        // Nothing to do, custom settings, or already at the lowest preset.
-        st->over_since_us = 0;
-        return -1;
+uint16_t bitair_curve_mv(float mhz)
+{
+    float mv;
+    if (!(mhz > CURVE[0].mhz)) {
+        mv = CURVE[0].mv;
+    } else if (mhz >= CURVE[CURVE_N - 1].mhz) {
+        // Beyond the measured range: continue the last segment's slope.
+        const float slope = (CURVE[CURVE_N - 1].mv - CURVE[CURVE_N - 2].mv) / (CURVE[CURVE_N - 1].mhz - CURVE[CURVE_N - 2].mhz);
+        mv = CURVE[CURVE_N - 1].mv + (mhz - CURVE[CURVE_N - 1].mhz) * slope;
+    } else {
+        int i = 1;
+        while (i < CURVE_N - 1 && mhz > CURVE[i].mhz) i++;
+        float t = (mhz - CURVE[i - 1].mhz) / (CURVE[i].mhz - CURVE[i - 1].mhz);
+        mv = CURVE[i - 1].mv + t * (CURVE[i].mv - CURVE[i - 1].mv);
     }
-    if (st->over_since_us == 0) {
-        st->over_since_us = now_us;
+    return (uint16_t)(5 * (int)floorf(mv / 5.0f + 0.5f));
+}
+
+void bitair_thermal_init(bitair_thermal_t *t)
+{
+    memset(t, 0, sizeof(*t));
+}
+
+float bitair_thermal_chip_limit(float requested_c)
+{
+    // Lower only: never above the default, never below the minimum. A missing
+    // or invalid value means the default.
+    if (!(requested_c > 0.0f) || requested_c > BITAIR_STEP_CHIP_TEMP_C) return BITAIR_STEP_CHIP_TEMP_C;
+    if (requested_c < BITAIR_STEP_CHIP_MIN_C) return BITAIR_STEP_CHIP_MIN_C;
+    return requested_c;
+}
+
+float bitair_thermal_effective_mhz(const bitair_thermal_t *t, float req_mhz)
+{
+    return (t->cap_mhz > 0.0f && req_mhz > t->cap_mhz) ? t->cap_mhz : req_mhz;
+}
+
+uint16_t bitair_thermal_effective_mv(const bitair_thermal_t *t, float req_mhz, uint16_t req_mv)
+{
+    if (!(t->cap_mhz > 0.0f && req_mhz > t->cap_mhz)) return req_mv;
+    uint16_t c = bitair_curve_mv(t->cap_mhz);
+    return c < req_mv ? c : req_mv;
+}
+
+const char *bitair_thermal_event_name(bitair_thermal_event_t ev)
+{
+    switch (ev) {
+        case BITAIR_THERMAL_EV_STEP:    return "step-down";
+        case BITAIR_THERMAL_EV_FLOOR:   return "floor";
+        case BITAIR_THERMAL_EV_RELEASE: return "step-up";
+        case BITAIR_THERMAL_EV_CLEARED: return "cleared";
+        case BITAIR_THERMAL_EV_NONE:
+        default:                        return "none";
     }
-    if (now_us - st->over_since_us < BITAIR_STEP_HOLD_US) {
-        return -1;
+}
+
+static void thermal_clear(bitair_thermal_t *t)
+{
+    t->cap_mhz = 0.0f;
+    t->reason = BITAIR_STEP_NONE;
+    t->at_floor = false;
+    t->below_since_us = 0;
+}
+
+bitair_thermal_event_t bitair_thermal_update(bitair_thermal_t *t, const bitair_thermal_in_t *in)
+{
+    const int64_t now = in->now_us;
+    if (!in->enabled) {
+        t->over_since_us = 0;
+        if (t->cap_mhz > 0.0f) {
+            thermal_clear(t);
+            t->last_change_us = now;
+            return BITAIR_THERMAL_EV_CLEARED;
+        }
+        return BITAIR_THERMAL_EV_NONE;
     }
-    if (st->last_step_us != 0 && now_us - st->last_step_us < BITAIR_STEP_COOLDOWN_US) {
-        return -1;
+    if (t->cap_mhz > 0.0f && t->cap_mhz >= in->req_mhz) {
+        // The setting is now at or below the cap: nothing left to limit.
+        thermal_clear(t);
+        t->last_change_us = now;
+        return BITAIR_THERMAL_EV_CLEARED;
     }
-    st->last_step_us = now_us;
-    st->over_since_us = 0;
-    return preset_index - 1;
+    if (!in->running) {
+        // Paused or not hashing: keep the cap, restart the timers on resume.
+        t->over_since_us = 0;
+        t->below_since_us = 0;
+        return BITAIR_THERMAL_EV_NONE;
+    }
+
+    const float chip_limit = bitair_thermal_chip_limit(in->chip_limit_c);
+    bitair_step_reason_t why = BITAIR_STEP_NONE;
+    if (temp_valid(in->chip_temp) && in->chip_temp >= chip_limit) {
+        why = BITAIR_STEP_CHIP_TEMP;
+    } else if (temp_valid(in->vr_temp) && in->vr_temp >= BITAIR_STEP_VR_TEMP_C) {
+        why = BITAIR_STEP_VR_TEMP;
+    }
+
+    if (why != BITAIR_STEP_NONE) {
+        t->below_since_us = 0;
+        if (t->over_since_us == 0) t->over_since_us = now;
+        if (now - t->over_since_us < BITAIR_STEP_HOLD_US) return BITAIR_THERMAL_EV_NONE;
+        if (t->last_change_us != 0 && now - t->last_change_us < BITAIR_STEP_RECHECK_US) return BITAIR_THERMAL_EV_NONE;
+        float cur = in->eff_mhz > 0.0f && in->eff_mhz < in->req_mhz ? in->eff_mhz : in->req_mhz;
+        if (t->cap_mhz > 0.0f && t->cap_mhz < cur) cur = t->cap_mhz;
+        float next = cur - BITAIR_STEP_MHZ;
+        if (next < BITAIR_STEP_FLOOR_MHZ) next = BITAIR_STEP_FLOOR_MHZ;
+        if (next >= cur) {
+            // At the floor already: hold here, the overheat protection is the last resort.
+            if (!t->at_floor) {
+                t->at_floor = true;
+                t->reason = why;
+                t->last_change_us = now;
+                return BITAIR_THERMAL_EV_FLOOR;
+            }
+            return BITAIR_THERMAL_EV_NONE;
+        }
+        t->cap_mhz = next;
+        t->reason = why;
+        t->at_floor = next <= BITAIR_STEP_FLOOR_MHZ;
+        t->steps++;
+        t->last_change_us = now;
+        return BITAIR_THERMAL_EV_STEP;
+    }
+
+    t->over_since_us = 0;
+    if (t->cap_mhz <= 0.0f) return BITAIR_THERMAL_EV_NONE;
+
+    bool cool = temp_valid(in->chip_temp) && in->chip_temp < chip_limit - BITAIR_STEP_RECOVER_MARGIN_C &&
+                (!temp_valid(in->vr_temp) || in->vr_temp < BITAIR_STEP_VR_TEMP_C - BITAIR_STEP_RECOVER_MARGIN_C) &&
+                (in->power_limit_w <= 0.0f || in->core_power_w < in->power_limit_w - BITAIR_STEP_POWER_MARGIN_W);
+    if (!cool) {
+        // Between the recovery and the step-down thresholds: hold.
+        t->below_since_us = 0;
+        return BITAIR_THERMAL_EV_NONE;
+    }
+    if (t->below_since_us == 0) t->below_since_us = now;
+    if (now - t->below_since_us < BITAIR_STEP_RECOVER_US || now - t->last_change_us < BITAIR_STEP_RECOVER_US) {
+        return BITAIR_THERMAL_EV_NONE;
+    }
+    t->cap_mhz += BITAIR_STEP_MHZ;
+    t->at_floor = false;
+    t->releases++;
+    t->last_change_us = now;
+    t->below_since_us = now;
+    if (t->cap_mhz >= in->req_mhz) {
+        thermal_clear(t);
+    }
+    return BITAIR_THERMAL_EV_RELEASE;
 }
 
 // ---------------------------------------------------------------------------

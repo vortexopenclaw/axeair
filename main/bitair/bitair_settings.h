@@ -68,4 +68,9 @@
 #define BITAIR_OC_POWER_LIMIT_DEFAULT_W 28
 #define BITAIR_OC_POWER_LIMIT_MAX_W     30
 
+// Thermal step-down chip limit (ocChipLimitC): lower only. Must match
+// BITAIR_STEP_CHIP_TEMP_C / BITAIR_STEP_CHIP_MIN_C in bitair_logic.h.
+#define BITAIR_OC_CHIP_LIMIT_DEFAULT_C  67
+#define BITAIR_OC_CHIP_LIMIT_MIN_C      45
+
 #endif /* BITAIR_SETTINGS_H_ */

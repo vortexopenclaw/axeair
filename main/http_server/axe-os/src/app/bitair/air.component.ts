@@ -18,7 +18,7 @@ import { BitairApiService } from './bitair-api.service';
 import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weatherIcon, weatherText } from './open-meteo.service';
 import {
   AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
-  airQuality, celsiusTo, formatRoomTemp, isBitair, limiterAlert, limiterLabel, usAqiCategory
+  airQuality, celsiusTo, formatRoomTemp, frequencyLimitLabel, isBitair, limiterAlert, limiterLabel, usAqiCategory
 } from './bitair.models';
 
 // US EPA breakpoints (2024) for the outdoor particulate bars.
@@ -67,6 +67,7 @@ const HISTORY_REFRESH_MS = 2 * 60 * 1000;
 export class AirComponent implements OnInit, OnDestroy {
   public readonly limiterAlert = limiterAlert;
   public readonly limiterLabel = limiterLabel;
+  public readonly frequencyLimitLabel = frequencyLimitLabel;
 
   public info$: Observable<BitairInfo>;
   public tab: 'indoor' | 'outdoor' = 'indoor';

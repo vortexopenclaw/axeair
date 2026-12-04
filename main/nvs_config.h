@@ -122,6 +122,8 @@ typedef enum {
     // Bitair: updates and fuse-safe input power limit
     NVS_CONFIG_UPDATE_REPO,
     NVS_CONFIG_INPUT_CURRENT_LIMIT,
+    // Bitair: thermal step-down chip limit (lower only)
+    NVS_CONFIG_OC_CHIP_LIMIT,
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

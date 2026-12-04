@@ -107,7 +107,10 @@
         </div>
         @if (historyCount > 1) {
           <div class="h-64">
-            <app-chart [data]="chartData" [options]="chartOptions" />
+            <!-- Keyed by series so a tab switch builds a fresh chart and drops any stale hover tooltip. -->
+            @for (s of [historySeries]; track s) {
+              <app-chart [data]="chartData" [options]="chartOptions" />
+            }
           </div>
         } @else {
           <p class="text-secondary m-0">Collecting data. The device keeps a 2-minute average for the last 24 hours, cleared on restart.</p>
@@ -136,8 +139,13 @@
           <div class="flex justify-between gap-2"><span class="text-secondary">Core</span>
             <span>{{ (info.corePowerMeasured ?? -1) >= 0 ? (info.corePowerMeasured | number:'1.1-1') + ' W' : '--' }}</span></div>
           <div class="flex justify-between gap-2"><span class="text-secondary">Frequency</span>
-            <span>{{ info.frequencyEffective ?? info.frequency }} MHz</span></div>
+            <span data-testid="air-frequency">{{ info.frequencyEffective ?? info.frequency }} MHz</span></div>
         </div>
+        @if (frequencyLimitLabel(info)) {
+          <div class="text-yellow-500 text-sm mt-2" data-testid="air-freq-limit">
+            <i class="pi pi-arrow-down text-xs mr-1"></i>{{ frequencyLimitLabel(info) }}, set {{ info.frequency }} MHz
+          </div>
+        }
       </div>
 
       <!-- Heatbit app -->
