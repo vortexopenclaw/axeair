@@ -8,6 +8,7 @@
     <app-edit></app-edit>
     @if (info$ | async; as info) {
         @if (info.boardVersion === 'bitair') {
+            <hr class="mt-6 mb-2 border-gray-700" data-testid="bitair-settings-divider" />
             <app-power-limits [info]="info"></app-power-limits>
         }
         @if (info.boardVersion === 'bitair' && info.heatbitLink !== undefined) {

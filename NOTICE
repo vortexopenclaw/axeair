@@ -105,6 +105,10 @@ https://open-meteo.com/, licensed under CC BY 4.0
 (Copernicus Atmosphere Monitoring Service) forecasts. The data is fetched by
 the user's browser. None of it is part of this repository.
 
+US ZIP code lookups use Zippopotam.us (https://www.zippopotam.us/), which
+serves GeoNames postal data (https://www.geonames.org/), licensed under
+CC BY 4.0. Also fetched by the user's browser only.
+
 
 6. Hardware
 -----------

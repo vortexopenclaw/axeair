@@ -193,7 +193,7 @@
             </div>
           }
           <form class="flex gap-2" (ngSubmit)="search()">
-            <input class="input-text" name="placeQuery" placeholder="City or postal code" [(ngModel)]="query" data-testid="place-query" />
+            <input class="input-text" name="placeQuery" placeholder="City or US ZIP code" [(ngModel)]="query" data-testid="place-query" />
             <button type="submit" class="btn btn-secondary" [disabled]="!query.trim() || searching"><i class="pi pi-search"></i></button>
           </form>
           @if (results.length) {
@@ -290,6 +290,7 @@
         Weather and air quality data by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer" class="text-primary">Open-Meteo.com</a>,
         licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer" class="text-primary">CC BY 4.0</a>.
         Air quality data includes CAMS (Copernicus Atmosphere Monitoring Service) forecasts.
+        US ZIP lookup by <a href="https://www.zippopotam.us/" target="_blank" rel="noopener noreferrer" class="text-primary">Zippopotam.us</a> (GeoNames, CC BY 4.0).
       </p>
     }
   }

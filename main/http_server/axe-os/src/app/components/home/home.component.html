@@ -304,6 +304,8 @@
               <span>
                 @if (info.temp > 0) {
                   {{info.temp}} °C
+                } @else if ($any(info).miningPaused) {
+                  <span class="text-secondary" data-testid="asic-temp-paused">ASIC off</span>
                 } @else {
                   --
                 }

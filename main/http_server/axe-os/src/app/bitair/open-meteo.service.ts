@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { Observable, map, timeout } from 'rxjs';
+import { Observable, catchError, map, of, timeout } from 'rxjs';
 
 // Outdoor weather and air quality from Open-Meteo (https://open-meteo.com),
 // CC BY 4.0. Requested by the BROWSER only: the device never contacts a third
@@ -36,6 +36,9 @@ export interface OutdoorAir {
 }
 
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
+// Open-Meteo geocoding has no postal-code search, so US ZIP codes go to Zippopotam.us (no key, GeoNames data).
+const ZIP_URL = 'https://api.zippopotam.us/us/';
+const US_ZIP = /^(\d{5})(?:-\d{4})?$/;
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 const AIR_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const TIMEOUT = 15000;
@@ -45,6 +48,21 @@ export class OpenMeteoService {
   constructor(private http: HttpClient) {}
 
   public search(query: string): Observable<GeoResult[]> {
+    const zip = US_ZIP.exec(query.trim());
+    if (zip) {
+      return this.http.get<any>(ZIP_URL + zip[1]).pipe(
+        timeout(TIMEOUT),
+        map(r => (r?.places ?? []).map((p: any) => ({
+          name: p['place name'],
+          latitude: Number(p.latitude),
+          longitude: Number(p.longitude),
+          country: r.country,
+          admin1: p.state,
+          postcode: zip[1],
+        } as GeoResult))),
+        catchError(() => of([] as GeoResult[]))
+      );
+    }
     const params = { name: query.trim(), count: '6', language: 'en', format: 'json' };
     return this.http.get<any>(GEO_URL, { params }).pipe(
       timeout(TIMEOUT),

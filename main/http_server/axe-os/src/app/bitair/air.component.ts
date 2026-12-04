@@ -298,7 +298,7 @@ export class AirComponent implements OnInit, OnDestroy {
       next: r => {
         this.results = r;
         this.searching = false;
-        if (!r.length) this.searchError = 'No match. Try a city name, or enter latitude and longitude.';
+        if (!r.length) this.searchError = 'No match. Try a city name, a US ZIP code, or latitude and longitude.';
       },
       error: () => {
         this.searching = false;
