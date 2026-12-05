@@ -147,7 +147,7 @@ static void build_full(img_t *im, const char *version)
     app_header(im, "bitair-miner", version);
     noise(im, 2000);
     strs(im, FULL);
-    char five[24];
+    char five[40];
     snprintf(five, sizeof(five), "%s.4", ip4(s_public_ip, sizeof(s_public_ip), 8, 8, 4, 4));
     const char *extra[] = {five, ip4(s_public_ip, sizeof(s_public_ip), 93, 184, 216, 34), NULL};   /* not an address, public */
     strs(im, extra);
@@ -292,7 +292,7 @@ static void test_malformed(void)
         ip4(ipbuf[i], sizeof(ipbuf[i]), IPS[i][0], IPS[i][1], IPS[i][2], IPS[i][3]);
         ips[i] = ipbuf[i];
     }
-    char lead0[24];
+    char lead0[40];
     snprintf(lead0, sizeof(lead0), "0%s", ipbuf[0]);    /* leading zero */
     ips[0] = lead0;
     ips[10] = "1.2.3";
