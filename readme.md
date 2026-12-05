@@ -65,6 +65,9 @@ The Bitair mainboard design is published by Heatbit under CERN-OHL-S-2.0
 
 Read all of this first. You flash over USB, at your own risk.
 
+No Python or esptool? You can do the same install from Chrome or Edge with ESPConnect. See
+[docs/web-install.md](docs/web-install.md). Don't use the Bitaxe web flashers: they write a full image at `0x0`.
+
 **What you need**
 
 - [esptool](https://docs.espressif.com/projects/esptool/) (it includes `espefuse`).
