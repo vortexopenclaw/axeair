@@ -550,9 +550,16 @@ static void test_detect_state_names(void)
     for (int i = 0; i < HB_DETECT_STATE_COUNT; i++) {
         const char *n = hb_detect_state_name((hb_detect_state_t)i);
         CHECK(n != NULL && n[0] != '\0');
-        CHECK(strlen(n) < HB_DETECT_STATE_MAX);
+        if (n == NULL) {
+            continue;
+        }
+        size_t len = strlen(n);
+        CHECK(len < HB_DETECT_STATE_MAX);
+        /* The copy heatbit_cloud.c makes: what the API reports. */
         char buf[HB_DETECT_STATE_MAX];
-        snprintf(buf, sizeof(buf), "%s", n);
+        size_t keep = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+        memcpy(buf, n, keep);
+        buf[keep] = '\0';
         CHECK_STR(buf, n);
         for (int k = 0; k < i; k++) {
             CHECK(strcmp(n, hb_detect_state_name((hb_detect_state_t)k)) != 0);
