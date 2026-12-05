@@ -40,6 +40,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_random.h"
 #include "esp_secure_boot.h"
 #include "esp_timer.h"
@@ -54,12 +55,14 @@
 #endif
 
 #include "bitair.h"
+#include "bitair_ota.h"
 #include "connect.h"
 #include "global_state.h"
 #include "nvs_config.h"
 #include "system.h"
 
 #include "hb_protocol.h"
+#include "hb_stock_scan.h"
 #include "heatbit_cloud.h"
 #include "bitair_settings.h"
 #include "esp_system.h"
@@ -213,11 +216,6 @@ static void copy_setting(NvsConfigKey key, char *out, size_t len)
     free(v);
 }
 
-/* Private builds with the endpoints compiled in (sdkconfig.defaults.heatbit)
- * use those values only. NVS values are ignored and changes are refused, so
- * no LAN client can point the identity at another server. */
-#define HB_FIXED_BUILD BITAIR_STR_SET(CONFIG_HEATBIT_API_HOST)
-
 static bool power_on_boot(void)
 {
     return esp_reset_reason() == ESP_RST_POWERON;
@@ -226,17 +224,6 @@ static bool power_on_boot(void)
 static void read_endpoint_settings(hb_endpoint_store_t *s)
 {
     memset(s, 0, sizeof(*s));
-    if (HB_FIXED_BUILD) {
-        snprintf(s->api_url, sizeof(s->api_url), "%s", BITAIR_SEED_API_URL);
-        snprintf(s->metrics_path, sizeof(s->metrics_path), "%s", BITAIR_SEED_METRICS_PATH);
-        snprintf(s->pool_config_path, sizeof(s->pool_config_path), "%s", BITAIR_SEED_POOL_CONFIG_PATH);
-        snprintf(s->ws_url, sizeof(s->ws_url), "%s", BITAIR_SEED_WS_URL);
-        snprintf(s->mqtt_host, sizeof(s->mqtt_host), "%s", BITAIR_SEED_MQTT_HOST);
-        s->mqtt_port = BITAIR_SEED_MQTT_PORT;
-        snprintf(s->telemetry_topic, sizeof(s->telemetry_topic), "%s", BITAIR_SEED_TELEMETRY_TOPIC);
-        snprintf(s->commands_topic, sizeof(s->commands_topic), "%s", BITAIR_SEED_COMMANDS_TOPIC);
-        return;
-    }
     copy_setting(NVS_CONFIG_HEATBIT_API_URL, s->api_url, sizeof(s->api_url));
     copy_setting(NVS_CONFIG_HEATBIT_METRICS_PATH, s->metrics_path, sizeof(s->metrics_path));
     copy_setting(NVS_CONFIG_HEATBIT_POOL_CONFIG_PATH, s->pool_config_path, sizeof(s->pool_config_path));
@@ -273,6 +260,293 @@ static bool endpoints_reload(void)
     s_ep_mqtt_configured = hb_mqtt_configured(&s_ep);
     memset(&fresh, 0, sizeof(fresh));
     return changed;
+}
+
+/* ------------------------------------------------------------------------
+ * Endpoints from the stock Heatbit image on the unit
+ *
+ * Every Bitair keeps a stock Heatbit image in factory (and sometimes a newer
+ * one in an OTA slot). Its strings hold the backend endpoints, so the link
+ * can set itself up without anything being built in or typed in. At boot,
+ * when the saved endpoints are incomplete, the verified stock images are
+ * scanned (hb_stock_scan.c, newest version preferred) and the values found
+ * are saved. They come from the unit's own flash, not from the network, so
+ * the 10 min edit window for API changes doesn't apply. A fingerprint of the
+ * scanned images is kept so the same images aren't scanned on every boot
+ * (for example after the owner cleared the endpoints). POST
+ * /api/bitair/heatbit/detect scans again on request. Values are never
+ * logged.
+ * ------------------------------------------------------------------------ */
+#define DETECT_NS          "hb_detect"
+#define DETECT_KEY_FP      "fp"
+#define DETECT_MAX_IMAGES  3
+#define DETECT_CHUNK       4096
+
+typedef enum {
+    DETECT_SAVED = 0,     /* found and saved */
+    DETECT_KEPT,          /* found, the current values were complete and kept */
+    DETECT_NOT_FOUND,     /* stock images scanned, the REST/WS set incomplete */
+    DETECT_NO_STOCK,      /* no verified stock image on the unit */
+    DETECT_RETRY,         /* update running, out of memory, or a read error */
+} detect_result_t;
+
+static volatile bool s_task_running;
+static volatile bool s_detect_request;
+static char s_detect_state[24] = "not run";   /* guarded by s_lock */
+static char s_detect_source[64];
+static int s_detect_fields;
+
+static void set_detect(const char *state, const char *source, int fields)
+{
+    st_lock();
+    snprintf(s_detect_state, sizeof(s_detect_state), "%s", state);
+    if (source != NULL) {
+        snprintf(s_detect_source, sizeof(s_detect_source), "%s", source);
+        s_detect_fields = fields;
+    }
+    st_unlock();
+}
+
+/* Identifies the stock images present (slot, version, ELF hash). */
+static void stock_fingerprint(const bitair_stock_image_t *imgs, int n, char out[17])
+{
+    uint8_t h[32];
+    size_t hl = 0;
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    out[0] = '\0';
+    if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        psa_hash_update(&op, (const uint8_t *)imgs[i].part->label, strlen(imgs[i].part->label) + 1);
+        psa_hash_update(&op, (const uint8_t *)imgs[i].version, strlen(imgs[i].version) + 1);
+        psa_hash_update(&op, imgs[i].elf_sha256, sizeof(imgs[i].elf_sha256));
+    }
+    if (psa_hash_finish(&op, h, sizeof(h), &hl) != PSA_SUCCESS) {
+        psa_hash_abort(&op);
+        return;
+    }
+    for (int i = 0; i < 8; i++) {
+        snprintf(out + 2 * i, 3, "%02x", h[i]);
+    }
+}
+
+static bool fingerprint_load(char out[17])
+{
+    nvs_handle_t h;
+    out[0] = '\0';
+    if (nvs_open(DETECT_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t len = 17;
+    esp_err_t err = nvs_get_str(h, DETECT_KEY_FP, out, &len);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+static void fingerprint_save(const char *fp)
+{
+    nvs_handle_t h;
+    if (fp[0] == '\0' || nvs_open(DETECT_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_str(h, DETECT_KEY_FP, fp) == ESP_OK) {
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+/* Scans one image into *r. False on a read error. */
+static bool scan_image(const bitair_stock_image_t *img, hb_scan_t *sc, uint8_t *buf, hb_scan_result_t *r)
+{
+    hb_scan_init(sc);
+    uint32_t chunks = 0;
+    for (uint32_t off = 0; off < img->image_len; off += DETECT_CHUNK) {
+        size_t n = img->image_len - off < DETECT_CHUNK ? img->image_len - off : DETECT_CHUNK;
+        if (esp_partition_read(img->part, off, buf, n) != ESP_OK) {
+            memset(sc, 0, sizeof(*sc));
+            return false;
+        }
+        hb_scan_feed(sc, buf, n);
+        if (++chunks % 32 == 0) {
+            vTaskDelay(1);   /* flash reads pause the cache: give other tasks room */
+        }
+    }
+    hb_scan_finish(sc, r);
+    memset(sc, 0, sizeof(*sc));
+    return true;
+}
+
+/* Waits until the settings cache holds the saved values (the nvs_config
+ * setters apply asynchronously), at most about 5 s. */
+static void wait_for_settings(const hb_scan_result_t *r, bool rest, bool mqtt)
+{
+    for (int i = 0; i < 50; i++) {
+        hb_endpoint_store_t s;
+        read_endpoint_settings(&s);
+        bool ok = (!rest || (strcmp(s.api_url, r->api_url) == 0 && strcmp(s.metrics_path, r->metrics_path) == 0 &&
+                             strcmp(s.pool_config_path, r->pool_config_path) == 0 &&
+                             strcmp(s.ws_url, r->ws_url) == 0)) &&
+                  (!mqtt || (strcmp(s.mqtt_host, r->mqtt_host) == 0 && s.mqtt_port == r->mqtt_port &&
+                             strcmp(s.telemetry_topic, r->telemetry_topic) == 0 &&
+                             strcmp(s.commands_topic, r->commands_topic) == 0));
+        memset(&s, 0, sizeof(s));
+        if (ok) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+/* Saves the REST/WS group and the MQTT group, each only when complete. At
+ * boot (overwrite false) a group the owner already set is kept. Returns
+ * true when anything was written. */
+static bool detect_save(const hb_scan_result_t *r, bool overwrite)
+{
+    hb_endpoint_store_t cur;
+    hb_endpoints_t ce;
+    read_endpoint_settings(&cur);
+    bind_endpoints(&ce, &cur);
+    bool rest = hb_scan_rest_complete(r) && (overwrite || !hb_endpoints_configured(&ce));
+    bool mqtt = hb_scan_mqtt_complete(r) && (overwrite || !hb_mqtt_configured(&ce));
+    memset(&cur, 0, sizeof(cur));
+    if (rest) {
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_API_URL, r->api_url);
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_METRICS_PATH, r->metrics_path);
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_POOL_CONFIG_PATH, r->pool_config_path);
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_WS_URL, r->ws_url);
+    }
+    if (mqtt) {
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_MQTT_HOST, r->mqtt_host);
+        nvs_config_set_u16(NVS_CONFIG_HEATBIT_MQTT_PORT, r->mqtt_port);
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_TELEMETRY_TOPIC, r->telemetry_topic);
+        nvs_config_set_string(NVS_CONFIG_HEATBIT_COMMANDS_TOPIC, r->commands_topic);
+    }
+    if (rest || mqtt) {
+        wait_for_settings(r, rest, mqtt);
+    }
+    return rest || mqtt;
+}
+
+static detect_result_t detect_run(bool overwrite)
+{
+    set_detect("running", NULL, 0);
+    detect_result_t res = DETECT_RETRY;
+    bitair_stock_image_t *imgs = calloc(DETECT_MAX_IMAGES, sizeof(*imgs));
+    hb_scan_result_t *found = heap_caps_calloc(DETECT_MAX_IMAGES, sizeof(*found), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    hb_scan_t *sc = heap_caps_malloc(sizeof(*sc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *buf = malloc(DETECT_CHUNK);
+    if (imgs == NULL || found == NULL || sc == NULL || buf == NULL) {
+        set_detect("failed (out of memory)", "", 0);
+        goto out;
+    }
+    int n = bitair_ota_stock_images(imgs, DETECT_MAX_IMAGES, true);
+    if (n < 0) {
+        set_detect("update running, try later", "", 0);
+        goto out;
+    }
+    if (n == 0) {
+        ESP_LOGW(TAG, "Heatbit endpoints: no verified Heatbit stock image on this unit");
+        set_detect("no stock image", "", 0);
+        res = DETECT_NO_STOCK;
+        goto out;
+    }
+    /* Newest version first: stop early once one has all 8 fields. */
+    int order[DETECT_MAX_IMAGES];
+    for (int i = 0; i < n; i++) {
+        order[i] = i;
+    }
+    for (int i = 1; i < n; i++) {
+        for (int j = i; j > 0 && hb_scan_version_cmp(imgs[order[j]].version, imgs[order[j - 1]].version) > 0; j--) {
+            int t = order[j];
+            order[j] = order[j - 1];
+            order[j - 1] = t;
+        }
+    }
+    hb_scan_rank_t rank[DETECT_MAX_IMAGES] = {0};
+    for (int k = 0; k < n; k++) {
+        int i = order[k];
+        rank[i].version = imgs[i].version;
+        if (!scan_image(&imgs[i], sc, buf, &found[i])) {
+            ESP_LOGW(TAG, "Heatbit endpoints: reading the stock image in %s failed", imgs[i].part->label);
+            set_detect("failed (flash read)", "", 0);
+            goto out;
+        }
+        rank[i].fields = hb_scan_count(&found[i]);
+        ESP_LOGI(TAG, "Heatbit endpoints: stock firmware %s in %s has %d/8 fields", imgs[i].version,
+                 imgs[i].part->label, rank[i].fields);
+        if (rank[i].fields == 8) {
+            break;
+        }
+    }
+    if (bitair_ota_busy()) {
+        set_detect("update running, try later", "", 0);   /* a slot may have changed under us */
+        goto out;
+    }
+    int best = hb_scan_pick(rank, n);
+    char source[64] = "";
+    if (best >= 0) {
+        snprintf(source, sizeof(source), "%.16s %.32s", imgs[best].part->label, imgs[best].version);
+    }
+    if (best < 0 || !hb_scan_rest_complete(&found[best])) {
+        ESP_LOGW(TAG, "Heatbit endpoints: not found in the stock firmware, set them in Settings");
+        set_detect("not found", source, best >= 0 ? rank[best].fields : 0);
+        res = DETECT_NOT_FOUND;
+        goto out;
+    }
+    bool wrote = detect_save(&found[best], overwrite);
+    ESP_LOGI(TAG, "Heatbit endpoints: %d/8 fields found in the stock firmware in %s, %s", rank[best].fields, source,
+             wrote ? "saved" : "the current settings were kept");
+    set_detect(wrote ? "saved" : "kept", source, rank[best].fields);
+    res = wrote ? DETECT_SAVED : DETECT_KEPT;
+out:
+    if (found != NULL) {
+        memset(found, 0, DETECT_MAX_IMAGES * sizeof(*found));
+    }
+    free(imgs);
+    free(found);
+    free(sc);
+    free(buf);
+    return res;
+}
+
+/* Boot: scan only when the saved endpoints are incomplete and these stock
+ * images haven't been scanned before. */
+static void detect_at_boot(void)
+{
+    endpoints_reload();
+    if (s_ep_configured && s_ep_mqtt_configured) {
+        set_detect("not needed", "", 0);
+        return;
+    }
+    bitair_stock_image_t imgs[DETECT_MAX_IMAGES];
+    int n = bitair_ota_stock_images(imgs, DETECT_MAX_IMAGES, false);
+    if (n < 0) {
+        set_detect("update running, try later", "", 0);
+        return;
+    }
+    char fp[17], stored[17];
+    stock_fingerprint(imgs, n, fp);
+    if (fp[0] != '\0' && fingerprint_load(stored) && strcmp(fp, stored) == 0) {
+        ESP_LOGI(TAG, "Heatbit endpoints incomplete, stock firmware already scanned (use Detect to scan again)");
+        set_detect("scanned before", "", 0);
+        return;
+    }
+    detect_result_t r = detect_run(false);
+    if (r != DETECT_RETRY) {
+        fingerprint_save(fp);
+    }
+    endpoints_reload();
+}
+
+esp_err_t heatbit_cloud_detect_request(void)
+{
+    if (!s_task_running || s_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    set_detect("running", NULL, 0);
+    s_detect_request = true;
+    return ESP_OK;
 }
 
 /* ------------------------------------------------------------------------
@@ -1320,7 +1594,14 @@ static void heatbit_cloud_task(void *arg)
     bool link_was_on = false;
     int64_t next_status = 0, next_rest = 0, next_mqtt = 0, next_reload = 0;
 
+    detect_at_boot();
+
     for (;;) {
+        if (s_detect_request) {
+            s_detect_request = false;
+            detect_run(true);
+            next_reload = 0;   /* reconnect below if the values changed */
+        }
         track_counters();
         sync_local_power(link_was_on);
         s_link_active = link_was_on;
@@ -1349,7 +1630,7 @@ static void heatbit_cloud_task(void *arg)
         }
         if (!hb_endpoints_configured(&s_ep)) {
             teardown_network();
-            set_status("not configured (set the endpoints in Settings)");
+            set_status("not configured (no endpoints found in the stock firmware, set them in Settings)");
             vTaskDelay(pdMS_TO_TICKS(5000));
             continue;
         }
@@ -1439,6 +1720,7 @@ esp_err_t heatbit_cloud_start(GlobalState *GLOBAL_STATE)
     if (xTaskCreate(heatbit_cloud_task, "heatbit_cloud", TASK_STACK, NULL, 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+    s_task_running = true;
     return ESP_OK;
 }
 
@@ -1528,11 +1810,10 @@ bool heatbit_cloud_validate_patch(const cJSON *root)
             ok = false;
             continue;
         }
-        hb_ep_change_t ch = hb_endpoint_change_allowed(HB_FIXED_BUILD, pob, up, dst[i], item->valuestring);
+        hb_ep_change_t ch = hb_endpoint_change_allowed(pob, up, dst[i], item->valuestring);
         if (ch != HB_EP_CHANGE_OK) {
-            ESP_LOGW(TAG, "%s refused: %s", ENDPOINT_SETTINGS[i].rest,
-                     ch == HB_EP_CHANGE_FIXED ? "this build uses its compiled-in endpoints"
-                                              : "endpoints can only change within 10 min after plugging the unit in");
+            ESP_LOGW(TAG, "%s refused: endpoints can only change within 10 min after plugging the unit in",
+                     ENDPOINT_SETTINGS[i].rest);
             ok = false;
             continue;
         }
@@ -1544,8 +1825,7 @@ bool heatbit_cloud_validate_patch(const cJSON *root)
         snprintf(cur, sizeof(cur), "%u", (unsigned)merged.mqtt_port);
         snprintf(req, sizeof(req), "%u", (unsigned)(uint16_t)port->valueint);
         /* Port 0 = unset, like an empty string. */
-        hb_ep_change_t ch = hb_endpoint_change_allowed(HB_FIXED_BUILD, pob, up, cur,
-                                                       (uint16_t)port->valueint == 0 ? "" : req);
+        hb_ep_change_t ch = hb_endpoint_change_allowed(pob, up, cur, (uint16_t)port->valueint == 0 ? "" : req);
         if (ch != HB_EP_CHANGE_OK) {
             ESP_LOGW(TAG, "heatbitMqttPort refused");
             ok = false;
@@ -1587,10 +1867,16 @@ void heatbit_cloud_add_endpoints_json(cJSON *root)
     bind_endpoints(&e, &s);
     cJSON_AddNumberToObject(root, "heatbitConfigured", hb_endpoints_configured(&e) ? 1 : 0);
     cJSON_AddNumberToObject(root, "heatbitMqttConfigured", hb_mqtt_configured(&e) ? 1 : 0);
-    cJSON_AddNumberToObject(root, "heatbitEndpointsFixed", HB_FIXED_BUILD ? 1 : 0);
     cJSON_AddNumberToObject(root, "heatbitEndpointsEditableS",
-                            hb_endpoint_edit_window_left_s(HB_FIXED_BUILD, power_on_boot(), esp_timer_get_time()));
+                            hb_endpoint_edit_window_left_s(power_on_boot(), esp_timer_get_time()));
     memset(&s, 0, sizeof(s));
+    if (s_lock != NULL) {
+        st_lock();
+        cJSON_AddStringToObject(root, "heatbitDetectState", s_detect_state);
+        cJSON_AddStringToObject(root, "heatbitDetectSource", s_detect_source);
+        cJSON_AddNumberToObject(root, "heatbitDetectFields", s_detect_fields);
+        st_unlock();
+    }
 }
 
 #endif /* CONFIG_HEATBIT_CLOUD */

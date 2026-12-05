@@ -70,6 +70,7 @@ SRCS
     "./bitair/bitair_lock_logic.c"
     "./bitair/bitair_lock.c"
     "./heatbit_cloud/hb_protocol.c"
+    "./heatbit_cloud/hb_stock_scan.c"
     "./heatbit_cloud/hb_crypto_psa.c"
     "./heatbit_cloud/heatbit_cloud.c"
     "${CMAKE_CURRENT_BINARY_DIR}/embedded_web_ui.c"

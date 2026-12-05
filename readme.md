@@ -38,7 +38,8 @@ AxeAir can update from the Update page.
   An update never costs you the last Heatbit stock copy. **Return to Heatbit firmware** is in Settings. See
   [docs/updates.md](docs/updates.md).
 - **Heatbit app link** (optional, off by default): lets the official Heatbit app monitor and control your own unit.
-  No server addresses are built in. See [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
+  It sets itself up from the Heatbit firmware copy on your unit, so you only tick **Link**. No server addresses are
+  built in. See [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
 On other boards the firmware behaves like upstream ESP-Miner and none of the Bitair UI is shown. For everything else
 (API, mDNS, recovery page, development container), see the
@@ -178,9 +179,10 @@ numbers: [docs/overclock-presets.md](docs/overclock-presets.md). The power model
 ## Heatbit app link
 
 Optional and off by default. It uses the identity the stock firmware stored on your device, and it's meant for
-owners' own devices. The app link never installs Heatbit firmware updates. You copy the server settings from your own
-stock firmware backup with `tools/extract_heatbit_endpoints.py`. Full guide:
-[docs/heatbit-app-link.md](docs/heatbit-app-link.md).
+owners' own devices. The app link never installs Heatbit firmware updates. The firmware reads the Heatbit server
+settings from the Heatbit firmware copy your unit keeps in flash, so there's no manual setup: tick **Link** on the Air
+page. If your unit has no Heatbit copy left, copy the settings from your own stock firmware backup with
+`tools/extract_heatbit_endpoints.py` instead. Full guide: [docs/heatbit-app-link.md](docs/heatbit-app-link.md).
 
 ## Privacy
 

@@ -243,11 +243,11 @@ menu "Heatbit app link (Bitair)"
         help
             Lets the official Heatbit phone app monitor and control a Bitair
             running this firmware, using the identity the stock firmware stored
-            in NVS ("device"/uuid and "device"/worker_id, read only). It stays
-            idle with no network traffic until the owner sets the backend
-            endpoints (runtime settings, see docs/heatbit-app-link.md) and turns
-            on heatbitLink. There is no Heatbit OTA client: the cloud cannot
-            install firmware.
+            in NVS ("device"/uuid and "device"/worker_id, read only). The backend
+            endpoints are runtime settings that the firmware finds in the stock
+            Heatbit image on the unit (docs/heatbit-app-link.md). It stays idle
+            with no network traffic until the owner turns on heatbitLink. There
+            is no Heatbit OTA client: the cloud cannot install firmware.
 
     config HEATBIT_REPORTED_VERSION
         string "Default firmware version reported to the Heatbit cloud"
@@ -264,29 +264,6 @@ menu "Heatbit app link (Bitair)"
         help
             Empty reports the partition this firmware runs from.
 
-    comment "Optional private-build seeds for the runtime endpoint settings (sdkconfig.defaults.heatbit, untracked)"
-        depends on HEATBIT_CLOUD
-
-    config HEATBIT_API_HOST
-        string "Seed: Heatbit API host"
-        depends on HEATBIT_CLOUD
-        default ""
-
-    config HEATBIT_API_METRICS_PATH
-        string "Seed: metrics (update-info) path"
-        depends on HEATBIT_CLOUD
-        default ""
-
-    config HEATBIT_API_POOL_CONFIG_PATH
-        string "Seed: pool config (config-info) path"
-        depends on HEATBIT_CLOUD
-        default ""
-
-    config HEATBIT_API_WS_PATH
-        string "Seed: WebSocket port and path, e.g. :port/path"
-        depends on HEATBIT_CLOUD
-        default ""
-
     config HEATBIT_CLOUD_MQTT
         bool "MQTT telemetry"
         depends on HEATBIT_CLOUD
@@ -295,26 +272,5 @@ menu "Heatbit app link (Bitair)"
             Telemetry every 30 s over plain TCP like the stock firmware, with
             username = device UUID. Also gated by the heatbitMqtt setting and
             only active once the MQTT endpoint settings are set.
-
-    config HEATBIT_MQTT_BROKER_HOST
-        string "Seed: MQTT broker host"
-        depends on HEATBIT_CLOUD_MQTT
-        default ""
-
-    config HEATBIT_MQTT_BROKER_PORT
-        int "Seed: MQTT broker port"
-        depends on HEATBIT_CLOUD_MQTT
-        range 1 65535
-        default 1883
-
-    config HEATBIT_MQTT_TELEMETRY_TOPIC
-        string "Seed: MQTT telemetry topic, %s is the device UUID"
-        depends on HEATBIT_CLOUD_MQTT
-        default ""
-
-    config HEATBIT_MQTT_COMMANDS_TOPIC
-        string "Seed: MQTT commands topic, %s is the device UUID"
-        depends on HEATBIT_CLOUD_MQTT
-        default ""
 
 endmenu

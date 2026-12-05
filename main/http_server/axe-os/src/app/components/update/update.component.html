@@ -183,22 +183,6 @@
     </div>
   </div>
 </app-modal>
-
-<app-modal #privateModal [headline]="'The Heatbit app link will need setup again'">
-  <div data-testid="private-warning">
-    <p>
-      This miner runs a private build with the Heatbit app endpoints built in. Release builds don't contain them,
-      so after installing <strong>{{ pending?.version }}</strong> the Heatbit app link won't connect until you enter
-      the endpoints again under Settings. That's only possible in the first 10 minutes after plugging the unit in.
-    </p>
-    <p>Settings, Wi-Fi, and the pool are kept.</p>
-    <div class="flex gap-3 mt-5">
-      <button class="btn btn-danger" data-testid="private-confirm-yes" (click)="confirmPrivateInstall()">Install anyway</button>
-      <button class="btn btn-secondary" (click)="cancelPrivateInstall()">Cancel</button>
-    </div>
-  </div>
-</app-modal>
-
 <app-modal #progressModal [headline]="'Updating ' + updateTarget" [closable]="updateStatus !== 'progress'">
   <div class="flex flex-col items-center justify-center p-4">
     @if (updateStatus === 'progress') {

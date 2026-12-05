@@ -194,7 +194,6 @@ describe('UpdateComponent on Bitair builds', () => {
       it('lets the miner download the release and follows its progress', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 0 });
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok', otaTarget: 'ota_1' });
         const post = http.expectOne('/api/bitair/ota/github');
         expect(post.request.method).toBe('POST');
@@ -233,7 +232,6 @@ describe('UpdateComponent on Bitair builds', () => {
       it('shows the reason and the manual way when the miner fails', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({});
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
         http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
         tick(INSTALL_POLL_MS);
@@ -250,7 +248,6 @@ describe('UpdateComponent on Bitair builds', () => {
       it('shows a refusal of the start request', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({});
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
         http.expectOne('/api/bitair/ota/github').flush({ message: 'Another update is running. Wait until it has finished' },
           { status: 409, statusText: 'Conflict' });
@@ -264,7 +261,6 @@ describe('UpdateComponent on Bitair builds', () => {
       it('gives up after the deadline', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({});
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
         http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
         for (let i = 0; i < 601; i++) {
@@ -280,7 +276,6 @@ describe('UpdateComponent on Bitair builds', () => {
       it('asks before replacing the stock copy, then sends replaceStock', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 0 });
         http.expectOne('/api/bitair/ota').flush({
           slots: [], otaTarget: 'ota_1', otaTargetHoldsStock: 1, otaTargetVersion: '0.0.38', otaStockFallback: 'factory',
           otaPolicy: 'replace-stock-ack-required', stockSlot: 'ota_1', stockVersion: '0.0.38',
@@ -299,44 +294,20 @@ describe('UpdateComponent on Bitair builds', () => {
       it('refuses when the inactive slot holds the only stock copy', () => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({});
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'only-stock-copy' });
         http.expectNone('/api/bitair/ota/github');
         expect(toastr.error).toHaveBeenCalledWith(jasmine.stringMatching('only Heatbit stock'));
       });
 
-      it('warns private builds that the Heatbit app link needs setup again', () => {
+      it('installs right away: no Heatbit endpoint check, the link sets itself up after the update', () => {
         fixture.detectChanges();
         component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 1 });
-        http.expectNone('/api/bitair/ota');
-        expect(component.privateModal?.isVisible).toBeTrue();
-        fixture.detectChanges();
-        const warning = fixture.nativeElement.querySelector('[data-testid="private-warning"]');
-        expect(warning.textContent).toContain('Heatbit app link');
-        expect(warning.textContent).toContain('v2.15.4-air.3');
-        // Cancel: nothing happens.
-        component.cancelPrivateInstall();
-        expect(component.privateModal?.isVisible).toBeFalse();
-        http.expectNone(() => true);
-        // Install anyway: the normal path continues.
-        component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 1 });
-        component.confirmPrivateInstall();
+        http.expectNone('/api/bitair/heatbit');
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
         const post = http.expectOne('/api/bitair/ota/github');
         expect(post.request.body.tag).toBe('v2.15.4-air.3');
         post.flush({ message: 'ok' });
-        component.ngOnDestroy();
-      });
-
-      it('installs without the warning when the build has no built-in endpoints or the check fails', () => {
-        fixture.detectChanges();
-        component.installFromRelease(release);
-        http.expectOne('/api/bitair/heatbit').flush('no', { status: 404, statusText: 'Not Found' });
-        expect(component.privateModal?.isVisible).toBeFalsy();
-        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
-        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        expect(fixture.nativeElement.querySelector('[data-testid="private-warning"]')).toBeNull();
         component.ngOnDestroy();
       });
 

@@ -4,9 +4,10 @@
  * Copyright (C) 2025-2026 Heatbit Inc.).
  *
  * Compiled with CONFIG_HEATBIT_CLOUD, started on Bitair boards only, and idle
- * (no network traffic) until the owner sets the backend endpoints (runtime
- * settings, empty by default) and turns on heatbitLink. There is no Heatbit
- * OTA client.
+ * (no network traffic) until the owner turns on heatbitLink. The backend
+ * endpoints are runtime settings that the firmware finds in the stock Heatbit
+ * image on the unit (hb_stock_scan.h), or that the owner enters. There is no
+ * Heatbit OTA client.
  */
 #ifndef HEATBIT_CLOUD_H_
 #define HEATBIT_CLOUD_H_
@@ -38,5 +39,11 @@ bool heatbit_cloud_validate_patch(const cJSON *root);
 
 /* Endpoint settings for GET /api/bitair/heatbit (not in /api/system/info). */
 void heatbit_cloud_add_endpoints_json(cJSON *root);
+
+/* POST /api/bitair/heatbit/detect: finds the endpoints in the stock Heatbit
+ * image on the unit again and saves them, replacing the current values. Runs
+ * in the app link task. ESP_ERR_INVALID_STATE when the link task isn't
+ * running (not a Bitair, or the chip is locked). */
+esp_err_t heatbit_cloud_detect_request(void);
 
 #endif /* HEATBIT_CLOUD_H_ */

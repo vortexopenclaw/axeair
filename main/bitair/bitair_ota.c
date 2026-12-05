@@ -1280,6 +1280,46 @@ bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len
 }
 
 // ---------------------------------------------------------------------------
+// Stock images for the Heatbit app link setup
+// ---------------------------------------------------------------------------
+int bitair_ota_stock_images(bitair_stock_image_t *out, int max, bool verify)
+{
+    if (out == NULL || max <= 0) return 0;
+    if (bitair_ota_busy()) return -1;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_subtype_t subs[3] = {ESP_PARTITION_SUBTYPE_APP_FACTORY, ESP_PARTITION_SUBTYPE_APP_OTA_0,
+                                             ESP_PARTITION_SUBTYPE_APP_OTA_1};
+    int n = 0;
+    for (int i = 0; i < 3 && n < max; i++) {
+        const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, subs[i], NULL);
+        if (p == NULL || p == running) continue;
+        esp_app_desc_t d;
+        if (esp_ota_get_partition_description(p, &d) != ESP_OK || strcmp(d.project_name, BITAIR_STOCK_PROJECT) != 0) {
+            continue;
+        }
+        uint32_t len = 0;
+        if (verify) {
+            esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
+            esp_image_metadata_t md;
+            if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) != ESP_OK || md.image_len == 0 ||
+                md.image_len > p->size) {
+                ESP_LOGW(TAG, "Stock image in %s does not verify, not used", p->label);
+                continue;
+            }
+            len = md.image_len;
+        }
+        bitair_stock_image_t *s = &out[n++];
+        memset(s, 0, sizeof(*s));
+        s->part = p;
+        strlcpy(s->version, d.version, sizeof(s->version));
+        s->image_len = len;
+        memcpy(s->elf_sha256, d.app_elf_sha256, sizeof(s->elf_sha256));
+    }
+    // An upload that started meanwhile may be rewriting one of them.
+    return bitair_ota_busy() ? -1 : n;
+}
+
+// ---------------------------------------------------------------------------
 // Return to stock
 // ---------------------------------------------------------------------------
 esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_len)

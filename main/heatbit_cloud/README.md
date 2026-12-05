@@ -10,15 +10,16 @@ without a client certificate. Owner guide: [docs/heatbit-app-link.md](../../docs
   in NVS (`heatbitApiUrl`, `heatbitMetricsPath`, `heatbitPoolConfigPath`,
   `heatbitWsUrl`, `heatbitMqttHost`, `heatbitMqttPort`,
   `heatbitMqttTelemetryTopic`, `heatbitMqttCommandsTopic`), empty by default.
-  Owners copy them from their own stock firmware backup
-  (`tools/extract_heatbit_endpoints.py`) and set them in Settings or with
-  PATCH `/api/system`. GET `/api/bitair/heatbit` returns them.
+  At boot, when they're incomplete, `heatbit_cloud.c` finds them in the
+  verified stock Heatbit images on the unit (factory, or a newer copy in an
+  OTA slot) with the static string search of `hb_stock_scan.c`, a port of
+  `tools/extract_heatbit_endpoints.py`, and saves them. POST
+  `/api/bitair/heatbit/detect` searches again. Owners can also set them in
+  Settings or with PATCH `/api/system` (only right after a power-on). GET
+  `/api/bitair/heatbit` returns them.
 - `heatbitLink` (off by default) is refused until the four REST/WebSocket
   settings are set and valid. While the link is off or not configured, the
   task makes no network connections.
-- Private builds may pre-seed the settings' defaults from a gitignored
-  `sdkconfig.defaults.heatbit` (see the `.example`). A value stored in NVS
-  always wins.
 
 Heatbit's own documentation allows owners to build and install modified
 firmware on their own Bitair (`doc/installing-your-own-firmware.md`,
@@ -105,7 +106,7 @@ as `heatbitAppPoolUrl` / `heatbitAppPoolUser`, so you can check it with
 | `sb_key_revoked[3]` | eFuse | `SECURE_BOOT_KEY_REVOKE0..2` |
 | `dis_pad_jtag`, `dis_usb_jtag`, `dis_download_mode`, `security_download` | eFuse | same eFuse fields as stock |
 | `app_secure_version` | eFuse | `SECURE_VERSION` |
-| `running_partition` | running slot | the slot this firmware runs from, or `CONFIG_HEATBIT_REPORTED_PARTITION` if a private build sets it |
+| `running_partition` | running slot | the slot this firmware runs from, or `CONFIG_HEATBIT_REPORTED_PARTITION` if a build sets it |
 | `bootloader{version, idf, secure_version}` | bootloader description | the Heatbit bootloader stays on the unit, so the values match stock |
 
 The chip, eFuses and bootloader are the same ones stock reads, so every
@@ -122,9 +123,9 @@ ran, if the backend expects one.
 
 - No Heatbit OTA client, no enrollment, no device registration.
 - Static guards: `#error` if HEATBIT_OTA_*/HEATBIT_ENROLL_* options exist,
-  CMake refuses an `sdkconfig.defaults.heatbit` that sets them, and
-  `test/heatbit_host/run.sh` fails if the component references the OTA API or
-  if a privately configured endpoint value appears in a tracked file.
+  and `test/heatbit_host/run.sh` fails if the component references the OTA
+  API or if an endpoint value from a local `sdkconfig.defaults.heatbit`
+  appears in a tracked file.
 - URL allowlist, derived from the configured settings: only
   `<api url><metrics path>` and `<api url><pool-config path>` (https),
   `<ws url>` (wss) and the MQTT broker host. Anything that looks like a

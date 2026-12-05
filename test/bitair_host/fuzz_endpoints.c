@@ -4,8 +4,8 @@
 //
 //  1. hb_endpoint_change_allowed / hb_endpoint_edit_window_left_s: properties
 //     over random inputs.
-//  2. The PATCH check of heatbit_cloud_validate_patch (heatbit_cloud.c:1503-
-//     1555), transcribed over a plain store, against hostile request bodies:
+//  2. The PATCH check of heatbit_cloud_validate_patch (heatbit_cloud.c),
+//     transcribed over a plain store, against hostile request bodies:
 //     duplicate keys, key case, type confusion, port wrap. The transcription
 //     keeps the same cJSON lookups as the firmware (cJSON_GetObjectItem, which
 //     is also what the settings writer in http_server.c uses).
@@ -55,36 +55,32 @@ static void test_window_properties(void)
     if (scale != NULL && atol(scale) > 0) iters = iters * atol(scale) / 100;
     if (iters < 1) iters = 1;
     for (long it = 0; it < iters; it++) {
-        bool fixed = rnd() & 1, pob = rnd() & 1;
+        bool pob = rnd() & 1;
         int64_t up = (rnd() % 4 == 0) ? ups[rnd() % (uint64_t)nu] : (int64_t)(rnd() % (uint64_t)(2 * WINDOW));
         const char *cur = vals[rnd() % (uint64_t)nv];
         const char *req = vals[rnd() % (uint64_t)nv];
-        hb_ep_change_t ch = hb_endpoint_change_allowed(fixed, pob, up, cur, req);
+        hb_ep_change_t ch = hb_endpoint_change_allowed(pob, up, cur, req);
         bool same = req == NULL || (cur != NULL && strcmp(cur, req) == 0);
         bool in_window = pob && up >= 0 && up < WINDOW;
         if (same) {
             CHECK(ch == HB_EP_CHANGE_OK, "an absent or unchanged value must pass");
             continue;
         }
-        if (fixed) {
-            CHECK(ch == HB_EP_CHANGE_FIXED, "fixed build accepted a change (cur %s req %s)", cur ? cur : "NULL", req);
-            continue;
-        }
         if (req[0] == '\0') {
-            CHECK(ch == HB_EP_CHANGE_OK, "clearing must pass in a public build");
+            CHECK(ch == HB_EP_CHANGE_OK, "clearing must pass");
             continue;
         }
         CHECK((ch == HB_EP_CHANGE_OK) == in_window, "window decision wrong: pob %d up %lld -> %d", pob, (long long)up, (int)ch);
         if (!in_window) CHECK(ch == HB_EP_CHANGE_NEEDS_POWER_ON, "reason");
         // the UI indicator agrees with the decision
-        int left = hb_endpoint_edit_window_left_s(fixed, pob, up);
+        int left = hb_endpoint_edit_window_left_s(pob, up);
         CHECK((left > 0) == in_window, "window indicator %d disagrees (pob %d up %lld)", left, pob, (long long)up);
         CHECK(left >= 0 && left <= (int)(WINDOW / 1000000), "indicator out of range: %d", left);
     }
-    CHECK(hb_endpoint_edit_window_left_s(true, true, 0) == 0, "fixed build never shows a window");
+    CHECK(hb_endpoint_edit_window_left_s(false, 0) == 0, "a software reset never shows a window");
     int prev = 1 << 30;
     for (int64_t up = 0; up <= WINDOW + 2000000; up += 250000) {
-        int left = hb_endpoint_edit_window_left_s(false, true, up);
+        int left = hb_endpoint_edit_window_left_s(true, up);
         CHECK(left <= prev, "window grows with uptime");
         prev = left;
     }
@@ -110,7 +106,7 @@ static const struct {
 };
 #define NSET ((int)(sizeof(SETTINGS) / sizeof(SETTINGS[0])))
 
-static bool validate_patch(const cJSON *root, const store_t *nvs, bool fixed, bool pob, int64_t up)
+static bool validate_patch(const cJSON *root, const store_t *nvs, bool pob, int64_t up)
 {
     bool ok = true;
     store_t merged = *nvs;
@@ -126,7 +122,7 @@ static bool validate_patch(const cJSON *root, const store_t *nvs, bool fixed, bo
             ok = false;
             continue;
         }
-        if (hb_endpoint_change_allowed(fixed, pob, up, dst[i], item->valuestring) != HB_EP_CHANGE_OK) {
+        if (hb_endpoint_change_allowed(pob, up, dst[i], item->valuestring) != HB_EP_CHANGE_OK) {
             ok = false;
             continue;
         }
@@ -137,7 +133,7 @@ static bool validate_patch(const cJSON *root, const store_t *nvs, bool fixed, bo
         char cur[8], req[8];
         snprintf(cur, sizeof(cur), "%u", (unsigned)merged.mqtt_port);
         snprintf(req, sizeof(req), "%u", (unsigned)(uint16_t)port->valueint);
-        if (hb_endpoint_change_allowed(fixed, pob, up, cur, (uint16_t)port->valueint == 0 ? "" : req) != HB_EP_CHANGE_OK) ok = false;
+        if (hb_endpoint_change_allowed(pob, up, cur, (uint16_t)port->valueint == 0 ? "" : req) != HB_EP_CHANGE_OK) ok = false;
     }
     return ok;
 }
@@ -224,21 +220,20 @@ static void test_hostile_bodies(void)
     const int nb = (int)(sizeof(bodies) / sizeof(bodies[0]));
     struct {
         const char *name;
-        bool fixed, pob;
+        bool pob;
         int64_t up;
     } modes[] = {
-        {"public build, software reset", false, false, 5 * 1000000LL},
-        {"public build, 11 min after power-on", false, true, WINDOW + 60 * 1000000LL},
-        {"private build, 1 min after power-on", true, true, 60 * 1000000LL},
+        {"software reset", false, 5 * 1000000LL},
+        {"11 min after power-on", true, WINDOW + 60 * 1000000LL},
     };
-    for (int mi = 0; mi < 3; mi++) {
+    for (int mi = 0; mi < 2; mi++) {
         int refused = 0, accepted_harmless = 0;
         for (int i = 0; i < nb; i++) {
             cJSON *root = cJSON_Parse(bodies[i]);
             CHECK(root != NULL, "body %d does not parse", i);
             if (root == NULL) continue;
             store_t s = base;
-            if (validate_patch(root, &s, modes[mi].fixed, modes[mi].pob, modes[mi].up)) {
+            if (validate_patch(root, &s, modes[mi].pob, modes[mi].up)) {
                 apply_patch(root, &s);
                 CHECK(!redirected(&base, &s), "%s: body %d changed an endpoint: %s", modes[mi].name, i, bodies[i]);
                 accepted_harmless++;
@@ -251,18 +246,17 @@ static void test_hostile_bodies(void)
                accepted_harmless);
     }
 
-    // Inside the window in a public build the owner can set them.
+    // Inside the window the owner can set them.
     cJSON *root = cJSON_Parse("{\"heatbitApiUrl\":\"https://other.example\",\"heatbitMqttPort\":8883}");
     store_t s = base;
-    CHECK(validate_patch(root, &s, false, true, 60 * 1000000LL), "owner change inside the window refused");
-    CHECK(!validate_patch(root, &s, true, true, 60 * 1000000LL), "private build accepted a change inside the window");
+    CHECK(validate_patch(root, &s, true, 60 * 1000000LL), "owner change inside the window refused");
     cJSON_Delete(root);
     // Resending everything unchanged (what a settings form does) always passes.
     root = cJSON_Parse("{\"heatbitApiUrl\":\"https://api.example.org\",\"heatbitMetricsPath\":\"/v1/metrics\","
                        "\"heatbitPoolConfigPath\":\"/v1/pool\",\"heatbitWsUrl\":\"wss://api.example.org:8083/ws/dev\","
                        "\"heatbitMqttHost\":\"mqtt.example.org\",\"heatbitMqttPort\":1883,"
                        "\"heatbitMqttTelemetryTopic\":\"t/%s/up\",\"heatbitMqttCommandsTopic\":\"t/%s/down\"}");
-    CHECK(validate_patch(root, &s, true, false, 5000000LL) && validate_patch(root, &s, false, false, 5000000LL),
+    CHECK(validate_patch(root, &s, false, 5000000LL) && validate_patch(root, &s, true, 5000000LL),
           "resending the current values refused");
     cJSON_Delete(root);
 }

@@ -52,7 +52,6 @@ export class UpdateComponent implements OnDestroy {
   @ViewChild('privacyModal') privacyModal?: ModalComponent;
   @ViewChild('progressModal') progressModal?: ModalComponent;
   @ViewChild('stockModal') stockModal?: ModalComponent;
-  @ViewChild('privateModal') privateModal?: ModalComponent;
 
   public updateTarget: string = '';
   public updateStatus: 'progress' | 'success' | 'error' = 'progress';
@@ -190,36 +189,9 @@ export class UpdateComponent implements OnDestroy {
     const pending: PendingUpdate = { kind: 'device', tag: release.tag_name, version: release.tag_name };
     this.manualDownload = false;
     this.verifyStatus = '';
-    this.verifyBusy = true;
-    // Private builds have the Heatbit app endpoints built in. A public release
-    // doesn't, so the app link needs its endpoints again afterwards.
-    this.bitairApi.heatbitEndpoints().pipe(catchError(() => of(undefined))).subscribe(hb => {
-      this.verifyBusy = false;
-      if (hb?.heatbitEndpointsFixed === 1) {
-        this.pending = pending;
-        if (this.privateModal) {
-          this.privateModal.isVisible = true;
-        }
-        return;
-      }
-      this.applySlotPolicy(pending);
-    });
-  }
-
-  public confirmPrivateInstall() {
-    const p = this.pending;
-    this.pending = undefined;
-    if (this.privateModal) {
-      this.privateModal.isVisible = false;
-    }
-    if (p) this.applySlotPolicy(p);
-  }
-
-  public cancelPrivateInstall() {
-    this.pending = undefined;
-    if (this.privateModal) {
-      this.privateModal.isVisible = false;
-    }
+    // Every build finds the Heatbit app link endpoints in the stock firmware
+    // on the unit, so an update keeps the link working.
+    this.applySlotPolicy(pending);
   }
 
   private startBitairUpdate(bytes: Uint8Array, sha?: string) {

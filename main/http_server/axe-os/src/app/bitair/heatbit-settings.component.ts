@@ -1,8 +1,9 @@
-import { Component, Input, OnInit } from '@angular/core';
+import { Component, Input, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ToastrService } from 'ngx-toastr';
+import { Subscription, filter, switchMap, take, timer } from 'rxjs';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { BitairApiService } from './bitair-api.service';
 import { BitairInfo, HeatbitEndpoints } from './bitair.models';
@@ -45,17 +46,17 @@ export function otaLike(v: string): boolean {
 
       @if (open && form) {
         <p class="text-sm text-secondary mt-3 mb-4">
-          Optional. Lets the Heatbit app control this unit. Off until the four required fields are set. Copy the values from your
-          own stock firmware backup (docs/heatbit-app-link.md). Heatbit firmware updates stay blocked.
+          Optional. Lets the Heatbit app control this unit. The unit finds these settings by itself in the Heatbit firmware
+          copy it keeps, so you normally don't need to enter anything. Heatbit firmware updates stay blocked.
         </p>
+        <p class="text-sm mb-4" data-testid="heatbit-detect-state">{{ detectText }}</p>
         <p class="text-sm mb-4" data-testid="heatbit-endpoint-lock">
-          @if (endpointsFixed) {
-            This build has the endpoints built in, so they can't be changed here.
-          } @else if (editableMin > 0) {
+          @if (editableMin > 0) {
             You can change the endpoints for about {{ editableMin }} more min, because the unit was just plugged in.
           } @else if (!endpointsEditable) {
-            To change the endpoints, unplug the unit, plug it back in, and save within 10 minutes. This keeps other
-            devices on your network from sending the unit's identity somewhere else. Clearing them works any time.
+            To enter the endpoints by hand, unplug the unit, plug it back in, and save within 10 minutes. This keeps other
+            devices on your network from sending the unit's identity somewhere else. Clearing them and finding them again
+            in the Heatbit firmware work any time.
           }
         </p>
         <form [formGroup]="form" (ngSubmit)="save()">
@@ -88,9 +89,9 @@ export function otaLike(v: string): boolean {
           </div>
           <div class="flex flex-wrap gap-2 items-center">
             <button type="submit" class="btn" [disabled]="form.invalid || form.pristine" data-testid="heatbit-save">Save</button>
-            @if (!endpointsFixed) {
-              <button type="button" class="btn btn-secondary" (click)="clear()">Clear all</button>
-            }
+            <button type="button" class="btn btn-secondary" (click)="detect()" [disabled]="detecting"
+                    data-testid="heatbit-detect">{{ detecting ? 'Looking...' : 'Detect from stock firmware' }}</button>
+            <button type="button" class="btn btn-secondary" (click)="clear()">Clear all</button>
             @if (info.heatbitLink === 1) {
               <span class="text-sm text-secondary">The link reconnects within a few seconds after a change.</span>
             }
@@ -100,13 +101,19 @@ export function otaLike(v: string): boolean {
     </div>
   `,
 })
-export class HeatbitSettingsComponent implements OnInit {
+export class HeatbitSettingsComponent implements OnInit, OnDestroy {
   @Input() info!: BitairInfo;
   @Input() uri = '';
 
   public open = false;
   public form?: FormGroup;
   public endpoints?: HeatbitEndpoints;
+  public detecting = false;
+  private detectSub?: Subscription;
+
+  // Polling for the result of a detect request.
+  public static readonly DETECT_POLL_MS = 1000;
+  public static readonly DETECT_MAX_POLLS = 60;
 
   public readonly fields: { key: string; label: string; placeholder: string; error: string; required?: boolean; type?: string }[] = [
     { key: 'heatbitApiUrl', label: 'API base URL', placeholder: 'https://host', error: 'https:// and a host, no path', required: true },
@@ -125,8 +132,22 @@ export class HeatbitSettingsComponent implements OnInit {
     return (this.endpoints?.heatbitConfigured ?? this.info?.heatbitConfigured) === 1;
   }
 
-  get endpointsFixed(): boolean {
-    return this.endpoints?.heatbitEndpointsFixed === 1;
+  // Where the endpoints came from, in plain words.
+  get detectText(): string {
+    const e = this.endpoints;
+    const state = e?.heatbitDetectState;
+    const src = e?.heatbitDetectSource ? ` (${e.heatbitDetectSource})` : '';
+    switch (state) {
+      case 'running': return 'Looking for the settings in the Heatbit firmware on the unit...';
+      case 'saved': return `Found in the Heatbit firmware on the unit${src} and saved.`;
+      case 'kept': return `Found in the Heatbit firmware on the unit${src}. Your own values were kept.`;
+      case 'not found': return `The Heatbit firmware on the unit${src} doesn't have them. Enter them by hand (docs/heatbit-app-link.md).`;
+      case 'no stock image': return 'There is no Heatbit firmware copy on the unit. Enter the settings by hand (docs/heatbit-app-link.md).';
+      case 'scanned before': return 'The Heatbit firmware on the unit was checked before. Use Detect from stock firmware to look again.';
+      case 'not needed': return 'Endpoints set.';
+      case undefined: case '': return '';
+      default: return `Couldn't look yet: ${state}.`;
+    }
   }
 
   // Minutes left to change the endpoints (0 when closed or not reported).
@@ -139,7 +160,6 @@ export class HeatbitSettingsComponent implements OnInit {
   get endpointsEditable(): boolean {
     const e = this.endpoints;
     if (!e) return true;
-    if (e.heatbitEndpointsFixed === 1) return false;
     return e.heatbitEndpointsEditableS === undefined || e.heatbitEndpointsEditableS > 0;
   }
 
@@ -178,9 +198,51 @@ export class HeatbitSettingsComponent implements OnInit {
     }
   }
 
+  ngOnDestroy(): void {
+    this.detectSub?.unsubscribe();
+  }
+
+  // Asks the unit to find the endpoints in its stock firmware again, then
+  // waits for the result.
+  detect(): void {
+    if (this.detecting) return;
+    this.detecting = true;
+    this.api.heatbitDetect(this.uri).subscribe({
+      next: () => {
+        this.detectSub?.unsubscribe();
+        this.detectSub = timer(HeatbitSettingsComponent.DETECT_POLL_MS, HeatbitSettingsComponent.DETECT_POLL_MS).pipe(
+          take(HeatbitSettingsComponent.DETECT_MAX_POLLS),
+          switchMap(() => this.api.heatbitEndpoints(this.uri)),
+          filter(e => e.heatbitDetectState !== 'running'),
+          take(1),
+        ).subscribe({
+          next: e => {
+            this.detecting = false;
+            this.endpoints = e;
+            this.buildForm(e);
+            if (e.heatbitDetectState === 'saved' || e.heatbitDetectState === 'kept') {
+              this.toastr.success('Heatbit endpoints found in the stock firmware');
+            } else {
+              this.toastr.warning(this.detectText);
+            }
+          },
+          error: () => {
+            this.detecting = false;
+            this.toastr.error('Could not read the result');
+          },
+          complete: () => { this.detecting = false; },
+        });
+      },
+      error: (err: HttpErrorResponse) => {
+        this.detecting = false;
+        this.toastr.error(`Could not start (${err.status || 'no response'})`);
+      },
+    });
+  }
+
   clear(): void {
     if (!this.form) return;
-    if (!window.confirm('Clear all Heatbit endpoints? This also turns the app link off.')) return;
+    if (!window.confirm('Clear all Heatbit endpoints? This also turns the app link off. They come back only when you use Detect from stock firmware or enter them again.')) return;
     const body = {
       heatbitLink: 0, heatbitApiUrl: '', heatbitMetricsPath: '', heatbitPoolConfigPath: '', heatbitWsUrl: '',
       heatbitMqttHost: '', heatbitMqttPort: 0, heatbitMqttTelemetryTopic: '', heatbitMqttCommandsTopic: '',

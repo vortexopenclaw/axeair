@@ -167,8 +167,9 @@
         </div>
         @if (info.heatbitConfigured !== 1 && info.heatbitLink !== 1) {
           <p class="text-sm text-secondary mt-3 mb-0">
-            Optional and off by default. To use the official app, set the Heatbit endpoints in
-            <a routerLink="/settings" class="text-primary">Settings</a> first.
+            Optional and off by default. The unit didn't find the Heatbit server settings in its Heatbit firmware copy.
+            Check <a routerLink="/settings" class="text-primary">Settings</a> (Heatbit app link) to look again or
+            enter them by hand.
           </p>
         }
         @if (info.heatbitLink === 1) {

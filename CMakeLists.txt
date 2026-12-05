@@ -6,21 +6,11 @@ cmake_minimum_required(VERSION 3.16)
 # This example uses an extra component for common functions such as Wi-Fi and Ethernet connection.
 # set(EXTRA_COMPONENT_DIRS $ENV{IDF_PATH}/examples/common_components/protocol_examples_common)
 
-# Optional, private builds only: sdkconfig.defaults.heatbit pre-seeds the
-# Heatbit app link endpoint settings. It is gitignored and never committed.
-# Public builds have no endpoints; owners set them at runtime
-# (docs/heatbit-app-link.md).
-set(HEATBIT_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.heatbit")
-if(EXISTS "${HEATBIT_DEFAULTS}")
-    file(READ "${HEATBIT_DEFAULTS}" _hb_defaults)
-    # Static guard: no Heatbit OTA or certificate enrollment in this build.
-    if(_hb_defaults MATCHES "CONFIG_HEATBIT_OTA_[A-Z_]+=\"[^\"]" OR _hb_defaults MATCHES "CONFIG_HEATBIT_ENROLL_ENABLED=y")
-        message(FATAL_ERROR "sdkconfig.defaults.heatbit sets Heatbit OTA/enrollment options; they are not supported in this firmware")
-    endif()
-    if(NOT DEFINED SDKCONFIG_DEFAULTS)
-        set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.defaults.heatbit")
-    endif()
-    message(STATUS "PRIVATE BUILD: Heatbit endpoint defaults seeded from sdkconfig.defaults.heatbit")
+# The Heatbit app link endpoints are never built in: the firmware finds them in
+# the stock Heatbit image on the unit (docs/heatbit-app-link.md). Older
+# private builds read sdkconfig.defaults.heatbit. It's ignored now.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults.heatbit")
+    message(STATUS "sdkconfig.defaults.heatbit is ignored: the endpoints come from the stock image on the unit")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

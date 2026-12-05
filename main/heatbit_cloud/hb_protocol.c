@@ -927,17 +927,14 @@ static bool topic_valid(const char *t)
     return true;
 }
 
-hb_ep_change_t hb_endpoint_change_allowed(bool fixed_build, bool power_on_boot, int64_t uptime_us,
-                                          const char *current, const char *requested)
+hb_ep_change_t hb_endpoint_change_allowed(bool power_on_boot, int64_t uptime_us, const char *current,
+                                          const char *requested)
 {
     if (requested == NULL) {
         return HB_EP_CHANGE_OK;
     }
     if (current != NULL && strcmp(current, requested) == 0) {
         return HB_EP_CHANGE_OK;
-    }
-    if (fixed_build) {
-        return HB_EP_CHANGE_FIXED;
     }
     if (requested[0] == '\0') {
         return HB_EP_CHANGE_OK;
@@ -948,9 +945,9 @@ hb_ep_change_t hb_endpoint_change_allowed(bool fixed_build, bool power_on_boot, 
     return HB_EP_CHANGE_NEEDS_POWER_ON;
 }
 
-int hb_endpoint_edit_window_left_s(bool fixed_build, bool power_on_boot, int64_t uptime_us)
+int hb_endpoint_edit_window_left_s(bool power_on_boot, int64_t uptime_us)
 {
-    if (fixed_build || !power_on_boot || uptime_us < 0 || uptime_us >= HB_ENDPOINT_EDIT_WINDOW_US) {
+    if (!power_on_boot || uptime_us < 0 || uptime_us >= HB_ENDPOINT_EDIT_WINDOW_US) {
         return 0;
     }
     return (int)((HB_ENDPOINT_EDIT_WINDOW_US - uptime_us + 999999) / 1000000);

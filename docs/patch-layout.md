@@ -10,7 +10,7 @@ only small hooks in upstream files.
 | Path | What |
 |---|---|
 | `main/bitair/` | Bitair board: purifier fan logic and safety rules, sensors, LED, VBUS, filter estimate, air history, presets and step-down, input power estimator and limiter (`bitair_power.*`), update policy, trial and return to stock (`bitair_ota*`), boot-time chip lock check (`bitair_lock*`, see [chip-lock.md](chip-lock.md)), project name and update repository (`bitair_project.h`), settings validation, `/api/bitair/*` |
-| `main/heatbit_cloud/` | Heatbit app link: protocol (ported, see NOTICE), runtime endpoints and allowlist, connection task |
+| `main/heatbit_cloud/` | Heatbit app link: protocol (ported, see NOTICE), runtime endpoints and allowlist, the endpoint search in the stock image on the unit (`hb_stock_scan.c`), connection task |
 | `main/http_server/axe-os/src/app/bitair/` | Web UI: Air page, dashboard strip, presets, power limits, return to stock, update checks (SHA-256, image check), Heatbit app link settings, Open-Meteo client, and their tests |
 | `test/bitair_host/`, `test/heatbit_host/` | Host unit tests (no ESP-IDF needed) |
 | `tools/` (new files) | endpoint extractor, otadata maker, privacy check, sync script, mock API |
@@ -24,9 +24,9 @@ only small hooks in upstream files.
 
 | File | Hook |
 |---|---|
-| `CMakeLists.txt` | optional private `sdkconfig.defaults.heatbit` with a guard against OTA options |
+| `CMakeLists.txt` | note that an old local `sdkconfig.defaults.heatbit` is ignored |
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
-| `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch and optional private seeds) |
+| `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch, MQTT, reported version) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
 | `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table, one-time import of the stock Wi-Fi settings |
 | `main/main.c` | update trial check right after NVS init; start the Bitair task and the Heatbit app link on Bitair boards |
@@ -82,7 +82,8 @@ update fields of [updates.md](updates.md). Unavailable sensor values are `-1`.
 - `GET /api/bitair/history`: `{intervalS, count, lastAgeS, co2[], tvoc[], temp[], rh[], fan[]}`, oldest first, `null`
   for gaps, 2-minute averages for up to 24 h.
 - `GET /api/bitair/presets`: the preset table and step-down limits.
-- `GET /api/bitair/heatbit`: the Heatbit endpoint settings and whether they are complete.
+- `GET /api/bitair/heatbit`: the Heatbit endpoint settings, whether they are complete, and where they came from.
+- `POST /api/bitair/heatbit/detect`: find the Heatbit endpoints in the stock image on the unit again.
 - `GET /api/bitair/power`, `POST /api/bitair/power-clear`: see [power-safety.md](power-safety.md).
 - `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock`, `POST` and `GET /api/bitair/ota/github` (install a
   release on the device): see [updates.md](updates.md).

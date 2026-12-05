@@ -276,10 +276,14 @@ export interface HeatbitEndpoints {
   heatbitMqttCommandsTopic: string;
   heatbitConfigured?: number;
   heatbitMqttConfigured?: number;
-  // 1: this build uses compiled-in endpoints, they can't be changed
-  heatbitEndpointsFixed?: number;
   // Seconds left to change them after the unit was plugged in, 0 = closed
   heatbitEndpointsEditableS?: number;
+  // Finding the endpoints in the stock Heatbit firmware on the unit:
+  // 'running', 'saved', 'kept', 'not found', 'no stock image', 'not needed', ...
+  heatbitDetectState?: string;
+  // Slot and stock version the values came from, e.g. 'factory 0.0.30'
+  heatbitDetectSource?: string;
+  heatbitDetectFields?: number;
 }
 
 export const FAN_MODES: { value: PurifierFanMode; label: string }[] = [

@@ -3,7 +3,8 @@
 //   GET  /api/bitair/presets          overclock preset table and limits
 //   GET  /api/bitair/power            input power estimate, limiter state and events
 //   GET  /api/bitair/ota              app slots, update policy, trial state
-//   GET  /api/bitair/heatbit          Heatbit app link endpoint settings
+//   GET  /api/bitair/heatbit          Heatbit app link endpoint settings and detection state
+//   POST /api/bitair/heatbit/detect   find the endpoints in the stock Heatbit image on the unit again
 //   POST /api/bitair/return-to-stock  {"confirm":"return-to-stock"}: boot the Heatbit firmware
 //   POST /api/bitair/power-clear      clear a latched input power trip
 //   POST /api/bitair/ota/github       {"tag":"v2.15.4-air.3","replaceStock":false}: install that release,
@@ -23,6 +24,9 @@
 #include "http_server.h"
 #include "bitair.h"
 #include "bitair_ota.h"
+#ifdef CONFIG_HEATBIT_CLOUD
+#include "heatbit_cloud.h"
+#endif
 
 static const char *TAG = "bitair_http";
 static int s_prebuffer_len = 1024;
@@ -123,6 +127,14 @@ static esp_err_t POST_bitair(httpd_req_t *req)
                 res = send_msg(req, status, msg);
             }
         }
+#ifdef CONFIG_HEATBIT_CLOUD
+    } else if (strncmp(what, "heatbit/detect", 14) == 0 && (what[14] == '\0' || what[14] == '?')) {
+        if (heatbit_cloud_detect_request() == ESP_OK) {
+            res = send_msg(req, NULL, "Looking for the Heatbit endpoints in the stock firmware on the unit");
+        } else {
+            res = send_msg(req, "409 Conflict", "The Heatbit app link isn't running on this unit");
+        }
+#endif
     } else if (strncmp(what, "power-clear", 11) == 0 && (what[11] == '\0' || what[11] == '?')) {
         res = send_msg(req, NULL, bitair_power_clear() ? "Power trip cleared" : "Nothing to clear");
     } else {

@@ -28,9 +28,30 @@ cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \
 ASAN_OPTIONS=detect_leaks=${DETECT_LEAKS:-0} "$OUT" "$TOKENS"
 "$PYTHON" -I "$HERE/verify_fernet.py" "$TOKENS"
 
-# Static guards: the app link must never contain an OTA client, and privately
-# configured endpoints (untracked sdkconfig.defaults.heatbit) must never appear
-# in tracked files. Public builds set the endpoints at runtime.
+# Finding the endpoints in a stock image (hb_stock_scan.c), then the same
+# images through tools/extract_heatbit_endpoints.py: both must agree.
+cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \
+   -I"$SRC" -I"$ROOT/main/bitair" -I"$CJSON_DIR" -I"$OPENSSL_DIR/include" \
+   "$SRC/hb_protocol.c" "$SRC/hb_stock_scan.c" "$ROOT/main/bitair/bitair_logic.c" "$HERE/hb_crypto_openssl.c" \
+   "$HERE/test_hb_stock_scan.c" "$OUT.cjson.o" -L"$OPENSSL_DIR/lib" -lcrypto -lm -o "$OUT.scan"
+FIX=$(mktemp -d "${TMPDIR:-/tmp}/hb_scan.XXXXXX")
+ASAN_OPTIONS=detect_leaks=${DETECT_LEAKS:-0} "$OUT.scan" --fixtures "$FIX"
+for f in "$FIX"/xcheck_*.bin; do
+    ASAN_OPTIONS=detect_leaks=0 "$OUT.scan" --scan "$f" > "$f.c.json"
+    "$PYTHON" -I "$ROOT/tools/extract_heatbit_endpoints.py" "$f" -o "$f.py.json" >/dev/null 2>&1
+    if ! "$PYTHON" -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+            "$f.c.json" "$f.py.json"; then
+        echo "cross-check: hb_stock_scan.c and extract_heatbit_endpoints.py disagree on $(basename "$f")" >&2
+        exit 1
+    fi
+done
+rm -rf "$FIX"
+echo "cross-check with extract_heatbit_endpoints.py: ok"
+
+# Static guards: the app link must never contain an OTA client, and endpoint
+# values from a local sdkconfig.defaults.heatbit (left over from the old
+# private builds, untracked) must never appear in tracked files. The firmware
+# finds the endpoints in the stock image on the unit at runtime.
 fail=0
 for pat in esp_https_ota esp_ota_begin esp_ota_write esp_ota_set_boot_partition ota_manager; do
     if grep -rn -- "$pat" "$SRC" >/dev/null 2>&1; then

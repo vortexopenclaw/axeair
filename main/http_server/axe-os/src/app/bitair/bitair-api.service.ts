@@ -146,4 +146,10 @@ export class BitairApiService {
     }
     return this.http.get<HeatbitEndpoints>(`${uri}/api/bitair/heatbit`).pipe(timeout(API_TIMEOUT));
   }
+
+  // Finds the endpoints in the stock Heatbit firmware on the unit again. The
+  // device scans in the background: poll heatbitEndpoints() for the result.
+  public heatbitDetect(uri: string = ''): Observable<{ message: string }> {
+    return this.http.post<{ message: string }>(`${uri}/api/bitair/heatbit/detect`, {}).pipe(timeout(API_TIMEOUT));
+  }
 }

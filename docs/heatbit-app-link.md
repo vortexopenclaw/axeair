@@ -3,11 +3,13 @@
 The Heatbit app link lets the official Heatbit phone app keep working with your own Bitair after you install this
 firmware: it shows the unit online with hashrate, power, CO₂, and TVOC, and its fan and on/off controls work.
 
-- **Optional and off by default.** Nothing connects to Heatbit until you set the server settings and turn the link on.
+- **Optional and off by default.** Nothing connects to Heatbit until you turn the link on.
+- **Sets itself up.** Every Bitair keeps a copy of the Heatbit firmware in its own flash. The firmware reads the
+  Heatbit server settings from that copy, so there's nothing to type in. Entering them by hand is the fallback.
 - **For your own device.** It uses the identity the stock firmware stored on your unit (NVS namespace `device`, keys
   `uuid` and `worker_id`, opened read only). It never creates, registers, or copies an identity.
-- **No addresses in this repository.** The firmware ships with every server setting empty. You copy them from your
-  own stock firmware backup.
+- **No addresses in this repository.** The firmware ships with every server setting empty and finds them on your
+  unit at runtime.
 - **Heatbit firmware updates are disabled.** There is no Heatbit OTA client, and any firmware-update address is
   refused (see [Safety](#safety)).
 
@@ -15,22 +17,32 @@ Heatbit publishes the Bitair firmware under GPL-3.0 and its documentation allows
 firmware on a Bitair they own. This link reuses message code from that firmware (see [NOTICE](../NOTICE)). It is not
 made or endorsed by Heatbit Inc.
 
-## What you need
+## Turn the link on
 
-- Your own full flash backup, made before you installed this firmware (see the [README](../readme.md#install)).
-- Python 3.
-
-## 1. Find the settings in your backup
+On the **Air** page, tick **Link** in the Heatbit app section, or:
 
 ```sh
-python3 -I tools/extract_heatbit_endpoints.py my_bitair_backup.bin -o heatbit-endpoints.json
+curl -X PATCH http://<device-ip>/api/system -H 'Content-Type: application/json' -d '{"heatbitLink":1}'
 ```
 
-The script reads the stock firmware image in your backup and searches it for the server addresses (a static string
-search). It opens no network connection. It prints which fields it found and writes a JSON file with only the server
-settings, never your identity. Use `--quiet` to hide the values on screen.
+Within about a minute the status pill shows **Connected**, and the app shows the unit online. That's all.
 
-Keep `heatbit-endpoints.json` private. Do not post it, commit it, or attach it to an issue.
+## Where the server settings come from
+
+At boot, when the saved server settings are incomplete, the firmware looks for them in the Heatbit firmware copies on
+the unit: the factory slot and, if an update left one there, a newer copy in an OTA slot. It only uses copies whose
+whole image verifies, prefers the newest Heatbit version, and runs the same static string search as
+`tools/extract_heatbit_endpoints.py`. Every value goes through the same checks as a value you save by hand, so
+malformed values and anything that looks like a firmware-update address are refused. It saves what it finds in NVS
+and never logs the values.
+
+- It runs once per set of Heatbit copies. Restarts don't scan again, and neither does a boot after you cleared the
+  settings on purpose.
+- It doesn't replace settings you entered yourself. **Detect from stock firmware** in **Settings > Advanced: Heatbit
+  app link** (or `POST /api/bitair/heatbit/detect`) scans again and replaces them.
+- The settings page shows the result, for example "Found in the Heatbit firmware on the unit (factory 0.0.30)".
+
+The values come from the unit's own flash, not from the network, so the 10 minute rule below doesn't apply to them.
 
 | Setting | API field | Required |
 |---|---|---|
@@ -43,15 +55,31 @@ Keep `heatbit-endpoints.json` private. Do not post it, commit it, or attach it t
 | MQTT telemetry topic, one `%s` for the device ID | `heatbitMqttTelemetryTopic` | for telemetry |
 | MQTT commands topic, one `%s` for the device ID | `heatbitMqttCommandsTopic` | for telemetry |
 
-The MQTT port is a number inside the firmware code, not text, so the script finds it with a heuristic and says so. If
-it cannot, it falls back to 1883: check it.
+The device refuses `heatbitLink` until the four required settings are set.
 
-## 2. Save them on the device
+## Entering them by hand (fallback)
+
+You only need this if the unit has no Heatbit firmware copy left, or the copy doesn't have the settings. You need
+your own full flash backup, made before you installed this firmware (see the [README](../readme.md#install)), and
+Python 3.
+
+```sh
+python3 -I tools/extract_heatbit_endpoints.py my_bitair_backup.bin -o heatbit-endpoints.json
+```
+
+The script reads the stock firmware image in your backup and searches it for the server addresses, the same way the
+firmware does. It opens no network connection. It prints which fields it found and writes a JSON file with only the
+server settings, never your identity. Use `--quiet` to hide the values on screen. Keep `heatbit-endpoints.json`
+private. Don't post it, commit it, or attach it to an issue.
+
+The MQTT port is a number inside the firmware code, not text, so it's found with a heuristic. If it isn't found, set
+it yourself.
 
 The endpoints receive your unit's identity, and any device on your network can reach the web API. So the firmware
-only accepts new endpoint values in the **first 10 minutes after the unit is plugged in** (a power-on, not a restart
-from the web UI or a crash). Unplug the unit, plug it back in, and save within 10 minutes. Clearing the values and
-saving the current values again work any time. The settings page shows whether the window is open.
+only accepts new endpoint values over the API in the **first 10 minutes after the unit is plugged in** (a power-on,
+not a restart from the web UI or a crash). Unplug the unit, plug it back in, and save within 10 minutes. Clearing the
+values, saving the current values again, and **Detect from stock firmware** work any time. The settings page shows
+whether the window is open.
 
 Either paste them into **Settings > Advanced: Heatbit app link** and click **Save**, or send the JSON file:
 
@@ -59,19 +87,10 @@ Either paste them into **Settings > Advanced: Heatbit app link** and click **Sav
 curl -X PATCH http://<device-ip>/api/system -H 'Content-Type: application/json' -d @heatbit-endpoints.json
 ```
 
-The settings are stored in NVS and survive restarts and firmware updates. The device checks every value when you save
-it: malformed values and anything that looks like a firmware-update address are refused with HTTP 400.
+The settings are stored in NVS and survive restarts and firmware updates. Malformed values and anything that looks
+like a firmware-update address are refused with HTTP 400.
 
-## 3. Turn the link on
-
-On the **Air** page, tick **Link** in the Heatbit app section, or:
-
-```sh
-curl -X PATCH http://<device-ip>/api/system -H 'Content-Type: application/json' -d '{"heatbitLink":1}'
-```
-
-The device refuses `heatbitLink` until the four required settings are set. Within about a minute the status pill
-shows **Connected**, and the app shows the unit online.
+## Options
 
 ### Pool from the app
 
@@ -104,7 +123,8 @@ Manual and Temp target modes set in the web UI show as Medium in the app.
 ## Turning it off
 
 Untick **Link**, or PATCH `{"heatbitLink":0}`. The connections close at once and a mining pause set by the app is
-released. **Clear all** in Settings removes the server settings too.
+released. **Clear all** in Settings removes the server settings too. They stay cleared after a restart until you use
+**Detect from stock firmware** or enter them again.
 
 ## Safety
 
@@ -115,21 +135,20 @@ released. **Clear all** in Settings removes the server settings too.
   `.bin`, `..`, or an `fw.*` host is refused, both when saved and before every request. HTTP redirects are disabled.
 - HTTPS and WSS use the ESP-IDF certificate bundle.
 - The identity and the pool password are never logged or shown in the API.
-- Endpoint changes need someone at the unit: they're only accepted in the 10 minutes after plugging it in. Without
-  that, any device on the network could point the link at its own server and collect the identity, which can't be
-  changed. Other settings, like the pool, can still be changed by anyone who reaches the web API, so keep the device
-  on a trusted network.
-
-## Private builds (optional)
-
-If you build the firmware yourself for your own unit, you can pre-seed the defaults of these settings at build time:
-copy `sdkconfig.defaults.heatbit.example` to `sdkconfig.defaults.heatbit` (gitignored) and fill it in. Such a build
-uses the built-in endpoints only: values stored in NVS are ignored, and the API refuses changes. Never publish a
-binary built this way.
+- Endpoint changes over the API need someone at the unit: they're only accepted in the 10 minutes after plugging it
+  in. Without that, any device on the network could point the link at its own server and collect the identity, which
+  can't be changed. **Detect from stock firmware** can only restore the values from the Heatbit copy on the unit, so
+  it's allowed any time. Other settings, like the pool, can still be changed by anyone who reaches the web API, so keep
+  the device on a trusted network.
+- The search for the settings only reads the Heatbit copies in flash. It never writes to them, and it skips any copy
+  that doesn't verify or that an update is replacing.
 
 ## API
 
-`GET /api/bitair/heatbit` returns the endpoint settings, `heatbitEndpointsFixed` (1 in a build with built-in
-endpoints) and `heatbitEndpointsEditableS` (seconds left to change them, 0 when closed). `GET /api/system/info` has the link status fields
-(`heatbitLink`, `heatbitConfigured`, `heatbitStatus`, `heatbitConnected`, `heatbitLastCommand`, `heatbitLastError`,
-and more). See [patch-layout.md](patch-layout.md#api) for the full list of Bitair fields.
+`GET /api/bitair/heatbit` returns the endpoint settings, `heatbitEndpointsEditableS` (seconds left to change them over
+the API, 0 when closed), and the result of the search in the Heatbit firmware: `heatbitDetectState` (for example
+`saved`, `kept`, `not found`, `no stock image`, `running`), `heatbitDetectSource` (slot and Heatbit version, for
+example `factory 0.0.30`), and `heatbitDetectFields` (0 to 8). `POST /api/bitair/heatbit/detect` searches again.
+`GET /api/system/info` has the link status fields (`heatbitLink`, `heatbitConfigured`, `heatbitStatus`,
+`heatbitConnected`, `heatbitLastCommand`, `heatbitLastError`, and more). See [patch-layout.md](patch-layout.md#api)
+for the full list of Bitair fields.

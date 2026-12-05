@@ -76,10 +76,8 @@ Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image dow
 upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after the confirmation in step 3. Scripts and tools
 must send the same confirmation.
 
-**Private builds.** A build with the Heatbit app endpoints built in (see
-[heatbit-app-link.md](heatbit-app-link.md#private-builds-optional)) warns before **Install**: release builds don't
-contain those endpoints, so after the update the Heatbit app link won't connect until you enter them again in
-Settings. Install your own private build with **Browse** to keep them.
+**Heatbit app link.** Updates keep it working. Its server settings live in NVS, and the firmware finds them in the
+Heatbit firmware copy on the unit when they're missing (see [heatbit-app-link.md](heatbit-app-link.md)).
 
 ## Install on the device
 

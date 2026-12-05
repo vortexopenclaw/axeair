@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Find the Heatbit app link endpoints in YOUR OWN stock firmware backup.
 
+You don't normally need this: the firmware finds the same settings in the
+Heatbit firmware copy on the unit by itself (docs/heatbit-app-link.md). Use
+this script as the manual fallback, for example when the unit no longer has a
+stock copy.
+
 Static string search only: this script reads a flash image from disk and never
 opens a network connection. Make the backup from your own Bitair before you
 install anything else:
@@ -145,16 +150,19 @@ def extract(app):
         elif any(k in t.lower() for k in ("telemetry", "state", "status", "data")):
             res.setdefault("heatbitMqttTelemetryTopic", t)
 
-    # The port is a compiled integer, not a string. Heuristic: a common MQTT
-    # port stored as a 32-bit literal exactly once.
-    hits = [p for p in COMMON_MQTT_PORTS if app.count(struct.pack("<I", p)) == 1]
+    # The port is a compiled integer, not a string. Heuristic: the one common
+    # MQTT port stored as a 32-bit literal exactly once, else the only one
+    # stored at all (factory 0.0.30 stores it twice). Never a guess. The
+    # firmware uses the same rule (main/heatbit_cloud/hb_stock_scan.c).
+    counts = {p: app.count(struct.pack("<I", p)) for p in COMMON_MQTT_PORTS}
+    once = [p for p, n in counts.items() if n == 1]
+    present = [p for p, n in counts.items() if n >= 1]
     port_note = ""
-    if len(hits) == 1:
-        res["heatbitMqttPort"] = hits[0]
+    if len(once) == 1 or len(present) == 1:
+        res["heatbitMqttPort"] = once[0] if len(once) == 1 else present[0]
         port_note = "heuristic"
     elif "heatbitMqttHost" in res:
-        res["heatbitMqttPort"] = 1883
-        port_note = "not found, using 1883 (check)"
+        port_note = "not found, set it by hand"
     return res, skipped, port_note
 
 
@@ -199,7 +207,7 @@ def main():
     print(f"\nFrom {label}:")
     for k in REQUIRED + OPTIONAL:
         state = "found" if k in res else "MISSING"
-        note = f" ({port_note})" if k == "heatbitMqttPort" and port_note and k in res else ""
+        note = f" ({port_note})" if k == "heatbitMqttPort" and port_note else ""
         value = "" if a.quiet or k not in res else f": {res[k]}"
         print(f"  {k:28s} {state}{note}{value}")
 

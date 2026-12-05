@@ -66,6 +66,20 @@ esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const cha
 // GET /api/bitair/ota/github: state, tag, error, received, total, percent, busy.
 cJSON *bitair_ota_github_status_json(void);
 
+// Heatbit stock images in factory and the OTA slots (not the running one), for
+// the Heatbit app link setup (heatbit_cloud.c). With verify, each image is
+// verified in full (about 1-2 s each) and only verified images are returned.
+// Without, only the app descriptions are read (cheap, image_len is 0).
+// Returns how many were found, or -1 while an update is running (a stock slot
+// may be being overwritten).
+typedef struct {
+    const esp_partition_t *part;
+    char version[33];
+    uint32_t image_len;          // bytes of the image, from the verification
+    uint8_t elf_sha256[32];      // from the app description
+} bitair_stock_image_t;
+int bitair_ota_stock_images(bitair_stock_image_t *out, int max, bool verify);
+
 // Selects the stock slot to boot next. On success *label is the slot.
 esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_len);
 

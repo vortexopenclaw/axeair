@@ -85,6 +85,19 @@ def main():
         checks["split: ws url"] = j3.get("heatbitWsUrl") == "wss://api.example.invalid:8443/ws/things"
         checks["split: exit 0"] = r3.returncode == 0
 
+        # Port stored twice (like factory 0.0.30) and no other candidate: found.
+        img = app_image("bitair-miner", "0.0.30", full_urls, port=8883)
+        img += b"\x00" * (-len(img) % 4) + struct.pack("<I", 8883)
+        with open(p2, "wb") as f:
+            f.write(img)
+        run(p2, "-o", out)
+        checks["port stored twice"] = json.load(open(out)).get("heatbitMqttPort") == 8883
+        # No port literal: not guessed.
+        with open(p2, "wb") as f:
+            f.write(app_image("bitair-miner", "0.0.30", full_urls))
+        run(p2, "-o", out)
+        checks["no port, no guess"] = "heatbitMqttPort" not in json.load(open(out))
+
         # This firmware's own image is skipped.
         p3 = os.path.join(d, "own.bin")
         with open(p3, "wb") as f:

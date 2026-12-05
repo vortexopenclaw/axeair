@@ -85,8 +85,9 @@ Actions tab.
 
 ## Releases by hand
 
-Commit to `main`, then tag `v<upstream>-air.<n+1>`. Every release must be built by CI from a public tag. Never upload a
-binary built with `sdkconfig.defaults.heatbit`: those private builds contain your endpoint seeds.
+Commit to `main`, then tag `v<upstream>-air.<n+1>`. Every release must be built by CI from a public tag. There's only
+one build: the firmware finds the Heatbit endpoints in the stock image on the unit, and nothing about them is built in.
+Never commit endpoint values, not even in tests.
 
 ## Privacy
 

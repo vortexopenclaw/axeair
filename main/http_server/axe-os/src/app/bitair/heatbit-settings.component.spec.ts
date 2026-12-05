@@ -1,6 +1,7 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideToastr } from 'ngx-toastr';
 import { HEATBIT_PATTERNS, HeatbitSettingsComponent, otaLike } from './heatbit-settings.component';
 
@@ -89,7 +90,7 @@ describe('HeatbitSettingsComponent', () => {
     function load(extra: object): HeatbitSettingsComponent {
       TestBed.configureTestingModule({
         imports: [HeatbitSettingsComponent],
-        providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()],
+        providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations()],
       });
       fixture = TestBed.createComponent(HeatbitSettingsComponent);
       fixture.componentInstance.info = { boardVersion: 'bitair', heatbitLink: 1, heatbitMqtt: 1, heatbitPoolSync: 1 } as any;
@@ -103,18 +104,44 @@ describe('HeatbitSettingsComponent', () => {
 
     afterEach(() => http.verify());
 
-    it('shows compiled-in endpoints read-only, without Clear all', () => {
-      const c = load({ heatbitEndpointsFixed: 1, heatbitEndpointsEditableS: 0 });
-      expect(c.endpointsEditable).toBeFalse();
-      expect(c.form!.get('heatbitApiUrl')!.disabled).toBeTrue();
-      expect(c.form!.get('heatbitMqtt')!.disabled).toBeFalse();
+    it('says where the endpoints came from', () => {
+      load({ heatbitEndpointsEditableS: 0, heatbitDetectState: 'saved', heatbitDetectSource: 'factory 0.0.30', heatbitDetectFields: 8 });
       const el: HTMLElement = fixture.nativeElement;
-      expect(el.querySelector('[data-testid="heatbit-endpoint-lock"]')?.textContent).toContain('built in');
-      expect(el.textContent).not.toContain('Clear all');
+      expect(el.querySelector('[data-testid="heatbit-detect-state"]')?.textContent).toContain('Found in the Heatbit firmware on the unit (factory 0.0.30)');
+      expect(el.textContent).toContain('Clear all');
+      expect(el.querySelector('[data-testid="heatbit-detect"]')).not.toBeNull();
+    });
+
+    it('finds the endpoints again on request, outside the edit window too', fakeAsync(() => {
+      const c = load({ heatbitEndpointsEditableS: 0, heatbitDetectState: 'scanned before' });
+      expect(c.form!.get('heatbitApiUrl')!.disabled).toBeTrue();
+      (fixture.nativeElement.querySelector('[data-testid="heatbit-detect"]') as HTMLButtonElement).click();
+      const post = http.expectOne(r => r.method === 'POST' && r.url === '/api/bitair/heatbit/detect');
+      post.flush({ message: 'ok' });
+      expect(c.detecting).toBeTrue();
+      tick(HeatbitSettingsComponent.DETECT_POLL_MS);
+      http.expectOne('/api/bitair/heatbit').flush({ ...base, heatbitEndpointsEditableS: 0, heatbitDetectState: 'running' });
+      expect(c.detecting).toBeTrue();
+      tick(HeatbitSettingsComponent.DETECT_POLL_MS);
+      http.expectOne('/api/bitair/heatbit').flush({
+        ...base, heatbitEndpointsEditableS: 0, heatbitDetectState: 'saved', heatbitDetectSource: 'ota_1 0.0.38', heatbitDetectFields: 8,
+      });
+      expect(c.detecting).toBeFalse();
+      expect(c.detectText).toContain('ota_1 0.0.38');
+      tick(HeatbitSettingsComponent.DETECT_POLL_MS * 3);
+      http.expectNone('/api/bitair/heatbit');
+    }));
+
+    it('shows when the stock firmware has no endpoints', () => {
+      const c = load({ heatbitEndpointsEditableS: 0, heatbitDetectState: 'not found', heatbitDetectSource: 'factory 0.0.1' });
+      expect(c.detectText).toContain('Enter them by hand');
+      const c2 = c;
+      c2.endpoints = { ...c2.endpoints!, heatbitDetectState: 'no stock image', heatbitDetectSource: '' };
+      expect(c2.detectText).toContain('no Heatbit firmware copy');
     });
 
     it('locks the endpoints outside the window after plugging in', () => {
-      const c = load({ heatbitEndpointsFixed: 0, heatbitEndpointsEditableS: 0 });
+      const c = load({ heatbitEndpointsEditableS: 0 });
       expect(c.form!.get('heatbitWsUrl')!.disabled).toBeTrue();
       const el: HTMLElement = fixture.nativeElement;
       expect(el.querySelector('[data-testid="heatbit-endpoint-lock"]')?.textContent).toContain('unplug the unit');
@@ -122,7 +149,7 @@ describe('HeatbitSettingsComponent', () => {
     });
 
     it('allows changes inside the window and says how long', () => {
-      const c = load({ heatbitEndpointsFixed: 0, heatbitEndpointsEditableS: 290 });
+      const c = load({ heatbitEndpointsEditableS: 290 });
       expect(c.endpointsEditable).toBeTrue();
       expect(c.editableMin).toBe(5);
       expect(c.form!.get('heatbitApiUrl')!.disabled).toBeFalse();
