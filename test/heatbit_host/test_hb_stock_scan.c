@@ -542,6 +542,28 @@ static void write_fixtures(const char *dir)
     }
 }
 
+/* Every state name fits the buffer heatbit_cloud.c reports it from. A name
+ * that didn't fit reached the API and the Settings page cut short ("update
+ * running, try lat" in a 24-byte buffer). The page matches on these words. */
+static void test_detect_state_names(void)
+{
+    for (int i = 0; i < HB_DETECT_STATE_COUNT; i++) {
+        const char *n = hb_detect_state_name((hb_detect_state_t)i);
+        CHECK(n != NULL && n[0] != '\0');
+        CHECK(strlen(n) < HB_DETECT_STATE_MAX);
+        char buf[HB_DETECT_STATE_MAX];
+        snprintf(buf, sizeof(buf), "%s", n);
+        CHECK_STR(buf, n);
+        for (int k = 0; k < i; k++) {
+            CHECK(strcmp(n, hb_detect_state_name((hb_detect_state_t)k)) != 0);
+        }
+    }
+    CHECK_STR(hb_detect_state_name(HB_DETECT_UPDATE_RUNNING), "update running, try later");
+    CHECK_STR(hb_detect_state_name(HB_DETECT_SAVED), "saved");
+    CHECK_STR(hb_detect_state_name(HB_DETECT_RUNNING), "running");
+    CHECK_STR(hb_detect_state_name(HB_DETECT_STATE_COUNT), "not run");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "--scan") == 0) {
@@ -564,6 +586,7 @@ int main(int argc, char **argv)
     test_update_hosts_refused();
     test_ws_same_host_and_ports();
     test_pick();
+    test_detect_state_names();
     if (argc == 3 && strcmp(argv[1], "--fixtures") == 0) {
         write_fixtures(argv[2]);
     }

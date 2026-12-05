@@ -608,6 +608,25 @@ int hb_scan_version_cmp(const char *a, const char *b)
     return 0;
 }
 
+const char *hb_detect_state_name(hb_detect_state_t s)
+{
+    switch (s) {
+        case HB_DETECT_NOT_RUN:        return "not run";
+        case HB_DETECT_RUNNING:        return "running";
+        case HB_DETECT_SAVED:          return "saved";
+        case HB_DETECT_KEPT:           return "kept";
+        case HB_DETECT_NOT_FOUND:      return "not found";
+        case HB_DETECT_NO_STOCK:       return "no stock image";
+        case HB_DETECT_SCANNED_BEFORE: return "scanned before";
+        case HB_DETECT_NOT_NEEDED:     return "not needed";
+        case HB_DETECT_UPDATE_RUNNING: return "update running, try later";
+        case HB_DETECT_FAILED_MEMORY:  return "failed (out of memory)";
+        case HB_DETECT_FAILED_READ:    return "failed (flash read)";
+        case HB_DETECT_STATE_COUNT:    break;
+    }
+    return "not run";
+}
+
 int hb_scan_pick(const hb_scan_rank_t *c, int n)
 {
     int best = -1;

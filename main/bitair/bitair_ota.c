@@ -1253,6 +1253,9 @@ esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const cha
     }
     snprintf(s_gs->SYSTEM_MODULE.firmware_update_filename, 20, "esp-miner.bin");
     snprintf(s_gs->SYSTEM_MODULE.firmware_update_status, 20, "Downloading...");
+    // The task owns rq from here and frees it when it ends, which can happen
+    // before xTaskCreate returns on the other core: write the answer first.
+    snprintf(msg, msg_len, "Downloading %s from %s on the device", rq->tag, rq->repo);
     // TLS needs a larger stack. It stays in internal RAM because flash writes
     // turn the PSRAM cache off.
     if (xTaskCreate(dl_task, "bitair_dl", DL_STACK, rq, 5, NULL) != pdPASS) {
@@ -1262,7 +1265,6 @@ esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const cha
         snprintf(msg, msg_len, "Could not start the download task");
         return ESP_FAIL;
     }
-    snprintf(msg, msg_len, "Downloading %s from %s on the device", tag, rq->repo);
     return ESP_OK;
 }
 

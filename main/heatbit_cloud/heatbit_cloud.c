@@ -293,14 +293,14 @@ typedef enum {
 
 static volatile bool s_task_running;
 static volatile bool s_detect_request;
-static char s_detect_state[24] = "not run";   /* guarded by s_lock */
+static char s_detect_state[HB_DETECT_STATE_MAX] = "not run";   /* guarded by s_lock */
 static char s_detect_source[64];
 static int s_detect_fields;
 
-static void set_detect(const char *state, const char *source, int fields)
+static void set_detect(hb_detect_state_t state, const char *source, int fields)
 {
     st_lock();
-    snprintf(s_detect_state, sizeof(s_detect_state), "%s", state);
+    snprintf(s_detect_state, sizeof(s_detect_state), "%s", hb_detect_state_name(state));
     if (source != NULL) {
         snprintf(s_detect_source, sizeof(s_detect_source), "%s", source);
         s_detect_fields = fields;
@@ -431,24 +431,24 @@ static bool detect_save(const hb_scan_result_t *r, bool overwrite)
 
 static detect_result_t detect_run(bool overwrite)
 {
-    set_detect("running", NULL, 0);
+    set_detect(HB_DETECT_RUNNING, NULL, 0);
     detect_result_t res = DETECT_RETRY;
     bitair_stock_image_t *imgs = calloc(DETECT_MAX_IMAGES, sizeof(*imgs));
     hb_scan_result_t *found = heap_caps_calloc(DETECT_MAX_IMAGES, sizeof(*found), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     hb_scan_t *sc = heap_caps_malloc(sizeof(*sc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t *buf = malloc(DETECT_CHUNK);
     if (imgs == NULL || found == NULL || sc == NULL || buf == NULL) {
-        set_detect("failed (out of memory)", "", 0);
+        set_detect(HB_DETECT_FAILED_MEMORY, "", 0);
         goto out;
     }
     int n = bitair_ota_stock_images(imgs, DETECT_MAX_IMAGES, true);
     if (n < 0) {
-        set_detect("update running, try later", "", 0);
+        set_detect(HB_DETECT_UPDATE_RUNNING, "", 0);
         goto out;
     }
     if (n == 0) {
         ESP_LOGW(TAG, "Heatbit endpoints: no verified Heatbit stock image on this unit");
-        set_detect("no stock image", "", 0);
+        set_detect(HB_DETECT_NO_STOCK, "", 0);
         res = DETECT_NO_STOCK;
         goto out;
     }
@@ -470,7 +470,7 @@ static detect_result_t detect_run(bool overwrite)
         rank[i].version = imgs[i].version;
         if (!scan_image(&imgs[i], sc, buf, &found[i])) {
             ESP_LOGW(TAG, "Heatbit endpoints: reading the stock image in %s failed", imgs[i].part->label);
-            set_detect("failed (flash read)", "", 0);
+            set_detect(HB_DETECT_FAILED_READ, "", 0);
             goto out;
         }
         rank[i].fields = hb_scan_count(&found[i]);
@@ -481,7 +481,7 @@ static detect_result_t detect_run(bool overwrite)
         }
     }
     if (bitair_ota_busy()) {
-        set_detect("update running, try later", "", 0);   /* a slot may have changed under us */
+        set_detect(HB_DETECT_UPDATE_RUNNING, "", 0);   /* a slot may have changed under us */
         goto out;
     }
     int best = hb_scan_pick(rank, n);
@@ -491,14 +491,14 @@ static detect_result_t detect_run(bool overwrite)
     }
     if (best < 0 || !hb_scan_rest_complete(&found[best])) {
         ESP_LOGW(TAG, "Heatbit endpoints: not found in the stock firmware, set them in Settings");
-        set_detect("not found", source, best >= 0 ? rank[best].fields : 0);
+        set_detect(HB_DETECT_NOT_FOUND, source, best >= 0 ? rank[best].fields : 0);
         res = DETECT_NOT_FOUND;
         goto out;
     }
     bool wrote = detect_save(&found[best], overwrite);
     ESP_LOGI(TAG, "Heatbit endpoints: %d/8 fields found in the stock firmware in %s, %s", rank[best].fields, source,
              wrote ? "saved" : "the current settings were kept");
-    set_detect(wrote ? "saved" : "kept", source, rank[best].fields);
+    set_detect(wrote ? HB_DETECT_SAVED : HB_DETECT_KEPT, source, rank[best].fields);
     res = wrote ? DETECT_SAVED : DETECT_KEPT;
 out:
     if (found != NULL) {
@@ -518,25 +518,25 @@ static bool detect_at_boot(void)
 {
     endpoints_reload();
     if (s_ep_configured && s_ep_mqtt_configured) {
-        set_detect("not needed", "", 0);
+        set_detect(HB_DETECT_NOT_NEEDED, "", 0);
         return false;
     }
     bitair_stock_image_t imgs[DETECT_MAX_IMAGES];
     int n = bitair_ota_stock_images(imgs, DETECT_MAX_IMAGES, false);
     if (n < 0) {
-        set_detect("update running, try later", "", 0);
+        set_detect(HB_DETECT_UPDATE_RUNNING, "", 0);
         return true;
     }
     if (n == 0) {
         ESP_LOGW(TAG, "Heatbit endpoints incomplete and no Heatbit stock image on this unit: set them in Settings");
-        set_detect("no stock image", "", 0);
+        set_detect(HB_DETECT_NO_STOCK, "", 0);
         return false;
     }
     char fp[17], stored[17];
     stock_fingerprint(imgs, n, fp);
     if (fp[0] != '\0' && fingerprint_load(stored) && strcmp(fp, stored) == 0) {
         ESP_LOGI(TAG, "Heatbit endpoints incomplete, stock firmware already scanned (use Detect to scan again)");
-        set_detect("scanned before", "", 0);
+        set_detect(HB_DETECT_SCANNED_BEFORE, "", 0);
         return false;
     }
     /* Remember these images only once they were actually scanned, so a
@@ -554,7 +554,7 @@ esp_err_t heatbit_cloud_detect_request(void)
     if (!s_task_running || s_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    set_detect("running", NULL, 0);
+    set_detect(HB_DETECT_RUNNING, NULL, 0);
     s_detect_request = true;
     return ESP_OK;
 }

@@ -9,7 +9,6 @@ import { LiveDataService } from '../services/live-data.service';
 import { ProgressbarComponent } from '../components/progressbar/progressbar.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { AppChartComponent } from '../components/chart/app-chart.component';
-import { TooltipDirective } from '../directives/tooltip.directive';
 import { SegmentedComponent, SegmentOption } from './segmented.component';
 import { RatingBarComponent, QUALITY_COLOR } from './rating-bar.component';
 import { QualityPillComponent } from './quality-pill.component';
@@ -48,7 +47,7 @@ const HISTORY_REFRESH_MS = 2 * 60 * 1000;
   selector: 'app-air',
   standalone: true,
   imports: [
-    CommonModule, FormsModule, RouterModule, ProgressbarComponent, CheckboxComponent, AppChartComponent, TooltipDirective,
+    CommonModule, FormsModule, RouterModule, ProgressbarComponent, CheckboxComponent, AppChartComponent,
     SegmentedComponent, RatingBarComponent, QualityPillComponent, PurifierControlComponent,
   ],
   templateUrl: './air.component.html',

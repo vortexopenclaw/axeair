@@ -300,6 +300,7 @@ export class UpdateComponent implements OnDestroy {
   private pollInstall(tag: string) {
     const started = Date.now();
     let seenRunning = false;
+    let seenVerifying = false;
     this.installPoll = timer(INSTALL_POLL_MS, INSTALL_POLL_MS).pipe(
       switchMap(() => this.bitairApi.githubInstallStatus().pipe(catchError(() => of(null)))),
     ).subscribe(st => {
@@ -326,6 +327,7 @@ export class UpdateComponent implements OnDestroy {
           break;
         case 'verifying':
           seenRunning = true;
+          seenVerifying = true;
           this.firmwareUpdateProgress = 100;
           this.progressLabel = 'Verifying the image and the SHA-256...';
           break;
@@ -339,9 +341,17 @@ export class UpdateComponent implements OnDestroy {
           this.installFailed(st.error || 'The download failed.');
           break;
         case 'idle':
-          // Only after a restart: the version change reloads the page.
-          if (seenRunning) {
+          // The state lives in RAM, so idle after a running install means
+          // the miner restarted. After the check passed, that's the restart
+          // into the new version (the version change reloads the page).
+          // Before, the install didn't finish and the old version still runs.
+          if (seenVerifying) {
             this.stopInstallPoll();
+            this.firmwareUpdateProgress = 0;
+            this.updateStatus = 'success';
+            this.updateMessage = this.installedMessage(tag);
+          } else if (seenRunning) {
+            this.installFailed('The miner restarted before the download finished.');
           }
           break;
       }

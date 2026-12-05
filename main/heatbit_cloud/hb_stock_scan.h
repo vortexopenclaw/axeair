@@ -93,6 +93,27 @@ typedef struct {
 } hb_scan_rank_t;
 int hb_scan_pick(const hb_scan_rank_t *c, int n);
 
+/* States of the endpoint search, reported as heatbitDetectState in
+ * GET /api/bitair/heatbit. The Settings page matches on these words, and
+ * heatbit_cloud.c keeps the current one in a buffer of HB_DETECT_STATE_MAX
+ * bytes (NUL included), so every name must fit. */
+#define HB_DETECT_STATE_MAX 32
+typedef enum {
+    HB_DETECT_NOT_RUN = 0,
+    HB_DETECT_RUNNING,
+    HB_DETECT_SAVED,
+    HB_DETECT_KEPT,
+    HB_DETECT_NOT_FOUND,
+    HB_DETECT_NO_STOCK,
+    HB_DETECT_SCANNED_BEFORE,
+    HB_DETECT_NOT_NEEDED,
+    HB_DETECT_UPDATE_RUNNING,
+    HB_DETECT_FAILED_MEMORY,
+    HB_DETECT_FAILED_READ,
+    HB_DETECT_STATE_COUNT
+} hb_detect_state_t;
+const char *hb_detect_state_name(hb_detect_state_t s);
+
 #ifdef __cplusplus
 }
 #endif

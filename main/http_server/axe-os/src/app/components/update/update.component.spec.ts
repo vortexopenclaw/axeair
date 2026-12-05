@@ -258,6 +258,42 @@ describe('UpdateComponent on Bitair builds', () => {
         http.expectNone('/api/bitair/ota/github');
       }));
 
+      it('says so when the miner restarts during the download', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('downloading', { received: 500, total: 1000, percent: 50 }));
+        // Power cut or crash: the miner comes back on the old version, state idle.
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').error(new ProgressEvent('error'));
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('idle', { tag: '', busy: false }));
+        expect(component.updateStatus).toBe('error');
+        expect(component.updateMessage).toContain('restarted before the download finished');
+        expect(component.manualDownload).toBeTrue();
+        fixture.detectChanges();
+        expect(component.progressModal?.closable).toBeTrue();
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+      }));
+
+      it('reports the install when the restart after the check was missed', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('verifying'));
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('idle', { tag: '', busy: false }));
+        expect(component.updateStatus).toBe('success');
+        expect(component.updateMessage).toContain('v2.15.4-air.3 installed');
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+      }));
+
       it('gives up after the deadline', fakeAsync(() => {
         fixture.detectChanges();
         component.installFromRelease(release);

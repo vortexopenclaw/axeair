@@ -89,6 +89,46 @@ Commit to `main`, then tag `v<upstream>-air.<n+1>`. Every release must be built 
 one build: the firmware finds the Heatbit endpoints in the stock image on the unit, and nothing about them is built in.
 Never commit endpoint values, not even in tests.
 
+## Release checklist
+
+Work through it on the commit you're going to tag. Steps 1 and 2 are required for any release that adds or changes a
+feature, and recommended for a release that only fixes bugs.
+
+1. **Code review with OpenCodeReview (`ocr`) in delegation mode**, over everything since the last release. Install
+   the CLI (`npm install -g @alibaba-group/open-code-review`) and save the output outside the repository:
+
+   ```sh
+   PREV=$(git describe --tags --abbrev=0 --match 'v*-air.*' HEAD^)   # the last release tag
+   OUT=../axeair-review/ocr-$(git rev-parse --short HEAD)
+   mkdir -p "$OUT"
+   ocr delegate preview --format json --repo . --from "$PREV" --to HEAD > "$OUT/preview.json"
+   jq -r '.reviewable_files[].path' "$OUT/preview.json" > "$OUT/paths.txt"
+   tr '\n' '\0' < "$OUT/paths.txt" | xargs -0 ocr delegate rule --format json --repo . --from "$PREV" --to HEAD > "$OUT/rule.json"
+   git diff --name-only "$PREV" HEAD > "$OUT/changed.txt"   # everything, including what OCR excluded
+   ```
+
+   Then have your coding agent follow the upstream delegation instructions
+   ([open-code-review-delegate](https://github.com/alibaba/open-code-review/blob/main/skills/open-code-review-delegate/SKILL.md)):
+   review every file in `preview.json` against its rule group in `rule.json`, and also review the excluded files that
+   matter (tests, workflows, build files). Save the prompt and a `report.md` in `$OUT` with a disposition for every file
+   and every finding. A finding needs a concrete trigger, the consequence, and why the existing checks miss it.
+2. **Fix or document every finding.** Fix each real one with a host test or an Angular spec that fails before the fix
+   and passes after it. Write down in `report.md` why anything else isn't a bug or isn't fixed. Then review the fix
+   commit the same way (`--from <the commit before the fixes>`), because fixes bring their own bugs.
+3. **Tests:** `sh test/bitair_host/run.sh`, `sh test/heatbit_host/run.sh`, `npm run test:ci` in
+   `main/http_server/axe-os`, and `tools/check_cap_callsites.sh`.
+4. **Build:** `idf.py build` with `sdkconfig.defaults` only, and no warnings from the project's own sources.
+5. **Privacy:** `tools/privacy_check.sh`, and check that neither the repository nor the built `esp-miner.bin`
+   contains Heatbit endpoint values (compare by hash, never print them).
+6. **Hardware test** on a real unit, installed over Wi-Fi from the build of step 4: version, hashrate and accepted
+   shares over at least 10 minutes, the trial commits, the settings match the ones saved before the update, and the
+   Heatbit app link reconnects (WebSocket and MQTT). Never flash a unit whose chip reports locked.
+7. Tag the tested commit with an annotated tag, push it, and check that CI publishes the release. Add a short
+   "What's new" to the release notes.
+
+The OCR review isn't part of CI. OCR's own review mode needs a paid model API key, and delegation mode needs a
+coding agent to do the reviewing, so it's a step you run by hand before tagging.
+
 ## Privacy
 
 Before you push anything new, run `tools/privacy_check.sh`. It scans the patch set, commit messages, and author
