@@ -265,21 +265,37 @@ void app_main(void)
         // boot init can't find the chip. Skip it and create the mining tasks
         // anyway: they wait for ASIC_initalized, and mining_start() does the
         // init when the pause ends.
-        bool bitair_held = GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active &&
-                           (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause());
+        bool bitair_boot = GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active;
+        // If the pause came and went while this waited for Wi-Fi, the power
+        // management task already initialised the chip: don't do it again.
+        bool loop_did_init = bitair_boot && !bitair_boot_init_begin();
+        bool bitair_held = loop_did_init ||
+                           (bitair_boot && (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause()));
         uint8_t chips = 0;
-        if (bitair_held) {
+        if (loop_did_init) {
+            ESP_LOGW(TAG, "Mining resumed before Wi-Fi connected: the power management task did the ASIC init");
+        } else if (bitair_held) {
             ESP_LOGW(TAG, "Mining is paused at boot: ASIC init deferred until it resumes");
             bitair_set_init_deferred();
         } else {
+            if (bitair_boot) {
+                // Ramp from 50 MHz (the chip's state after the reset), not
+                // from whatever the frequency tracker holds.
+                POWER_MANAGEMENT_init_frequency(&GLOBAL_STATE);
+            }
             chips = asic_initialize(&GLOBAL_STATE, ASIC_INIT_COLD_BOOT, 0);
-            if (chips == 0 && GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active &&
-                (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause())) {
-                // A pause raced the init and switched the rail off under it.
+            if (chips == 0 && bitair_boot &&
+                (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause() || bitair_boot_init_stopped())) {
+                // A pause raced the init and switched the rail off under it
+                // (it may be over already: the task resumes once this block ends).
                 ESP_LOGW(TAG, "ASIC init failed while mining was being paused: deferred until it resumes");
                 bitair_held = true;
                 bitair_set_init_deferred();
             }
+        }
+        if (bitair_boot) {
+            // The power management task may start mining on a resume from now on.
+            bitair_boot_init_end();
         }
         if (chips == 0 && !bitair_held) {
             if (!GLOBAL_STATE.SELF_TEST_MODULE.is_active) {

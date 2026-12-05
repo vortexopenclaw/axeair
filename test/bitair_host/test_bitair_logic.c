@@ -526,6 +526,41 @@ static void test_ramp_and_order(void)
     CHECK(q && q->frequency_mhz == 525 && q->core_voltage_mv == 1150);
 }
 
+static void test_boot_init_owner(void)
+{
+    // Normal boot: app_main owns the first init, the loop waits while it runs.
+    bitair_boot_init_reset();
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_PENDING);
+    CHECK(bitair_boot_init_begin());
+    CHECK(bitair_boot_init_app_busy());
+    CHECK(!bitair_boot_init_loop_may_start());          // no init while app_main's runs
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_APP);
+    CHECK(!bitair_boot_init_stopped());
+    bitair_boot_init_note_stop();                        // a pause during the block
+    CHECK(bitair_boot_init_stopped());
+    bitair_boot_init_end();
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_DONE && !bitair_boot_init_app_busy());
+    CHECK(bitair_boot_init_loop_may_start());            // later resumes as usual
+    CHECK(bitair_boot_init_loop_may_start());
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_DONE);
+    bitair_boot_init_end();                              // idempotent
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_DONE);
+
+    // Resume while app_main still waits for Wi-Fi: the loop takes the init
+    // over and app_main skips its own.
+    bitair_boot_init_reset();
+    bitair_boot_init_note_stop();                        // stop before app_main's block: not counted
+    CHECK(!bitair_boot_init_stopped());
+    CHECK(bitair_boot_init_loop_may_start());
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_LOOP);
+    CHECK(!bitair_boot_init_begin());
+    CHECK(!bitair_boot_init_app_busy());
+    bitair_boot_init_end();                              // no effect once the loop owns it
+    CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_LOOP);
+    CHECK(bitair_boot_init_loop_may_start());
+    bitair_boot_init_reset();
+}
+
 static void test_edges_consistent(void)
 {
     uint32_t t[96];
@@ -1053,6 +1088,7 @@ int main(void)
     test_off_overheat();
     test_off_pause_ownership();
     test_ramp_and_order();
+    test_boot_init_owner();
     test_edges_consistent();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -284,6 +284,37 @@ bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, ui
 #define BITAIR_RAMP_STEP_MHZ 25.0f
 float bitair_ramp_next_mhz(float current_mhz, float target_mhz, float max_step_mhz);
 
+// One owner for the first ASIC init after boot. app_main's cold-boot block
+// waits for Wi-Fi, while the power management task already runs. If a pause
+// (purifier Off) comes and goes during that wait, the task starts mining by
+// itself, and app_main must then not initialise the running chip again.
+// Thread safe (atomic): app_main and the task run on different cores.
+typedef enum {
+    BITAIR_BOOT_INIT_PENDING = 0, // app_main hasn't reached its cold-boot block
+    BITAIR_BOOT_INIT_APP,         // app_main is in its cold-boot block
+    BITAIR_BOOT_INIT_DONE,        // app_main left it (init done, deferred or failed)
+    BITAIR_BOOT_INIT_LOOP,        // the power management task started mining first
+} bitair_boot_init_t;
+// app_main, entering the cold-boot block. False: the task already started
+// mining, so skip the cold-boot init (the mining tasks are still created).
+bool bitair_boot_init_begin(void);
+// app_main, once its init is done, deferred or failed (before any return).
+void bitair_boot_init_end(void);
+// Power management task, at the start of every mining stop. A stop while
+// app_main is in its block switches the rail off under the cold-boot init.
+void bitair_boot_init_note_stop(void);
+// app_main: true if the task stopped mining since app_main entered its block
+// (a failed cold-boot init then waits for the resume instead of giving up).
+bool bitair_boot_init_stopped(void);
+// Power management task, before mining_start() on a resume. Takes the first
+// init over while app_main hasn't reached its block. False while app_main is
+// in its block: wait and ask again on the next loop.
+bool bitair_boot_init_loop_may_start(void);
+// True while app_main is in its cold-boot block (no side effect).
+bool bitair_boot_init_app_busy(void);
+bitair_boot_init_t bitair_boot_init_state(void);
+void bitair_boot_init_reset(void); // host tests only
+
 typedef enum {
     BITAIR_STEP_NONE = 0,
     BITAIR_STEP_CHIP_TEMP,

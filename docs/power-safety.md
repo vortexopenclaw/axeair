@@ -180,6 +180,10 @@ after 3 minutes.
   change and a new cap takes effect right away. Each pass bumps a sample counter. If the limiter sees no new sample
   for 1.5 s (the loop is busy starting the ASIC, for example), the reading counts as invalid, and after 5 s the
   sensor fallback caps the unit at Stock.
+- After a stop and start (purifier Off and On, or an overheat recovery), the loop ramps from the setting the restart
+  applied, so the chip never runs faster than a new, lower setting.
+- One owner for the first ASIC init after boot. If the purifier goes Off and On while the unit still waits for
+  Wi-Fi, the power management loop starts mining and the boot code skips its own init.
 - The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
@@ -189,6 +193,12 @@ after 3 minutes.
 - `main/bitair/bitair_logic.c` (`bitair_thermal_update`) and `test/bitair_host/test_bitair_logic.c`: thermal
   step-down, repeat every 60 s, 400 MHz floor, recovery with hysteresis, no oscillation on a simulated chip,
   manual settings, the lowered chip limit, pause, disable, and the voltage curve.
+- `test/bitair_host/pm_harness/`: compiles the real `power_management_task.c`, `asic_init.c` and the frequency
+  transition against a modelled chip, plant and FreeRTOS clock. It covers overheat recovery, preset changes while
+  Off, Off and On before Wi-Fi is up at boot, big frequency changes, preset switches while mining, and the hard trip.
+- `test/bitair_host/fuzz_logic.c` and `fuzz_endpoints.c`: randomized checks of the purifier input parser, the
+  limiter, the thermal step-down, the early-boot guard, the slot policy and the Heatbit endpoint edit window.
+  `FUZZ_SCALE=100` runs them in full (CI runs 10 %).
 
 ## On-device validation
 

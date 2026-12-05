@@ -197,7 +197,7 @@ Same as upstream: ESP-IDF v6.0.2 and Node.js 22 or later.
 ```sh
 git submodule update --init
 idf.py build                       # firmware with the embedded web UI
-sh test/bitair_host/run.sh         # Bitair logic, power limiter, update policy and chip lock host tests
+sh test/bitair_host/run.sh         # Bitair logic, power limiter, update policy, chip lock, power loop harness, fuzzers
 sh test/heatbit_host/run.sh        # Heatbit app link host tests
 cd main/http_server/axe-os && npm ci && npm test
 tools/privacy_check.sh             # no personal data in the patch set

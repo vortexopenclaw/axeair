@@ -1,11 +1,17 @@
 #!/bin/sh
 # Host unit tests for the Bitair purifier logic, the fuse-safe power limiter,
-# the update policy and the chip lock check (no ESP-IDF required).
+# the update policy and the chip lock check (no ESP-IDF required). Then the
+# power management loop harness and the fuzzers.
+#   STRICT=0    report harness violations without failing
+#   FUZZ_SCALE  fuzz iteration counts in percent (default 10, 100 = full run)
+#   CJSON_DIR   directory with cJSON.c/cJSON.h (default: managed_components)
+#   OPENSSL_DIR OpenSSL prefix (default: brew openssl@3)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 OUT=${TMPDIR:-/tmp}/bitair_logic_test
-CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined"
+SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
+CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 $SAN"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$HERE/test_bitair_logic.c" -lm -o "$OUT"
 "$OUT"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
@@ -13,3 +19,38 @@ cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/
 "${OUT}_power_ota"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_lock_logic.c" "$HERE/test_bitair_lock.c" -o "${OUT}_lock"
 "${OUT}_lock"
+
+# Closed-loop harness around the real power management task, asic_init.c and
+# the frequency transition (FreeRTOS, chip and plant are modelled). Firmware
+# files are compiled as they are: warnings allowed, no -Werror.
+echo
+echo "== pm_harness: power_management_task.c + asic_init.c + frequency_transition_bmXX.c"
+cc -std=gnu11 -O1 $SAN -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable \
+   -I"$HERE/pm_harness/stubs" -I"$ROOT/main/bitair" -I"$ROOT/main/power" -I"$ROOT/components/asic/include" \
+   "$ROOT/main/tasks/power_management_task.c" "$ROOT/main/power/asic_init.c" \
+   "$ROOT/components/asic/frequency_transition_bmXX.c" \
+   "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
+   "$HERE/pm_harness/harness.c" -lm -o "${OUT}_pm_harness"
+STRICT=${STRICT:-1} "${OUT}_pm_harness"
+
+export FUZZ_SCALE=${FUZZ_SCALE:-10}
+echo
+echo "== fuzz_logic (FUZZ_SCALE=$FUZZ_SCALE %)"
+cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
+   "$ROOT/main/bitair/bitair_ota_logic.c" "$HERE/fuzz_logic.c" -lm -o "${OUT}_fuzz_logic"
+"${OUT}_fuzz_logic"
+
+echo
+echo "== fuzz_endpoints (FUZZ_SCALE=$FUZZ_SCALE %)"
+CJSON_DIR=${CJSON_DIR:-"$ROOT/managed_components/espressif__cjson/cJSON"}
+OPENSSL_DIR=${OPENSSL_DIR:-$(brew --prefix openssl@3 2>/dev/null || echo /usr)}
+if [ ! -f "$CJSON_DIR/cJSON.c" ]; then
+    echo "cJSON not found in $CJSON_DIR (run idf.py reconfigure once, or set CJSON_DIR)" >&2
+    exit 2
+fi
+cc -std=c11 -O1 $SAN -w -c "$CJSON_DIR/cJSON.c" -o "${OUT}_cjson.o"
+cc $CFLAGS -I"$ROOT/main/heatbit_cloud" -I"$ROOT/main/bitair" -I"$CJSON_DIR" -I"$OPENSSL_DIR/include" \
+   "$ROOT/main/heatbit_cloud/hb_protocol.c" "$ROOT/main/bitair/bitair_logic.c" \
+   "$ROOT/test/heatbit_host/hb_crypto_openssl.c" "$HERE/fuzz_endpoints.c" "${OUT}_cjson.o" \
+   -L"$OPENSSL_DIR/lib" -lcrypto -lm -o "${OUT}_fuzz_endpoints"
+ASAN_OPTIONS=detect_leaks=0 "${OUT}_fuzz_endpoints"

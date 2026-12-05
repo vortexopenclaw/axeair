@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "bitair_logic.h"
 
@@ -464,6 +465,55 @@ float bitair_ramp_next_mhz(float current_mhz, float target_mhz, float max_step_m
     if (d > max_step_mhz) return current_mhz + max_step_mhz;
     if (d < -max_step_mhz) return current_mhz - max_step_mhz;
     return target_mhz;
+}
+
+static _Atomic int s_boot_init = BITAIR_BOOT_INIT_PENDING;
+static _Atomic bool s_boot_stopped;
+
+bool bitair_boot_init_begin(void)
+{
+    int expected = BITAIR_BOOT_INIT_PENDING;
+    if (atomic_compare_exchange_strong(&s_boot_init, &expected, BITAIR_BOOT_INIT_APP)) return true;
+    return expected != BITAIR_BOOT_INIT_LOOP;
+}
+
+void bitair_boot_init_end(void)
+{
+    int expected = BITAIR_BOOT_INIT_APP;
+    atomic_compare_exchange_strong(&s_boot_init, &expected, BITAIR_BOOT_INIT_DONE);
+}
+
+bool bitair_boot_init_loop_may_start(void)
+{
+    int expected = BITAIR_BOOT_INIT_PENDING;
+    if (atomic_compare_exchange_strong(&s_boot_init, &expected, BITAIR_BOOT_INIT_LOOP)) return true;
+    return expected != BITAIR_BOOT_INIT_APP;
+}
+
+void bitair_boot_init_note_stop(void)
+{
+    if (atomic_load(&s_boot_init) == BITAIR_BOOT_INIT_APP) atomic_store(&s_boot_stopped, true);
+}
+
+bool bitair_boot_init_stopped(void)
+{
+    return atomic_load(&s_boot_stopped);
+}
+
+bool bitair_boot_init_app_busy(void)
+{
+    return atomic_load(&s_boot_init) == BITAIR_BOOT_INIT_APP;
+}
+
+bitair_boot_init_t bitair_boot_init_state(void)
+{
+    return (bitair_boot_init_t)atomic_load(&s_boot_init);
+}
+
+void bitair_boot_init_reset(void)
+{
+    atomic_store(&s_boot_init, BITAIR_BOOT_INIT_PENDING);
+    atomic_store(&s_boot_stopped, false);
 }
 
 const char *bitair_step_reason_name(bitair_step_reason_t reason)

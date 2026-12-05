@@ -32,6 +32,9 @@ static const char * TAG = "power_management";
 static void mining_stop(GlobalState * GLOBAL_STATE)
 {
     ESP_LOGI(TAG, "Stopping mining");
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+        bitair_boot_init_note_stop();
+    }
 
     // Wind frequency down to 50 MHz before cutting power. This also updates
     // the transition tracker so the ramp starts from 50 MHz on next start,
@@ -61,7 +64,10 @@ static void mining_stop(GlobalState * GLOBAL_STATE)
     ESP_LOGI(TAG, "Mining stopped");
 }
 
-static uint8_t mining_start(GlobalState * GLOBAL_STATE)
+// applied_mhz / applied_mv: the loop's trackers (last_asic_frequency,
+// last_core_voltage). They get the values the chip now runs, so the next loop
+// pass ramps from there and not from the setting before the stop.
+static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uint16_t * applied_mv)
 {
     ESP_LOGI(TAG, "Starting mining");
 
@@ -71,6 +77,7 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE)
         bitair_power_apply_caps(NULL, &voltage); // fuse-safe input power limiter
     }
     VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0);
+    *applied_mv = voltage;
 
     // Wait for voltage to stabilize before touching the ASIC
     vTaskDelay(500 / portTICK_PERIOD_MS);
@@ -80,6 +87,7 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE)
     vTaskDelay(100 / portTICK_PERIOD_MS);
 
     POWER_MANAGEMENT_init_frequency(GLOBAL_STATE);
+    *applied_mhz = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value;
     // Stabilization delay of 2000ms prevents race conditions where tasks are
     // just starting to use the ASIC while power management tries to change frequency
     uint8_t chip_count = asic_initialize(GLOBAL_STATE, ASIC_INIT_RECOVERY, 2000);
@@ -162,16 +170,22 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             mining_stop(GLOBAL_STATE);
             is_paused = true;
         } else if (!wants_stop && is_paused) {
-            if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
-                bitair_take_init_deferred();
+            // Bitair: one owner for the first ASIC init. While app_main is in
+            // its cold-boot block, stay paused and ask again next loop. If the
+            // pause ended before app_main got there (still waiting for Wi-Fi),
+            // this loop does the init and app_main skips its own.
+            if (!GLOBAL_STATE->DEVICE_CONFIG.bitair || bitair_boot_init_loop_may_start()) {
+                if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
+                    bitair_take_init_deferred();
+                }
+                mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
+                is_paused = false;
             }
-            mining_start(GLOBAL_STATE);
-            is_paused = false;
         } else if (!wants_stop && GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->ASIC_initalized &&
-                   bitair_take_init_deferred()) {
+                   !bitair_boot_init_app_busy() && bitair_take_init_deferred()) {
             // Boot with mining paused (app_main deferred the cold-boot init),
             // and the pause ended before this loop saw it.
-            mining_start(GLOBAL_STATE);
+            mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
         }
 
         // If we've paused or have a hardware fault, skip doing anything else
@@ -249,7 +263,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                          reduced_voltage, last_known_asic_voltage, reduced_asic_frequency, last_known_asic_frequency);
             }
 
-            uint8_t chip_count = mining_start(GLOBAL_STATE);
+            uint8_t chip_count = mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
 
             if (chip_count > 0) {
                 // Frequency reduction will now be applied by normal power management loop
