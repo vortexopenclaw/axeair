@@ -70,7 +70,10 @@ No Python or esptool? You can do the same install from Chrome or Edge with ESPCo
 
 **What you need**
 
-- [esptool](https://docs.espressif.com/projects/esptool/) (it includes `espefuse`).
+- [esptool](https://docs.espressif.com/projects/esptool/) (it includes `espefuse`). If `read-flash` stops partway
+  with "No more data to read from the serial port", install esptool 4.x instead (`pip install "esptool<5"`). It
+  reads the Bitair reliably. esptool 4.x spells the commands with underscores (`read_flash`, `write_flash`,
+  `verify_flash`, `--flash_mode`, `--flash_freq`, `--flash_size`), so swap those in the commands below.
 - A USB data cable to the **internal USB-C port on the mainboard**. It carries data only and can't power the unit. The
   external 15 V port carries power only and has no data connection to the ESP32-S3.
 - The unit **powered normally** from its own 15 V adapter the whole time. The board's 5 V supply only starts at about
