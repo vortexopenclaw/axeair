@@ -45,10 +45,23 @@ adapter the whole time, and USB goes to the internal USB-C port on the mainboard
 Only two places get written: the free app slot and otadata. Never write anything else at `0x0`, never check "Erase
 entire flash", and never write a bootloader or partition table.
 
-## Switching versions later
+## Updating later
 
-Updates normally go over Wi-Fi from the Update page. To switch versions over USB instead, repeat steps 2 to 9. The
-Apps page tells you which slot is active, and the new version goes into the other one.
+Once AxeAir is installed, you don't need USB to update. Open the AxeAir web page, go to **Update**, click
+**Check**, then **Install**. The update downloads and installs itself, and goes back to the previous version by
+itself if something's wrong.
+
+To update over USB with ESPConnect instead (for example, if the unit can't reach Wi-Fi):
+
+1. Download the new release's `esp-miner.bin`, `otadata-select-ota0.bin`, and `otadata-select-ota1.bin`.
+2. Connect, and take a backup with **Download Flash Backup**.
+3. Open **Apps** and read the active slot. That's the version running now.
+4. Write `esp-miner.bin` into the **other** slot, leaving erase unchecked:
+   - Active slot `ota_0`: write at `0xb10000`, then `otadata-select-ota1.bin` at `0xf10000`.
+   - Active slot `ota_1`: write at `0x710000`, then `otadata-select-ota0.bin` at `0xf10000`.
+5. Click **Disconnect** and power-cycle. Your settings carry over. A USB update has no automatic rollback, so if
+   the new version misbehaves, restore your backup or write `otadata-select-ota0.bin` or `otadata-select-ota1.bin`
+   for the previous slot to go back.
 
 ## If something goes wrong
 
