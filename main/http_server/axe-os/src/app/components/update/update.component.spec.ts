@@ -33,6 +33,29 @@ describe('UpdateComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  describe('simpleMarkdownParser', () => {
+    function render(markdown: string): HTMLElement {
+      const div = document.createElement('div');
+      div.innerHTML = component.simpleMarkdownParser(markdown);
+      return div;
+    }
+
+    it('renders a Markdown link to GitHub as one link', () => {
+      const div = render('follow [Install](https://github.com/vortexopenclaw/axeair#install) in the README.');
+      const links = div.querySelectorAll('a');
+      expect(links.length).toBe(1);
+      expect(links[0].getAttribute('href')).toBe('https://github.com/vortexopenclaw/axeair#install');
+      expect(div.textContent).toBe('follow Install in the README.');
+    });
+
+    it('still links bare pull request URLs and usernames', () => {
+      const div = render('* Fix by @duckAxe in https://github.com/bitaxeorg/ESP-Miner/pull/1114.');
+      const links = Array.from(div.querySelectorAll('a'));
+      expect(links.map(a => a.getAttribute('href'))).toEqual(['https://github.com/duckAxe', 'https://github.com/bitaxeorg/ESP-Miner/pull/1114']);
+      expect(div.textContent).toBe('Fix by @duckAxe in #1114.');
+    });
+  });
+
   describe('getHttpErrorMessage', () => {
     it('should format HttpErrorResponse with status 0 as network error', () => {
       const err = new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' });

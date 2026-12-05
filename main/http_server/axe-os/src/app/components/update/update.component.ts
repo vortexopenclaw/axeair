@@ -477,17 +477,22 @@ export class UpdateComponent implements OnDestroy {
   }
 
   // https://gist.github.com/elfefe/ef08e583e276e7617cd316ba2382fc40
+  // Links are set aside before the other rules run, so a later rule can't
+  // match a URL inside a link that was already built.
   public simpleMarkdownParser(markdown: string): string {
+    const links: string[] = [];
+    const keep = (html: string) => `\u0000${links.push(html) - 1}\u0000`;
     const toHTML = markdown
+      .replace(/\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gm, (_, text, href) => keep(`<a href="${href}" class="underline text-white" target="_blank">${text}</a>`)) // Markdown links
+      .replace(/https?:\/\/github\.com\/[^\s<>"]*[^\s<>".,;:)]/gim, (url) => keep(`<a href="${url}" target="_blank">${url.includes('/pull/') ? '#' : ''}${url.split('/').pop()}</a>`)) // Regular links
+      .replace(/(^|\s)@([\w-]+)/gim, (_, space, user) => space + keep(`<a href="https://github.com/${user}" target="_blank">@${user}</a>`)) // Username links
       .replace(/^#{1,6}\s+(.+)$/gim, '<h4 class="mt-2">$1</h4>') // Headlines
       .replace(/\*\*(.+?)\*\*|__(.+?)__/gim, '<b>$1</b>') // Bold text
       .replace(/\*(.+?)\*|_(.+?)_/gim, '<i>$1</i>') // Italic text
-      .replace(/\[(.*?)\]\((.*?)\s?(?:"(.*?)")?\)/gm, '<a href="$2" class="underline text-white" target="_blank">$1</a>') // Markdown links
-      .replace(/(https?:\/\/github\.com\/.+\/(.+[^\s])+)/gim, (match, p1, p2) => `<a href="${p1}" target="_blank">${match.includes('/pull/') ? '#' : ''}${p2}</a>`) // Regular links
-      .replace(/@([^\s]+)/gim, ' <a href="https://github.com/$1" target="_blank">@$1</a> ') // Username links
       .replace(/^\s*[-+*]\s?(.+)$/gim, '<li>$1</li>') // Unordered list
       .replace(/`([^`]+)`/gim, '<code class="bg-surface-100 rounded px-1">$1</code>') // Code
-      .replace(/\r\n\r\n/gim, '<br>'); // Breaks
+      .replace(/\r\n\r\n/gim, '<br>') // Breaks
+      .replace(/\u0000(\d+)\u0000/g, (_, i) => links[+i]);
 
     return toHTML.trim();
   }
