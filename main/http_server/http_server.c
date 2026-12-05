@@ -1487,7 +1487,10 @@ static esp_err_t POST_system_boot(httpd_req_t *req)
         }
     }
 
+    // Bitair: one image verification at a time (bitair_ota.h)
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) bitair_ota_image_lock();
     esp_err_t err = esp_ota_set_boot_partition(p);
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) bitair_ota_image_unlock();
     cJSON_Delete(root);
 
     if (err != ESP_OK) {

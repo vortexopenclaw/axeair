@@ -80,6 +80,12 @@ typedef struct {
 } bitair_stock_image_t;
 int bitair_ota_stock_images(bitair_stock_image_t *out, int max, bool verify);
 
+// esp_image_verify(), esp_ota_end() and esp_ota_set_boot_partition() share one
+// flash mapping (bootloader_mmap), so callers outside bitair_ota.c that verify
+// images while the firmware runs take this lock around them.
+void bitair_ota_image_lock(void);
+void bitair_ota_image_unlock(void);
+
 // Selects the stock slot to boot next. On success *label is the slot.
 esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_len);
 

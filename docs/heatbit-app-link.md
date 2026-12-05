@@ -37,7 +37,7 @@ malformed values and anything that looks like a firmware-update address are refu
 and never logs the values.
 
 - It runs once per set of Heatbit copies. Restarts don't scan again, and neither does a boot after you cleared the
-  settings on purpose.
+  settings on purpose. If a copy can't be read or verified, it tries again a minute later and at the next boot.
 - It doesn't replace settings you entered yourself. **Detect from stock firmware** in **Settings > Advanced: Heatbit
   app link** (or `POST /api/bitair/heatbit/detect`) scans again and replaces them.
 - The settings page shows the result, for example "Found in the Heatbit firmware on the unit (factory 0.0.30)".

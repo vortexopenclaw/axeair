@@ -58,6 +58,56 @@ typedef struct {
     const esp_partition_t *target;
 } slots_t;
 
+// esp_image_verify() and esp_ota_end() map the image through bootloader_mmap(),
+// which holds a single mapping for the whole app: two verifications at the same
+// time make one of them fail. Every caller in this file takes this lock (the
+// Heatbit app link setup scans the stock images while the slot summary is
+// being refreshed at boot).
+static SemaphoreHandle_t s_img_lock;
+static StaticSemaphore_t s_img_lock_buf;
+static portMUX_TYPE s_img_lock_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void img_lock(void)
+{
+    taskENTER_CRITICAL(&s_img_lock_mux);
+    if (s_img_lock == NULL) s_img_lock = xSemaphoreCreateMutexStatic(&s_img_lock_buf);
+    taskEXIT_CRITICAL(&s_img_lock_mux);
+    xSemaphoreTake(s_img_lock, portMAX_DELAY);
+}
+
+static void img_unlock(void)
+{
+    xSemaphoreGive(s_img_lock);
+}
+
+static bool image_verify(const esp_partition_t *p, esp_image_metadata_t *md)
+{
+    esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
+    img_lock();
+    bool ok = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, md) == ESP_OK;
+    img_unlock();
+    return ok;
+}
+
+// esp_ota_set_boot_partition() verifies the image too.
+static esp_err_t set_boot_locked(const esp_partition_t *p)
+{
+    img_lock();
+    esp_err_t err = esp_ota_set_boot_partition(p);
+    img_unlock();
+    return err;
+}
+
+void bitair_ota_image_lock(void)
+{
+    img_lock();
+}
+
+void bitair_ota_image_unlock(void)
+{
+    img_unlock();
+}
+
 // Full image verification reads the whole slot (1-2 s each). Slots only change
 // through an upload here, so the results are cached per slot address and
 // dropped when an upload starts writing.
@@ -91,9 +141,8 @@ static bool verify_cached(const esp_partition_t *p)
         }
         xSemaphoreGive(s_verify_lock);
     }
-    esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
     esp_image_metadata_t md;
-    bool ok = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+    bool ok = image_verify(p, &md);
     if (s_verify_lock != NULL) {
         xSemaphoreTake(s_verify_lock, portMAX_DELAY);
         for (int i = 0; i < VERIFY_CACHE_N; i++) {
@@ -265,7 +314,7 @@ void bitair_ota_early_boot_guard(void)
         ESP_EARLY_LOGE(TAG, "Early trial: previous slot unusable, staying");
         return;
     }
-    if (esp_ota_set_boot_partition(p) == ESP_OK) {
+    if (set_boot_locked(p) == ESP_OK) {
         ESP_EARLY_LOGE(TAG, "Early trial: %d resets before the update was confirmed, booting %s again",
                        BITAIR_EARLY_MAX_RESETS, p->label);
         esp_restart();
@@ -344,7 +393,7 @@ static bool boot_previous(const char *prev)
         ESP_LOGE(TAG, "Trial rollback: %s does not hold this firmware anymore", prev);
         return false;
     }
-    esp_err_t err = esp_ota_set_boot_partition(p);
+    esp_err_t err = set_boot_locked(p);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Trial rollback: selecting %s failed: %s", prev, esp_err_to_name(err));
         return false;
@@ -731,7 +780,9 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     }
     if (j->written) j->written(j->ctx);
 
+    img_lock();
     esp_err_t end = esp_ota_end(h);
+    img_unlock();
     begun = false;
     if (end != ESP_OK) {
         res = job_fail(j, gs, "400 Bad Request", "Image validation failed");
@@ -765,7 +816,7 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     }
     trial_save(&rec);
 
-    if (esp_ota_set_boot_partition(target) != ESP_OK) {
+    if (set_boot_locked(target) != ESP_OK) {
         bitair_trial_rec_t none = {0};
         trial_save(&none);
         res = job_fail(j, gs, "500 Internal Server Error", "Validation / Activation Error");
@@ -1299,10 +1350,8 @@ int bitair_ota_stock_images(bitair_stock_image_t *out, int max, bool verify)
         }
         uint32_t len = 0;
         if (verify) {
-            esp_partition_pos_t pos = {.offset = p->address, .size = p->size};
             esp_image_metadata_t md;
-            if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) != ESP_OK || md.image_len == 0 ||
-                md.image_len > p->size) {
+            if (!image_verify(p, &md) || md.image_len == 0 || md.image_len > p->size) {
                 ESP_LOGW(TAG, "Stock image in %s does not verify, not used", p->label);
                 continue;
             }
@@ -1344,7 +1393,7 @@ esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_l
     }
     // For factory, esp_ota_set_boot_partition erases otadata so the
     // bootloader falls back to factory. NVS is never touched.
-    esp_err_t err = esp_ota_set_boot_partition(sp->part);
+    esp_err_t err = set_boot_locked(sp->part);
     if (err != ESP_OK) {
         snprintf(msg, msg_len, "Selecting %s failed: %s", sp->part->label, esp_err_to_name(err));
         free(sl);

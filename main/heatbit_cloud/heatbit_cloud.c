@@ -278,15 +278,16 @@ static bool endpoints_reload(void)
  * logged.
  * ------------------------------------------------------------------------ */
 #define DETECT_NS          "hb_detect"
-#define DETECT_KEY_FP      "fp"
+#define DETECT_KEY_FP      "scan_fp"
 #define DETECT_MAX_IMAGES  3
 #define DETECT_CHUNK       4096
+#define DETECT_RETRY_US    (60LL * 1000 * 1000)
 
 typedef enum {
     DETECT_SAVED = 0,     /* found and saved */
     DETECT_KEPT,          /* found, the current values were complete and kept */
     DETECT_NOT_FOUND,     /* stock images scanned, the REST/WS set incomplete */
-    DETECT_NO_STOCK,      /* no verified stock image on the unit */
+    DETECT_NO_STOCK,      /* no stock image verified (scanned again next boot) */
     DETECT_RETRY,         /* update running, out of memory, or a read error */
 } detect_result_t;
 
@@ -511,32 +512,41 @@ out:
 }
 
 /* Boot: scan only when the saved endpoints are incomplete and these stock
- * images haven't been scanned before. */
-static void detect_at_boot(void)
+ * images haven't been scanned before. Returns true when it should be tried
+ * again (an update was running, or a read or verification failed). */
+static bool detect_at_boot(void)
 {
     endpoints_reload();
     if (s_ep_configured && s_ep_mqtt_configured) {
         set_detect("not needed", "", 0);
-        return;
+        return false;
     }
     bitair_stock_image_t imgs[DETECT_MAX_IMAGES];
     int n = bitair_ota_stock_images(imgs, DETECT_MAX_IMAGES, false);
     if (n < 0) {
         set_detect("update running, try later", "", 0);
-        return;
+        return true;
+    }
+    if (n == 0) {
+        ESP_LOGW(TAG, "Heatbit endpoints incomplete and no Heatbit stock image on this unit: set them in Settings");
+        set_detect("no stock image", "", 0);
+        return false;
     }
     char fp[17], stored[17];
     stock_fingerprint(imgs, n, fp);
     if (fp[0] != '\0' && fingerprint_load(stored) && strcmp(fp, stored) == 0) {
         ESP_LOGI(TAG, "Heatbit endpoints incomplete, stock firmware already scanned (use Detect to scan again)");
         set_detect("scanned before", "", 0);
-        return;
+        return false;
     }
+    /* Remember these images only once they were actually scanned, so a
+     * failed verification or read is tried again on the next boot. */
     detect_result_t r = detect_run(false);
-    if (r != DETECT_RETRY) {
+    if (r == DETECT_SAVED || r == DETECT_KEPT || r == DETECT_NOT_FOUND) {
         fingerprint_save(fp);
     }
     endpoints_reload();
+    return r == DETECT_RETRY || r == DETECT_NO_STOCK;
 }
 
 esp_err_t heatbit_cloud_detect_request(void)
@@ -1594,13 +1604,20 @@ static void heatbit_cloud_task(void *arg)
     bool link_was_on = false;
     int64_t next_status = 0, next_rest = 0, next_mqtt = 0, next_reload = 0;
 
-    detect_at_boot();
+    /* A failed boot scan is retried a few times, a minute apart. */
+    int detect_retries = detect_at_boot() ? 3 : 0;
+    int64_t next_detect = now_us() + DETECT_RETRY_US;
 
     for (;;) {
         if (s_detect_request) {
             s_detect_request = false;
+            detect_retries = 0;
             detect_run(true);
             next_reload = 0;   /* reconnect below if the values changed */
+        } else if (detect_retries > 0 && now_us() >= next_detect) {
+            detect_retries = detect_at_boot() ? detect_retries - 1 : 0;
+            next_detect = now_us() + DETECT_RETRY_US;
+            next_reload = 0;
         }
         track_counters();
         sync_local_power(link_was_on);
