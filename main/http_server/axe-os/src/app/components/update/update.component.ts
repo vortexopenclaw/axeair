@@ -1,5 +1,5 @@
-import { Component, ViewChild, ElementRef } from '@angular/core';
-import { Observable, map, first, switchMap, shareReplay, of, catchError, forkJoin } from 'rxjs';
+import { Component, ViewChild, ElementRef, OnDestroy } from '@angular/core';
+import { Observable, Subscription, map, first, switchMap, shareReplay, of, catchError, timer } from 'rxjs';
 import { HttpErrorResponse, HttpEventType } from '@angular/common/http';
 import { getHttpErrorMessage } from 'src/app/utils/error-handler';
 import { ToastrService } from 'ngx-toastr';
@@ -9,7 +9,7 @@ import { LiveDataService } from 'src/app/services/live-data.service';
 import { LocalStorageService } from 'src/app/local-storage.service';
 import { ModalComponent } from '../modal/modal.component';
 import { SystemInfo } from 'src/app/generated/models';
-import { BitairApiService, BitairOtaStatus } from 'src/app/bitair/bitair-api.service';
+import { BitairApiService, BitairOtaStatus, GithubInstallStatus } from 'src/app/bitair/bitair-api.service';
 import { BitairInfo, isBitairBoard } from 'src/app/bitair/bitair.models';
 import {
   RELEASE_ASSET, SUMS_ASSET, checkImage, parseSha256Sums, repoValid, sha256Hex,
@@ -17,11 +17,16 @@ import {
 
 const IGNORE_RELEASE_CHECK_WARNING = 'IGNORE_RELEASE_CHECK_WARNING';
 
-interface PendingUpload {
-  blob: Blob;
-  sha?: string;
-  version: string;
-}
+// A verified image from the browser (Browse), or a release the device
+// downloads itself (Install).
+export type PendingUpdate =
+  | { kind: 'upload'; blob: Blob; sha?: string; version: string }
+  | { kind: 'device'; tag: string; version: string };
+
+// Polling of a download on the device (GET /api/bitair/ota/github).
+export const INSTALL_POLL_MS = 1000;
+export const INSTALL_DEADLINE_MS = 10 * 60 * 1000;
+export const INSTALL_FALLBACK = 'You can still install it by hand: download esp-miner.bin and SHA256SUMS from the release and select both under Update Firmware.';
 
 @Component({
     selector: 'app-update',
@@ -29,7 +34,7 @@ interface PendingUpload {
     styleUrls: ['./update.component.scss'],
     standalone: false
 })
-export class UpdateComponent {
+export class UpdateComponent implements OnDestroy {
 
   public firmwareUpdateProgress: number = 0;
   public websiteUpdateProgress: number = 0;
@@ -47,6 +52,7 @@ export class UpdateComponent {
   @ViewChild('privacyModal') privacyModal?: ModalComponent;
   @ViewChild('progressModal') progressModal?: ModalComponent;
   @ViewChild('stockModal') stockModal?: ModalComponent;
+  @ViewChild('privateModal') privateModal?: ModalComponent;
 
   public updateTarget: string = '';
   public updateStatus: 'progress' | 'success' | 'error' = 'progress';
@@ -59,8 +65,12 @@ export class UpdateComponent {
   public verifyStatus = '';
   public verifyBusy = false;
   public manualDownload = false;
-  public pending?: PendingUpload;
+  public pending?: PendingUpdate;
   public otaStatus?: BitairOtaStatus;
+  // Shown in the progress dialog instead of the upload percentage.
+  public progressLabel = '';
+  public installState?: GithubInstallStatus;
+  private installPoll?: Subscription;
 
   private currentVersion: string | undefined = undefined;
 
@@ -167,8 +177,9 @@ export class UpdateComponent {
     this.startBitairUpdate(bytes, sha);
   }
 
-  // One-click install of the latest release: downloads esp-miner.bin and
-  // SHA256SUMS through the GitHub API and verifies them in the browser.
+  // One-click install of the latest release. Browsers can't read GitHub
+  // release assets (the download redirects to a host without CORS headers),
+  // so the device downloads and checks them itself.
   public installFromRelease(release: GithubRelease) {
     const bin = release.assets?.find(a => a.name === RELEASE_ASSET);
     const sums = release.assets?.find(a => a.name === SUMS_ASSET);
@@ -176,33 +187,39 @@ export class UpdateComponent {
       this.toastrService.error(`This release does not have both ${RELEASE_ASSET} and ${SUMS_ASSET}. Not installed.`);
       return;
     }
-    this.verifyBusy = true;
+    const pending: PendingUpdate = { kind: 'device', tag: release.tag_name, version: release.tag_name };
     this.manualDownload = false;
-    this.verifyStatus = 'Downloading and verifying...';
-    forkJoin({
-      sums: this.githubUpdateService.downloadText(sums),
-      bin: this.githubUpdateService.downloadAsset(bin),
-    }).subscribe({
-      next: ({ sums: text, bin: buf }) => {
-        this.verifyBusy = false;
-        const bytes = new Uint8Array(buf);
-        const want = parseSha256Sums(text).get(RELEASE_ASSET);
-        const got = sha256Hex(bytes);
-        if (!want || want !== got) {
-          this.verifyStatus = 'Checksum mismatch. Not installed.';
-          this.toastrService.error(`${RELEASE_ASSET} does not match ${SUMS_ASSET}. Not installed.`);
-          return;
+    this.verifyStatus = '';
+    this.verifyBusy = true;
+    // Private builds have the Heatbit app endpoints built in. A public release
+    // doesn't, so the app link needs its endpoints again afterwards.
+    this.bitairApi.heatbitEndpoints().pipe(catchError(() => of(undefined))).subscribe(hb => {
+      this.verifyBusy = false;
+      if (hb?.heatbitEndpointsFixed === 1) {
+        this.pending = pending;
+        if (this.privateModal) {
+          this.privateModal.isVisible = true;
         }
-        this.verifyStatus = `SHA-256 verified against ${SUMS_ASSET} (${got.slice(0, 12)}...).`;
-        this.startBitairUpdate(bytes, got);
-      },
-      error: () => {
-        // Most browsers block the cross-origin redirect of release downloads.
-        this.verifyBusy = false;
-        this.manualDownload = true;
-        this.verifyStatus = '';
-      },
+        return;
+      }
+      this.applySlotPolicy(pending);
     });
+  }
+
+  public confirmPrivateInstall() {
+    const p = this.pending;
+    this.pending = undefined;
+    if (this.privateModal) {
+      this.privateModal.isVisible = false;
+    }
+    if (p) this.applySlotPolicy(p);
+  }
+
+  public cancelPrivateInstall() {
+    this.pending = undefined;
+    if (this.privateModal) {
+      this.privateModal.isVisible = false;
+    }
   }
 
   private startBitairUpdate(bytes: Uint8Array, sha?: string) {
@@ -212,7 +229,11 @@ export class UpdateComponent {
       return;
     }
     const blob = new Blob([bytes as BlobPart], { type: 'application/octet-stream' });
-    const pending: PendingUpload = { blob, sha, version: check.desc.version };
+    this.applySlotPolicy({ kind: 'upload', blob, sha, version: check.desc.version });
+  }
+
+  // Same slot policy for both ways in: refuse, ask once, or go.
+  private applySlotPolicy(pending: PendingUpdate) {
     this.bitairApi.otaStatus().pipe(catchError(() => of(undefined))).subscribe(status => {
       this.otaStatus = status;
       const policy = status?.otaPolicy;
@@ -227,8 +248,16 @@ export class UpdateComponent {
         }
         return;
       }
-      this.uploadBitair(pending, false);
+      this.runUpdate(pending, false);
     });
+  }
+
+  private runUpdate(p: PendingUpdate, replaceStock: boolean) {
+    if (p.kind === 'upload') {
+      this.uploadBitair(p, replaceStock);
+    } else {
+      this.installOnDevice(p.tag, replaceStock);
+    }
   }
 
   public confirmReplaceStock() {
@@ -237,7 +266,7 @@ export class UpdateComponent {
     if (this.stockModal) {
       this.stockModal.isVisible = false;
     }
-    if (p) this.uploadBitair(p, true);
+    if (p) this.runUpdate(p, true);
   }
 
   public cancelReplaceStock() {
@@ -247,10 +276,11 @@ export class UpdateComponent {
     }
   }
 
-  private uploadBitair(p: PendingUpload, replaceStock: boolean) {
+  private uploadBitair(p: { blob: Blob; sha?: string; version: string }, replaceStock: boolean) {
     this.updateTarget = 'Firmware';
     this.updateStatus = 'progress';
     this.updateMessage = '';
+    this.progressLabel = '';
     if (this.progressModal) {
       this.progressModal.isVisible = true;
     }
@@ -260,7 +290,7 @@ export class UpdateComponent {
           this.firmwareUpdateProgress = Math.round((event.loaded / (event.total as number)) * 100);
         } else if (event.type === HttpEventType.Response) {
           this.updateStatus = 'success';
-          this.updateMessage = `Firmware ${p.version} installed. It runs on trial: it becomes permanent after 10 minutes with Wi-Fi and the web UI up, otherwise the device returns to the previous version. The page reloads when the device is back.`;
+          this.updateMessage = this.installedMessage(p.version);
         }
       },
       error: (err) => {
@@ -271,6 +301,97 @@ export class UpdateComponent {
         this.firmwareUpdateProgress = 0;
       }
     });
+  }
+
+  private installedMessage(version: string): string {
+    return `Firmware ${version} installed. It runs on trial: it becomes permanent after 10 minutes with Wi-Fi and the web UI up, otherwise the device returns to the previous version. The page reloads when the device is back.`;
+  }
+
+  // POST /api/bitair/ota/github, then follow the device's progress.
+  private installOnDevice(tag: string, replaceStock: boolean) {
+    this.stopInstallPoll();
+    this.updateTarget = 'Firmware';
+    this.updateStatus = 'progress';
+    this.updateMessage = '';
+    this.firmwareUpdateProgress = 0;
+    this.progressLabel = 'Starting the download on the miner...';
+    this.installState = undefined;
+    if (this.progressModal) {
+      this.progressModal.isVisible = true;
+    }
+    this.bitairApi.installFromGithub(tag, replaceStock).subscribe({
+      next: () => this.pollInstall(tag),
+      error: (err) => this.installFailed(getHttpErrorMessage(err)),
+    });
+  }
+
+  private pollInstall(tag: string) {
+    const started = Date.now();
+    let seenRunning = false;
+    this.installPoll = timer(INSTALL_POLL_MS, INSTALL_POLL_MS).pipe(
+      switchMap(() => this.bitairApi.githubInstallStatus().pipe(catchError(() => of(null)))),
+    ).subscribe(st => {
+      if (st) {
+        this.installState = st;
+      }
+      if (Date.now() - started > INSTALL_DEADLINE_MS) {
+        this.installFailed('The miner did not finish the download in 10 minutes.');
+        return;
+      }
+      if (!st) {
+        return;   // a missed poll, or the device is restarting
+      }
+      switch (st.state) {
+        case 'starting':
+        case 'checksums':
+          seenRunning = true;
+          this.progressLabel = 'The miner is downloading SHA256SUMS...';
+          break;
+        case 'downloading':
+          seenRunning = true;
+          this.firmwareUpdateProgress = st.percent >= 0 ? st.percent : 0;
+          this.progressLabel = `The miner is downloading ${tag}... ${this.firmwareUpdateProgress}%`;
+          break;
+        case 'verifying':
+          seenRunning = true;
+          this.firmwareUpdateProgress = 100;
+          this.progressLabel = 'Verifying the image and the SHA-256...';
+          break;
+        case 'rebooting':
+          this.stopInstallPoll();
+          this.firmwareUpdateProgress = 0;
+          this.updateStatus = 'success';
+          this.updateMessage = this.installedMessage(tag);
+          break;
+        case 'failed':
+          this.installFailed(st.error || 'The download failed.');
+          break;
+        case 'idle':
+          // Only after a restart: the version change reloads the page.
+          if (seenRunning) {
+            this.stopInstallPoll();
+          }
+          break;
+      }
+    });
+  }
+
+  private installFailed(reason: string) {
+    this.stopInstallPoll();
+    this.firmwareUpdateProgress = 0;
+    this.updateStatus = 'error';
+    const r = reason.trim().replace(/[.]?$/, '.');
+    this.updateMessage = `Not installed: ${r} ${INSTALL_FALLBACK}`;
+    this.manualDownload = true;
+  }
+
+  private stopInstallPoll() {
+    this.installPoll?.unsubscribe();
+    this.installPoll = undefined;
+  }
+
+  ngOnDestroy(): void {
+    this.stopInstallPoll();
   }
 
   public trialMinutesLeft(info: BitairInfo): number {

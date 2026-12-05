@@ -13,8 +13,9 @@ The Update page checks the GitHub releases of **one repository**, set at build t
 | `/api/system/info` | `updateRepo`, `updateRepoDefault`, `projectName` (all boards of this build) |
 
 The browser asks `https://api.github.com/repos/<updateRepo>/releases` after the usual privacy prompt. Upstream AxeOS
-asked `bitaxeorg/esp-miner`; on other boards without `updateRepo` the UI still falls back to it. Prereleases and drafts
-are ignored. The device itself never contacts GitHub.
+asked `bitaxeorg/esp-miner`, and on other boards without `updateRepo` the UI still falls back to it. Prereleases and
+drafts are ignored. The device only contacts GitHub when you click **Install** (see
+[Install on the device](#install-on-the-device)).
 
 ### Release format
 
@@ -25,22 +26,26 @@ A release must contain **`esp-miner.bin`** and **`SHA256SUMS`** (sha256sum forma
 
 ### Checks before anything is written
 
-In the browser:
+**Install** on the Update page has the device download the release itself and check it (see
+[Install on the device](#install-on-the-device)). Browsers can't read GitHub release files: the download redirects to
+a host that doesn't allow cross-origin reads, so the page leaves that to the device.
 
-1. **Install** downloads `SHA256SUMS` and `esp-miner.bin` through the GitHub API and compares the SHA-256. If the
-   browser blocks the download (cross-origin redirect), the page asks you to download both files and select them
-   together under **Update Firmware**; the same comparison runs locally. A single `esp-miner.bin` without
-   `SHA256SUMS` is still accepted, marked as not verified.
+**Browse** (the manual way) reads the files in the browser:
+
+1. Select `esp-miner.bin` and `SHA256SUMS` of the same release together. The browser compares the SHA-256. A single
+   `esp-miner.bin` without `SHA256SUMS` is still accepted, marked as not verified.
 2. The image header is read: it must be an ESP32-S3 app with project `esp-miner`, a version like `v2.15.4-air.1`, and
    the AxeAir image marker. Heatbit stock images (`bitair-miner`) and upstream ESP-Miner images are refused with a
    clear message.
 
-On the device (`POST /api/system/OTA`, `main/bitair/bitair_ota.c`):
+On the device (`main/bitair/bitair_ota.c`), both ways run through the same image writer:
 
 1. The slot policy (below) is checked before the slot is erased.
-2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted with `?returnToStock=1`.
-3. While writing, the firmware computes the SHA-256 and looks for the marker. If the browser sent
-   `X-Image-SHA256`, a mismatch stops the update. ESP-IDF's own image validation runs at the end.
+2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted with `?returnToStock=1` on an
+   upload, and never from a release.
+3. While writing, the firmware computes the SHA-256 and looks for the marker. A browser upload can send
+   `X-Image-SHA256`. A release install always compares against its `SHA256SUMS`. A mismatch stops the update.
+   ESP-IDF's own image validation runs at the end.
 4. Only then is the new slot selected and the trial started.
 
 The marker sits deep in the image, so it can only be checked once the whole image is written. If anything fails
@@ -48,7 +53,7 @@ after the slot was erased (no marker, a checksum mismatch, a broken upload), the
 the slot again. That removes the image header, so the refused image can't be booted by hand either. Whatever the slot
 held before is gone at that point, like with any failed update.
 
-The marker (`ESP-MINER-BITAIR-OTA-IMAGE-V1`) does not contain the project name, so updates keep working across a
+The marker (`ESP-MINER-BITAIR-OTA-IMAGE-V1`) doesn't contain the project name, so updates keep working across a
 rename.
 
 ## Updating from the web UI
@@ -56,10 +61,10 @@ rename.
 After the first install over USB, every update goes over Wi-Fi from the **Update** page. USB is only needed for
 recovery.
 
-1. Open **Update**. The page lists the newest release of the update repository.
-2. Click **Install**. The browser downloads `esp-miner.bin` and `SHA256SUMS`, compares the checksum, and uploads the
-   image. If the browser can't download the files itself, download both from the release page and select them
-   together under **Update Firmware**.
+1. Open **Update** and click **Check**. The page lists the newest release of the update repository.
+2. Click **Install**. The miner downloads `SHA256SUMS` and `esp-miner.bin` of that release from GitHub, checks them,
+   and installs the image. The page shows the progress. If that fails, the page says why. You can then download both
+   files from the release page and select them together under **Update Firmware**.
 3. The first update on a unit that still has the Heatbit copy in the inactive slot (usually `ota_1`) asks you to
    confirm replacing it. Factory keeps a Heatbit copy, so **Return to Heatbit firmware** still works afterwards.
    Later updates don't ask again.
@@ -67,8 +72,40 @@ recovery.
    shows the trial and then **committed**. If the new version crashes or can't reach Wi-Fi, the device returns to the
    previous version by itself (see [Trial and rollback](#trial-and-rollback)).
 
-Settings, Wi-Fi, and the pool are kept. The upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after
-the confirmation in step 3. Scripts and tools must send the same confirmation.
+Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image downloads and is written. A browser
+upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after the confirmation in step 3. Scripts and tools
+must send the same confirmation.
+
+**Private builds.** A build with the Heatbit app endpoints built in (see
+[heatbit-app-link.md](heatbit-app-link.md#private-builds-optional)) warns before **Install**: release builds don't
+contain those endpoints, so after the update the Heatbit app link won't connect until you enter them again in
+Settings. Install your own private build with **Browse** to keep them.
+
+## Install on the device
+
+`POST /api/bitair/ota/github` with `{"tag":"v2.15.4-air.3","replaceStock":false}` starts it. The firmware:
+
+1. Refuses right away (with the reason) in AP mode, on a chip with Secure Boot on, for a tag that isn't exactly
+   `v<major>.<minor>.<patch>-air.<n>` (digits only), while another upload or install runs, or when the slot policy
+   says no. `replaceStock` is the same one-time confirmation as `?replaceStock=1`.
+2. Builds the addresses from the configured `updateRepo` (validated as `owner/repo`) and the tag only:
+   `https://github.com/<updateRepo>/releases/download/<tag>/SHA256SUMS` and `.../esp-miner.bin`. Nothing else from
+   the request ends up in a URL.
+3. Follows redirects only to `github.com`, `api.github.com`, `objects.githubusercontent.com`, and
+   `release-assets.githubusercontent.com`, over HTTPS with the built-in CA bundle, at most 5 per file. No user info,
+   no other port, no plain HTTP.
+4. Reads `SHA256SUMS` (66 bytes to 4 KB) and takes the one line for `esp-miner.bin`. A missing, malformed, or
+   doubled entry stops the install before anything is erased.
+5. Streams `esp-miner.bin` straight into the inactive slot through the same image writer as an upload: slot policy,
+   image head and marker, SHA-256 against `SHA256SUMS`, ESP-IDF validation, first-sector erase on any failure, then
+   the trial and the early-boot guard. The size must be known and fit the slot.
+6. Restarts into the new version about 3 seconds after it's verified and selected.
+
+`GET /api/bitair/ota/github` reports the progress: `state` (`idle`, `starting`, `checksums`, `downloading`,
+`verifying`, `rebooting`, `failed`), `tag`, `error`, `received`, `total`, `percent`, and `busy`. The Update page polls
+it every second. The state lives in RAM, so after the restart it's `idle` again.
+
+While the install runs, uploads, **Return to Heatbit firmware**, and `POST /api/system/boot` are refused.
 
 ## Slot policy
 
@@ -87,13 +124,13 @@ Heatbit copy. The rules:
 |---|---|---|
 | this firmware, another firmware, or nothing | any | update allowed |
 | Heatbit stock | yes | allowed after a one-time confirmation (`?replaceStock=1`) |
-| Heatbit stock | no | **refused**: it is the only way back to stock |
+| Heatbit stock | no | **refused**: it's the only way back to stock |
 
 "Verified" means the app description says `bitair-miner` and the whole image passes ESP-IDF's image verification.
 The confirmation explains that the Heatbit copy in `ota_1` is replaced and that factory keeps a stock copy, so Return
 to Heatbit firmware keeps working. After that first update both OTA slots hold AxeAir builds and the question never
-comes up again. Factory, NVS, the bootloader, and the partition table are never written; `esp_ota_*` cannot write
-factory, and the target must be an OTA slot that is not running.
+comes up again. Factory, NVS, the bootloader, and the partition table are never written. `esp_ota_*` can't write
+factory, and the target must be an OTA slot that isn't running.
 
 `GET /api/bitair/ota` shows every slot (kind, version, verified), the next OTA target, and the policy result.
 `/api/system/info` carries a cached summary: `otaTarget`, `otaTargetHoldsStock`, `otaTargetVersion`,
@@ -125,7 +162,7 @@ Return to Heatbit firmware still works there.
 ## Trial and rollback
 
 The Heatbit bootloader stays (AxeAir is never written over it), and ESP-IDF's bootloader rollback is not enabled in
-this build (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is off; enabling it would need a new bootloader). AxeAir therefore
+this build (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is off, and enabling it would need a new bootloader). AxeAir therefore
 runs a **software trial** after every update:
 
 - Before restarting, the update stores a trial record in NVS namespace `bitair_ota`: previous slot, new slot, version.
@@ -153,16 +190,20 @@ Slot verification reads the whole image, so the result is cached per slot and on
 | Upstream | AxeAir on Bitair boards |
 |---|---|
 | Update page: `api.github.com/repos/bitaxeorg/esp-miner/releases` | `api.github.com/repos/<updateRepo>/releases` |
-| Update page: link to `esp-miner.bin` only | `esp-miner.bin` + `SHA256SUMS`, verified Install, manual verify |
+| Update page: link to `esp-miner.bin` only | Install downloaded and verified by the device, manual verify with `SHA256SUMS` |
 | `POST /api/system/OTA`: any image to the next OTA slot | `bitair_ota_upload()`: image checks, slot policy, checksum, trial |
 | `POST /api/system/OTAWWW` | 403, the web UI is embedded |
 | PATCH `useCustomWWW: 1` | refused on Bitair |
 | `POST /api/system/boot`: any slot with an app description | Bitair slot rules: verified Heatbit or AxeAir image only |
 | (none) | `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock` |
+| (none) | `POST /api/bitair/ota/github`, `GET /api/bitair/ota/github` (install from a release on the device) |
 
 ## Code and tests
 
 - `main/bitair/bitair_ota_logic.c`: image parsing and classification, marker scan, slot policy, stock pick, trial
-  state machine (host tested in `test/bitair_host/test_bitair_power_ota.c`).
-- `main/bitair/bitair_ota.c`: the ESP-IDF side.
+  state machine, and for the install on the device the tag check, URL building, redirect host check, `SHA256SUMS`
+  parsing, and the download state machine (host tested in `test/bitair_host/test_bitair_power_ota.c`).
+- `main/bitair/bitair_ota.c`: the ESP-IDF side (image writer, upload, download task).
 - `main/http_server/axe-os/src/app/bitair/update-checks.ts`: SHA-256, SHA256SUMS parsing, image checks (Angular tests).
+- `main/http_server/axe-os/src/app/components/update/`: the Update page, including the install flow and its progress
+  polling (Angular tests).

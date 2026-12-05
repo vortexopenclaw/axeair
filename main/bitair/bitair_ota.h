@@ -6,6 +6,8 @@
 //    inactive OTA slot under the stock-copy policy of bitair_ota_logic.h;
 //    Heatbit images only with ?returnToStock=1.
 //  - software trial after an update (the Heatbit bootloader has no rollback)
+//  - POST /api/bitair/ota/github: the same install, downloaded by the device
+//    from a release of the update repository
 //  - return to the Heatbit firmware
 
 #include <stdbool.h>
@@ -47,6 +49,22 @@ cJSON *bitair_ota_status_json(void);
 
 // POST /api/system/OTA on Bitair boards.
 esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs);
+
+// Called once from bitair_init: the state the update code works on.
+void bitair_ota_set_global(GlobalState *gs);
+
+// An upload or a download on the device is running.
+bool bitair_ota_busy(void);
+
+// POST /api/bitair/ota/github {"tag":"v2.15.4-air.3","replaceStock":false}:
+// the device downloads SHA256SUMS and esp-miner.bin of that release of the
+// configured update repository from GitHub and installs it through the same
+// checks as an upload. Returns ESP_OK once the download task runs. On a
+// refusal *status is the HTTP status and msg the reason.
+esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const char **status, char *msg, size_t msg_len);
+
+// GET /api/bitair/ota/github: state, tag, error, received, total, percent, busy.
+cJSON *bitair_ota_github_status_json(void);
 
 // Selects the stock slot to boot next. On success *label is the slot.
 esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_len);

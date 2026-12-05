@@ -6,6 +6,9 @@
 //   GET  /api/bitair/heatbit          Heatbit app link endpoint settings
 //   POST /api/bitair/return-to-stock  {"confirm":"return-to-stock"}: boot the Heatbit firmware
 //   POST /api/bitair/power-clear      clear a latched input power trip
+//   POST /api/bitair/ota/github       {"tag":"v2.15.4-air.3","replaceStock":false}: install that release,
+//                                     downloaded by the device (docs/updates.md)
+//   GET  /api/bitair/ota/github       progress of that install
 #include <string.h>
 #include <stdbool.h>
 
@@ -104,6 +107,21 @@ static esp_err_t POST_bitair(httpd_req_t *req)
                 return res;
             }
             res = send_msg(req, "409 Conflict", msg);
+        }
+    } else if (strncmp(what, "ota/github", 10) == 0 && (what[10] == '\0' || what[10] == '?')) {
+        const cJSON *tag = root ? cJSON_GetObjectItem(root, "tag") : NULL;
+        const cJSON *ack = root ? cJSON_GetObjectItem(root, "replaceStock") : NULL;
+        bool replace_stock = cJSON_IsTrue(ack) || (cJSON_IsNumber(ack) && ack->valuedouble == 1);
+        if (!cJSON_IsString(tag)) {
+            res = send_msg(req, "400 Bad Request", "Release tag missing: send {\"tag\":\"v<major>.<minor>.<patch>-air.<n>\"}");
+        } else {
+            char msg[200];
+            const char *status = NULL;
+            if (bitair_ota_github_start(tag->valuestring, replace_stock, &status, msg, sizeof(msg)) == ESP_OK) {
+                res = send_msg(req, NULL, msg);
+            } else {
+                res = send_msg(req, status, msg);
+            }
         }
     } else if (strncmp(what, "power-clear", 11) == 0 && (what[11] == '\0' || what[11] == '?')) {
         res = send_msg(req, NULL, bitair_power_clear() ? "Power trip cleared" : "Nothing to clear");

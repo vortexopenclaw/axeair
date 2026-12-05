@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <strings.h>
 #include "bitair_logic.h"
 #include "bitair_power.h"
 #include "bitair_ota_logic.h"
@@ -802,6 +803,137 @@ static void test_slot_policy(void)
     CHECK(bitair_stock_pick(live, 3) == 0, "return to stock picks factory on the live layout");
 }
 
+// ---------------------------------------------------------------------------
+static bool ref_host_ok(const char *url)
+{
+    static const char *hosts[] = {"github.com", "api.github.com", "objects.githubusercontent.com",
+                                  "release-assets.githubusercontent.com"};
+    if (strncmp(url, "https://", 8) != 0) return false;
+    const char *h = url + 8;
+    size_t n = strcspn(h, "/?#");
+    for (size_t i = 0; i < 4; i++) {
+        if (strlen(hosts[i]) == n && strncasecmp(h, hosts[i], n) == 0) return true;
+    }
+    return false;
+}
+
+static void test_release_install(void)
+{
+    printf("7. Install on the device: tag, URL, redirect host, SHA256SUMS, download state machine\n");
+    static const char alpha[] = "v0123456789.-airAIR/:@?#%\\ \t\r\nghubtsecomx";
+    char buf[96];
+    long accepted_tags = 0;
+    for (long i = 0; i < N(400000); i++) {
+        int len = irand(0, 40);
+        for (int k = 0; k < len; k++) buf[k] = alpha[irand(0, (int)sizeof(alpha) - 2)];
+        buf[len] = '\0';
+        if (i % 3 == 0) {
+            // mutate a real tag
+            snprintf(buf, sizeof(buf), "v%d.%d.%d-air.%d", irand(0, 120000), irand(0, 99), irand(0, 99), irand(0, 999));
+            if (rnd() % 2) buf[irand(0, (int)strlen(buf) - 1)] = alpha[irand(0, (int)sizeof(alpha) - 2)];
+        }
+        bool ok = bitair_release_tag_valid(buf);
+        if (!ok) continue;
+        accepted_tags++;
+        CHECK(buf[0] == 'v' && strlen(buf) <= 32, "tag %s", buf);
+        CHECK(strspn(buf + 1, "0123456789.-air") == strlen(buf + 1), "tag with odd characters %s", buf);
+        char url[256];
+        CHECK(bitair_release_asset_url(url, sizeof(url), "vortexopenclaw/axeair", buf, "esp-miner.bin"), "url for %s", buf);
+        CHECK(strncmp(url, "https://github.com/vortexopenclaw/axeair/releases/download/", 59) == 0, "url prefix %s", url);
+        CHECK(strstr(url, "..") == NULL && strpbrk(url + 8, "?#@\\ ") == NULL, "url %s", url);
+        CHECK(bitair_dl_url_allowed(url), "built url not allowed %s", url);
+    }
+    CHECK(accepted_tags > 0, "no tag accepted at all");
+
+    // Redirect targets
+    static const char *pre[] = {"https://", "http://", "HTTPS://", "//", "", "https:/"};
+    static const char *hosts[] = {"github.com", "api.github.com", "objects.githubusercontent.com",
+                                  "release-assets.githubusercontent.com", "evil.example", "github.com.evil.example",
+                                  "GITHUB.COM", "raw.githubusercontent.com", "github.co", ""};
+    static const char *mid[] = {"", ":443", "@evil.example", ".", "\\@x", "%2e"};
+    static const char *tail[] = {"", "/", "/a?b=c&d=%2F", "?x", "#y", "/a b", "/a\r\nX: y", "/\x7f"};
+    for (long i = 0; i < N(200000); i++) {
+        char url[512];
+        snprintf(url, sizeof(url), "%s%s%s%s", pre[irand(0, 5)], hosts[irand(0, 9)], mid[irand(0, 5)], tail[irand(0, 7)]);
+        if (rnd() % 4 == 0) url[irand(0, (int)strlen(url))] = alpha[irand(0, (int)sizeof(alpha) - 2)];
+        bool ok = bitair_dl_url_allowed(url);
+        if (!ok) continue;
+        CHECK(ref_host_ok(url), "allowed a foreign host: %s", url);
+        size_t hl = strcspn(url + 8, "/?#");
+        CHECK(memchr(url + 8, '@', hl) == NULL && memchr(url + 8, ':', hl) == NULL, "user info or port: %s", url);
+        for (const char *p = url; *p; p++) CHECK((unsigned char)*p > 0x20 && (unsigned char)*p < 0x7f && *p != '\\', "char in %s", url);
+    }
+
+    // SHA256SUMS parser: no crash, and a found hash is a real line of the input
+    for (long i = 0; i < N(100000); i++) {
+        char text[700];
+        size_t pos = 0;
+        int lines = irand(0, 6);
+        for (int l = 0; l < lines && pos < 500; l++) {
+            for (int k = 0; k < 64; k++) text[pos++] = "0123456789abcdefABCDEFg"[irand(0, rnd() % 50 ? 21 : 22)];
+            text[pos++] = ' ';
+            text[pos++] = rnd() % 5 ? ' ' : '*';
+            const char *nm = rnd() % 2 ? "esp-miner.bin" : "otadata-select-ota0.bin";
+            memcpy(text + pos, nm, strlen(nm));
+            pos += strlen(nm);
+            if (rnd() % 4 == 0) text[pos++] = '\r';
+            text[pos++] = '\n';
+        }
+        if (pos > 0 && rnd() % 3 == 0) text[irand(0, (int)pos - 1)] = alpha[irand(0, (int)sizeof(alpha) - 2)];
+        uint8_t h[32];
+        size_t cut = pos ? (size_t)irand(0, (int)pos) : 0;
+        if (bitair_sha256sums_lookup(text, cut, "esp-miner.bin", h)) {
+            char hex[65];
+            for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", h[k]);
+            bool seen = false;
+            for (size_t p = 0; p + 64 <= cut && !seen; p++) {
+                if (p == 0 || text[p - 1] == '\n') seen = strncasecmp(text + p, hex, 64) == 0;
+            }
+            CHECK(seen, "hash not from a line of the input");
+        }
+    }
+
+    // Download state machine: random operations
+    for (long run = 0; run < N(20000); run++) {
+        bitair_dl_t d;
+        memset(&d, 0, sizeof(d));
+        uint8_t prev = d.state;
+        for (int step = 0; step < 60; step++) {
+            char why[96];
+            int op = irand(0, 6);
+            switch (op) {
+                case 0: bitair_dl_start(&d, rnd() % 4 ? "v2.15.4-air.3" : "bad/../tag", rnd() % 8 == 0); break;
+                case 1: bitair_dl_advance(&d, (bitair_dl_state_t)irand(0, 7)); break;
+                case 2: bitair_dl_fail(&d, "x"); break;
+                case 3: {
+                    static const int codes[] = {200, 301, 302, 303, 307, 308, 304, 404, 403, 500, 0, -1};
+                    static const char *locs[] = {NULL, "https://release-assets.githubusercontent.com/a", "https://evil.example/",
+                                                 "http://github.com/", ""};
+                    bitair_dl_on_response(&d, codes[irand(0, 11)], locs[irand(0, 4)], (int64_t)irand(-1, 5000), 66, 4096,
+                                          why, sizeof(why));
+                    break;
+                }
+                case 4: bitair_dl_on_data(&d, irand(-2, 3000)); break;
+                default: break;
+            }
+            CHECK(d.state <= BITAIR_DL_FAILED, "state %u", d.state);
+            CHECK(d.hops <= BITAIR_DL_MAX_HOPS, "hops %u", d.hops);
+            int pc = bitair_dl_percent(&d);
+            CHECK(pc >= -1 && pc <= 100, "percent %d", pc);
+            CHECK(d.state == BITAIR_DL_FAILED || d.error[0] == '\0', "error outside FAILED");
+            CHECK(memchr(d.error, 0, sizeof(d.error)) != NULL && memchr(d.tag, 0, sizeof(d.tag)) != NULL, "unterminated");
+            if (d.state != BITAIR_DL_IDLE) CHECK(bitair_release_tag_valid(d.tag), "busy with a bad tag");
+            // Forward only, except a failure or a fresh start after IDLE/FAILED.
+            if (d.state != prev && d.state != BITAIR_DL_FAILED) {
+                CHECK(d.state == prev + 1 || (d.state == BITAIR_DL_STARTING && (prev == BITAIR_DL_IDLE || prev == BITAIR_DL_FAILED)),
+                      "transition %u -> %u", prev, d.state);
+            }
+            if (d.state == BITAIR_DL_FAILED && prev != BITAIR_DL_FAILED) CHECK(bitair_dl_busy(&(bitair_dl_t){.state = prev}), "failed from idle");
+            prev = d.state;
+        }
+    }
+}
+
 int main(void)
 {
     const char *scale = getenv("FUZZ_SCALE");
@@ -812,6 +944,7 @@ int main(void)
     test_ramp_and_recovery();
     test_early_guard();
     test_slot_policy();
+    test_release_install();
     printf("fuzz_logic: %ld checks, %ld failures\n", checks, failures);
     return failures ? 1 : 0;
 }

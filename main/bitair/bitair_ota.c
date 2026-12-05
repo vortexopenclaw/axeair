@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <strings.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,6 +15,9 @@
 #include "esp_image_format.h"
 #include "esp_app_desc.h"
 #include "esp_wifi.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "nvs.h"
 #include "psa/crypto.h"
@@ -511,17 +515,85 @@ void bitair_add_build_json(cJSON *root)
 }
 
 // ---------------------------------------------------------------------------
-// Upload
+// One update at a time: a browser upload or a download on the device
 // ---------------------------------------------------------------------------
-static esp_err_t fail(httpd_req_t *req, GlobalState *gs, const char *status, const char *msg)
+// s_dl and the claim of is_firmware_update are guarded by s_update_lock.
+static SemaphoreHandle_t s_update_lock;
+static StaticSemaphore_t s_update_lock_buf;
+static bitair_dl_t s_dl;
+static GlobalState *s_gs;
+
+void bitair_ota_set_global(GlobalState *gs)
+{
+    if (s_update_lock == NULL) s_update_lock = xSemaphoreCreateMutexStatic(&s_update_lock_buf);
+    s_gs = gs;
+}
+
+static void update_lock(void)
+{
+    if (s_update_lock != NULL) xSemaphoreTake(s_update_lock, portMAX_DELAY);
+}
+
+static void update_unlock(void)
+{
+    if (s_update_lock != NULL) xSemaphoreGive(s_update_lock);
+}
+
+// Claims the update flag for an upload. False while anything else updates.
+static bool claim_upload(GlobalState *gs)
+{
+    update_lock();
+    bool ok = !gs->SYSTEM_MODULE.is_firmware_update && !bitair_dl_busy(&s_dl);
+    if (ok) gs->SYSTEM_MODULE.is_firmware_update = true;
+    update_unlock();
+    return ok;
+}
+
+bool bitair_ota_busy(void)
+{
+    update_lock();
+    bool busy = bitair_dl_busy(&s_dl) || (s_gs != NULL && s_gs->SYSTEM_MODULE.is_firmware_update);
+    update_unlock();
+    return busy;
+}
+
+// ---------------------------------------------------------------------------
+// Image writer, shared by the upload and the download on the device. Every
+// image goes through the same checks: slot policy before erasing, the image
+// head, then streamed into the inactive slot with SHA-256 and the marker scan,
+// ESP-IDF validation, the checksum compare, and only then the trial record,
+// the boot selection and the early-boot guard. On any failure after the erase
+// the first sector is erased again.
+// ---------------------------------------------------------------------------
+typedef int (*img_read_fn)(void *ctx, uint8_t *buf, size_t want);   // >0 bytes, <=0 error
+
+typedef struct {
+    // in
+    bool return_to_stock;
+    bool replace_stock;
+    bool check_sha;
+    uint8_t want_sha[32];
+    int total;
+    img_read_fn read;
+    void *ctx;
+    void (*written)(void *ctx);   // optional: the whole image is in the slot
+    // out
+    const char *status;           // HTTP status of a refusal
+    char msg[160];
+    bool stock;                   // a Heatbit image was installed
+    char version[33];
+} img_job_t;
+
+static esp_err_t job_fail(img_job_t *j, GlobalState *gs, const char *status, const char *msg)
 {
     ESP_LOGW(TAG, "Update refused: %s", msg);
+    j->status = status;
+    strlcpy(j->msg, msg, sizeof(j->msg));
     if (gs) {
         snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Refused");
         gs->SYSTEM_MODULE.is_firmware_update = false;
     }
-    HTTP_send_json_error(req, status, msg);
-    return ESP_FAIL;   // closes the connection (the body may not be read)
+    return ESP_FAIL;
 }
 
 static bool parse_sha(const char *hex, uint8_t out[32])
@@ -535,44 +607,10 @@ static bool parse_sha(const char *hex, uint8_t out[32])
     return true;
 }
 
-static int recv_some(httpd_req_t *req, uint8_t *buf, size_t want)
+// The caller set is_firmware_update. It is cleared on every failure; on
+// success the caller restarts.
+static esp_err_t write_image(img_job_t *j, GlobalState *gs)
 {
-    for (int tries = 0; tries < 20; tries++) {
-        int n = httpd_req_recv(req, (char *)buf, want);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        return n;
-    }
-    return HTTPD_SOCK_ERR_TIMEOUT;
-}
-
-esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
-{
-    wifi_mode_t mode;
-    if (esp_wifi_get_mode(&mode) == ESP_OK && (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA)) {
-        return fail(req, NULL, "500 Internal Server Error", "Not allowed in AP mode");
-    }
-
-    bool return_to_stock = false, replace_stock = false;
-    char query[96];
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-        char v[8];
-        return_to_stock = httpd_query_key_value(query, "returnToStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
-        replace_stock = httpd_query_key_value(query, "replaceStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
-    }
-    if (bitair_lock_blocks_ota() && !return_to_stock) {
-        // The bootloader only starts signed images behind Secure Boot.
-        return fail(req, NULL, "409 Conflict",
-                    "Secure Boot is on in this chip's eFuses, so an unsigned AxeAir image would not start. Not installed");
-    }
-    uint8_t want_sha[32];
-    bool check_sha = false;
-    char hex[72];
-    if (httpd_req_get_hdr_value_str(req, "X-Image-SHA256", hex, sizeof(hex)) == ESP_OK) {
-        if (!parse_sha(hex, want_sha)) return fail(req, NULL, "400 Bad Request", "Malformed X-Image-SHA256 header");
-        check_sha = true;
-    }
-
-    gs->SYSTEM_MODULE.is_firmware_update = true;
     snprintf(gs->SYSTEM_MODULE.firmware_update_filename, 20, "esp-miner.bin");
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Checking...");
 
@@ -582,12 +620,12 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     if (sl == NULL || buf == NULL) {
         free(sl);
         free(buf);
-        return fail(req, gs, "500 Internal Server Error", "Out of memory");
+        return job_fail(j, gs, "500 Internal Server Error", "Out of memory");
     }
     inspect_all(sl, true);
     cache_from(sl);
     const esp_partition_t *target = sl->target;
-    bitair_slot_decision_t dec = policy_for(sl, replace_stock);
+    bitair_slot_decision_t dec = policy_for(sl, j->replace_stock);
     char running_label[17] = {0};
     if (sl->running) strlcpy(running_label, sl->running->label, sizeof(running_label));
     free(sl);
@@ -599,31 +637,31 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     bool erase_started = false;   // the target slot no longer holds its old image
 
     if (dec == BITAIR_SLOT_REFUSE_TARGET || target == NULL) {
-        res = fail(req, gs, "500 Internal Server Error", "No inactive OTA slot to write");
+        res = job_fail(j, gs, "500 Internal Server Error", "No inactive OTA slot to write");
         goto out;
     }
     if (dec == BITAIR_SLOT_REFUSE_ONLY_STOCK) {
-        res = fail(req, gs, "409 Conflict",
-                   "The inactive OTA slot holds the only Heatbit stock firmware left; refusing to overwrite it");
+        res = job_fail(j, gs, "409 Conflict",
+                       "The inactive OTA slot holds the only Heatbit stock firmware left; refusing to overwrite it");
         goto out;
     }
     if (dec == BITAIR_SLOT_NEEDS_ACK) {
-        res = fail(req, gs, "409 Conflict",
-                   "This update replaces the Heatbit stock copy in the inactive OTA slot. Confirm with replaceStock=1 (factory keeps a stock copy)");
+        res = job_fail(j, gs, "409 Conflict",
+                       "This update replaces the Heatbit stock copy in the inactive OTA slot. Confirm with replaceStock=1 (factory keeps a stock copy)");
         goto out;
     }
-    int total = req->content_len;
+    int total = j->total;
     if (total < HEAD_LEN || (size_t)total > target->size) {
-        res = fail(req, gs, "400 Bad Request", "File size does not fit an app image for this slot");
+        res = job_fail(j, gs, "400 Bad Request", "File size does not fit an app image for this slot");
         goto out;
     }
 
     // Read the image head and check it before erasing the slot.
     int have = 0;
     while (have < HEAD_LEN) {
-        int n = recv_some(req, buf + have, HEAD_LEN - have);
+        int n = j->read(j->ctx, buf + have, HEAD_LEN - have);
         if (n <= 0) {
-            res = fail(req, gs, "500 Internal Server Error", "Protocol Error");
+            res = job_fail(j, gs, "500 Internal Server Error", "Protocol Error");
             goto out;
         }
         have += n;
@@ -631,32 +669,32 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     bitair_img_desc_t desc;
     bitair_img_parse(buf, have, &desc);
     if (!desc.header_ok) {
-        res = fail(req, gs, "400 Bad Request", "Not an ESP32-S3 app image");
+        res = job_fail(j, gs, "400 Bad Request", "Not an ESP32-S3 app image");
         goto out;
     }
     bool stock = strcmp(desc.project, BITAIR_STOCK_PROJECT) == 0;
-    if (stock && !return_to_stock) {
-        res = fail(req, gs, "400 Bad Request",
-                   "This is the Heatbit stock firmware. Use Settings > Return to Heatbit firmware instead");
+    if (stock && !j->return_to_stock) {
+        res = job_fail(j, gs, "400 Bad Request",
+                       "This is the Heatbit stock firmware. Use Settings > Return to Heatbit firmware instead");
         goto out;
     }
-    if (!stock && return_to_stock) {
-        res = fail(req, gs, "400 Bad Request", "returnToStock needs a Heatbit stock image");
+    if (!stock && j->return_to_stock) {
+        res = job_fail(j, gs, "400 Bad Request", "returnToStock needs a Heatbit stock image");
         goto out;
     }
     if (!stock && (strcmp(desc.project, BITAIR_OUR_PROJECT) != 0 || !bitair_img_version_looks_ours(desc.version))) {
-        res = fail(req, gs, "400 Bad Request", "Not a build of this firmware (app description does not match)");
+        res = job_fail(j, gs, "400 Bad Request", "Not a build of this firmware (app description does not match)");
         goto out;
     }
     ESP_LOGW(TAG, "Update: %s %s -> %s (%d bytes)%s", desc.project, desc.version, target->label, total,
-             replace_stock ? ", replacing the stock copy (confirmed)" : "");
+             j->replace_stock ? ", replacing the stock copy (confirmed)" : "");
 
     bitair_marker_scan_t marker;
     bitair_marker_init(&marker);
     if (psa_crypto_init() == PSA_SUCCESS && psa_hash_setup(&hash, PSA_ALG_SHA_256) == PSA_SUCCESS) {
         hashing = true;
-    } else if (check_sha) {
-        res = fail(req, gs, "500 Internal Server Error", "SHA-256 unavailable");
+    } else if (j->check_sha) {
+        res = job_fail(j, gs, "500 Internal Server Error", "SHA-256 unavailable");
         goto out;
     }
 
@@ -664,7 +702,7 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     verify_cache_drop();
     erase_started = true;
     if (esp_ota_begin(target, OTA_SIZE_UNKNOWN, &h) != ESP_OK) {
-        res = fail(req, gs, "500 Internal Server Error", "Could not start the update");
+        res = job_fail(j, gs, "500 Internal Server Error", "Could not start the update");
         goto out;
     }
     begun = true;
@@ -677,7 +715,7 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
             bitair_marker_feed(&marker, buf, n);
             if (hashing) psa_hash_update(&hash, buf, n);
             if (esp_ota_write(h, buf, n) != ESP_OK) {
-                res = fail(req, gs, "500 Internal Server Error", "Write Error");
+                res = job_fail(j, gs, "500 Internal Server Error", "Write Error");
                 goto out;
             }
             remaining -= n;
@@ -685,32 +723,33 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
             if (++chunks % 16 == 0) vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (remaining <= 0) break;
-        n = recv_some(req, buf, remaining < RX_BUF_LEN ? remaining : RX_BUF_LEN);
+        n = j->read(j->ctx, buf, remaining < RX_BUF_LEN ? remaining : RX_BUF_LEN);
         if (n <= 0) {
-            res = fail(req, gs, "500 Internal Server Error", "Protocol Error");
+            res = job_fail(j, gs, "500 Internal Server Error", "Protocol Error");
             goto out;
         }
     }
+    if (j->written) j->written(j->ctx);
 
     esp_err_t end = esp_ota_end(h);
     begun = false;
     if (end != ESP_OK) {
-        res = fail(req, gs, "400 Bad Request", "Image validation failed");
+        res = job_fail(j, gs, "400 Bad Request", "Image validation failed");
         goto out;
     }
     if (!stock && !marker.found) {
-        res = fail(req, gs, "400 Bad Request",
-                   "Not a Bitair build of this firmware (marker missing). Upstream ESP-Miner does not drive the purifier");
+        res = job_fail(j, gs, "400 Bad Request",
+                       "Not a Bitair build of this firmware (marker missing). Upstream ESP-Miner does not drive the purifier");
         goto out;
     }
-    if (check_sha) {
+    if (j->check_sha) {
         uint8_t got[32];
         size_t got_len = 0;
         bool ok = psa_hash_finish(&hash, got, sizeof(got), &got_len) == PSA_SUCCESS && got_len == 32 &&
-                  memcmp(got, want_sha, 32) == 0;
+                  memcmp(got, j->want_sha, 32) == 0;
         hashing = false;
         if (!ok) {
-            res = fail(req, gs, "400 Bad Request", "SHA-256 does not match the release checksum");
+            res = job_fail(j, gs, "400 Bad Request", "SHA-256 does not match the release checksum");
             goto out;
         }
     }
@@ -729,42 +768,469 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
     if (esp_ota_set_boot_partition(target) != ESP_OK) {
         bitair_trial_rec_t none = {0};
         trial_save(&none);
-        res = fail(req, gs, "500 Internal Server Error", "Validation / Activation Error");
+        res = job_fail(j, gs, "500 Internal Server Error", "Validation / Activation Error");
         goto out;
     }
     if (!stock) {
-        // Early-boot guard for the new build (survives the restart below).
+        // Early-boot guard for the new build (survives the restart).
         bitair_early_arm(&s_early, running_label, target->label);
     } else {
         early_disarm();
     }
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Rebooting...");
     SYSTEM_reset_custom_www();
-    set_cors_headers(req);
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_sendstr(req, stock ? "Heatbit firmware installed, rebooting now!\n"
-                                  : "Firmware update complete, rebooting now! The new version runs on trial.\n");
+    j->stock = stock;
+    strlcpy(j->version, desc.version, sizeof(j->version));
     ESP_LOGW(TAG, "Update written to %s, restarting", target->label);
     free(buf);
-    buf = NULL;
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    esp_restart();
     return ESP_OK;
 
 out:
     if (begun) esp_ota_abort(h);
     if (hashing) psa_hash_abort(&hash);
     if (erase_started && target != NULL) {
-        // A refused or broken upload must not leave a bootable image behind
+        // A refused or broken update must not leave a bootable image behind
         // (an upstream build passes the header check, and the marker is only
         // found after the whole image is written). Erasing the first sector
         // removes the image header, so nothing can select this slot.
         esp_err_t e = esp_partition_erase_range(target, 0, target->erase_size > 4096 ? target->erase_size : 4096);
-        ESP_LOGW(TAG, "Refused upload: first sector of %s erased (%s)", target->label, esp_err_to_name(e));
+        ESP_LOGW(TAG, "Refused update: first sector of %s erased (%s)", target->label, esp_err_to_name(e));
         bitair_ota_refresh_slots();
     }
     free(buf);
     return res;
+}
+
+// ---------------------------------------------------------------------------
+// Upload (POST /api/system/OTA)
+// ---------------------------------------------------------------------------
+static esp_err_t fail(httpd_req_t *req, const char *status, const char *msg)
+{
+    ESP_LOGW(TAG, "Update refused: %s", msg);
+    HTTP_send_json_error(req, status, msg);
+    return ESP_FAIL;   // closes the connection (the body may not be read)
+}
+
+static int recv_some(void *ctx, uint8_t *buf, size_t want)
+{
+    httpd_req_t *req = ctx;
+    for (int tries = 0; tries < 20; tries++) {
+        int n = httpd_req_recv(req, (char *)buf, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        return n;
+    }
+    return HTTPD_SOCK_ERR_TIMEOUT;
+}
+
+static bool ap_mode(void)
+{
+    wifi_mode_t mode;
+    return esp_wifi_get_mode(&mode) == ESP_OK && (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA);
+}
+
+#define SECURE_BOOT_REFUSAL "Secure Boot is on in this chip's eFuses, so an unsigned AxeAir image would not start. Not installed"
+
+esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
+{
+    if (ap_mode()) return fail(req, "500 Internal Server Error", "Not allowed in AP mode");
+
+    img_job_t *j = calloc(1, sizeof(img_job_t));
+    if (j == NULL) return fail(req, "500 Internal Server Error", "Out of memory");
+    char query[96];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char v[8];
+        j->return_to_stock = httpd_query_key_value(query, "returnToStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
+        j->replace_stock = httpd_query_key_value(query, "replaceStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
+    }
+    esp_err_t res = ESP_FAIL;
+    if (bitair_lock_blocks_ota() && !j->return_to_stock) {
+        // The bootloader only starts signed images behind Secure Boot.
+        res = fail(req, "409 Conflict", SECURE_BOOT_REFUSAL);
+        goto done;
+    }
+    char hex[72];
+    if (httpd_req_get_hdr_value_str(req, "X-Image-SHA256", hex, sizeof(hex)) == ESP_OK) {
+        if (!parse_sha(hex, j->want_sha)) {
+            res = fail(req, "400 Bad Request", "Malformed X-Image-SHA256 header");
+            goto done;
+        }
+        j->check_sha = true;
+    }
+    if (!claim_upload(gs)) {
+        res = fail(req, "409 Conflict", "Another update is running. Wait until it has finished");
+        goto done;
+    }
+    j->total = req->content_len;
+    j->read = recv_some;
+    j->ctx = req;
+    if (write_image(j, gs) != ESP_OK) {
+        res = fail(req, j->status, j->msg);
+        goto done;
+    }
+    set_cors_headers(req);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, j->stock ? "Heatbit firmware installed, rebooting now!\n"
+                                     : "Firmware update complete, rebooting now! The new version runs on trial.\n");
+    free(j);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+    return ESP_OK;
+
+done:
+    free(j);
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// Install from a GitHub release on the device (POST /api/bitair/ota/github)
+// ---------------------------------------------------------------------------
+#define DL_TIMEOUT_MS   20000
+#define DL_RX_BUF       2048
+#define DL_TX_BUF       (BITAIR_DL_URL_MAX + 512)
+#define DL_STACK        9216
+
+typedef struct {
+    char tag[33];
+    char repo[101];
+    bool replace_stock;
+} dl_req_t;
+
+typedef struct {
+    char *location;               // Location header of the last response
+    bool location_too_long;
+} dl_hdr_t;
+
+typedef struct {
+    esp_http_client_handle_t client;
+} dl_stream_t;
+
+static void dl_fail(const char *msg)
+{
+    ESP_LOGW(TAG, "Install from GitHub failed: %s", msg);
+    update_lock();
+    bitair_dl_fail(&s_dl, msg);
+    if (s_gs != NULL) s_gs->SYSTEM_MODULE.is_firmware_update = false;
+    update_unlock();
+}
+
+static void dl_advance(bitair_dl_state_t st)
+{
+    update_lock();
+    bitair_dl_advance(&s_dl, st);
+    update_unlock();
+}
+
+static esp_err_t dl_http_evt(esp_http_client_event_t *e)
+{
+    dl_hdr_t *h = e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && h != NULL && e->header_key != NULL && e->header_value != NULL &&
+        strcasecmp(e->header_key, "Location") == 0) {
+        size_t n = strlen(e->header_value);
+        if (n >= BITAIR_DL_URL_MAX) {
+            h->location_too_long = true;
+            h->location[0] = '\0';
+        } else {
+            memcpy(h->location, e->header_value, n + 1);
+        }
+    }
+    return ESP_OK;
+}
+
+// Opens `url` and follows redirects to allowed hosts only. On success the
+// returned client is positioned at the body of a 200 response whose size is
+// within [min_len, max_len] (s_dl.total). url is overwritten while following.
+static esp_http_client_handle_t dl_open(char *url, dl_hdr_t *hdr, int64_t min_len, int64_t max_len, char *why,
+                                        size_t why_len)
+{
+    while (1) {
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .method = HTTP_METHOD_GET,
+            .timeout_ms = DL_TIMEOUT_MS,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .disable_auto_redirect = true,
+            .buffer_size = DL_RX_BUF,
+            .buffer_size_tx = DL_TX_BUF,
+            .user_agent = BITAIR_PROJECT_NAME,
+            .event_handler = dl_http_evt,
+            .user_data = hdr,
+            .keep_alive_enable = false,
+        };
+        hdr->location[0] = '\0';
+        hdr->location_too_long = false;
+        esp_http_client_handle_t c = esp_http_client_init(&cfg);
+        if (c == NULL) {
+            snprintf(why, why_len, "Out of memory for the download");
+            return NULL;
+        }
+        esp_err_t err = esp_http_client_open(c, 0);
+        if (err != ESP_OK) {
+            snprintf(why, why_len, "Can't connect to GitHub (%s). Check the network or install with Browse",
+                     esp_err_to_name(err));
+            esp_http_client_cleanup(c);
+            return NULL;
+        }
+        int64_t len = esp_http_client_fetch_headers(c);
+        int status = esp_http_client_get_status_code(c);
+        if (len < 0 && status <= 0) {
+            snprintf(why, why_len, "No answer from GitHub. Check the network or install with Browse");
+            esp_http_client_cleanup(c);
+            return NULL;
+        }
+        if (len < 0 || esp_http_client_is_chunked_response(c)) len = -1;
+        if (hdr->location_too_long) {
+            snprintf(why, why_len, "Redirect address too long");
+            esp_http_client_cleanup(c);
+            return NULL;
+        }
+        update_lock();
+        bitair_dl_hop_t hop = bitair_dl_on_response(&s_dl, status, hdr->location[0] ? hdr->location : NULL, len,
+                                                    min_len, max_len, why, why_len);
+        update_unlock();
+        if (hop == BITAIR_DL_HOP_BODY) return c;
+        esp_http_client_cleanup(c);
+        if (hop == BITAIR_DL_HOP_FAIL) return NULL;
+        // FOLLOW: the location passed bitair_dl_url_allowed.
+        strlcpy(url, hdr->location, BITAIR_DL_URL_MAX);
+    }
+}
+
+static int dl_read(void *ctx, uint8_t *buf, size_t want)
+{
+    dl_stream_t *st = ctx;
+    for (int tries = 0; tries < 3; tries++) {
+        int n = esp_http_client_read(st->client, (char *)buf, (int)want);
+        if (n == -ESP_ERR_HTTP_EAGAIN) continue;
+        if (n <= 0) return -1;
+        update_lock();
+        bool ok = bitair_dl_on_data(&s_dl, n);
+        update_unlock();
+        return ok ? n : -1;
+    }
+    return -1;
+}
+
+static void dl_written(void *ctx)
+{
+    (void)ctx;
+    dl_advance(BITAIR_DL_VERIFYING);
+}
+
+// Buffers of the download in PSRAM: internal RAM is tight while TLS, Wi-Fi
+// and mining run. The task stack and the flash write buffer stay internal.
+static void *dl_alloc(size_t n)
+{
+    void *p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p != NULL ? p : calloc(1, n);
+}
+
+static void dl_task(void *arg)
+{
+    dl_req_t *rq = arg;
+    char *url = dl_alloc(BITAIR_DL_URL_MAX);
+    char *loc = dl_alloc(BITAIR_DL_URL_MAX);
+    char *sums = dl_alloc(BITAIR_DL_SUMS_MAX + 1);
+    img_job_t *j = dl_alloc(sizeof(img_job_t));
+    char why[128] = {0};
+    dl_hdr_t hdr = {.location = loc};
+    esp_http_client_handle_t c = NULL;
+    if (url == NULL || loc == NULL || sums == NULL || j == NULL) {
+        dl_fail("Out of memory");
+        goto out;
+    }
+
+    // 1. SHA256SUMS of the release
+    dl_advance(BITAIR_DL_SUMS);
+    if (!bitair_release_asset_url(url, BITAIR_DL_URL_MAX, rq->repo, rq->tag, BITAIR_DL_ASSET_SUMS)) {
+        dl_fail("Invalid update repository or tag");
+        goto out;
+    }
+    ESP_LOGI(TAG, "Install from GitHub: %s %s", rq->repo, rq->tag);
+    c = dl_open(url, &hdr, BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why));
+    if (c == NULL) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "SHA256SUMS: %s", why);
+        dl_fail(msg);
+        goto out;
+    }
+    int got = 0;
+    update_lock();
+    int64_t want = s_dl.total;
+    update_unlock();
+    dl_stream_t st = {.client = c};
+    while (got < want) {
+        int n = dl_read(&st, (uint8_t *)sums + got, (size_t)(want - got));
+        if (n <= 0) break;
+        got += n;
+    }
+    esp_http_client_cleanup(c);
+    c = NULL;
+    if (got != want) {
+        dl_fail("SHA256SUMS: download broke off");
+        goto out;
+    }
+    sums[got] = '\0';
+    if (!bitair_sha256sums_lookup(sums, (size_t)got, BITAIR_DL_ASSET_BIN, j->want_sha)) {
+        dl_fail("SHA256SUMS has no single valid entry for esp-miner.bin. Not installed");
+        goto out;
+    }
+    j->check_sha = true;
+
+    // 2. esp-miner.bin, streamed into the inactive slot through write_image
+    dl_advance(BITAIR_DL_IMAGE);
+    if (!bitair_release_asset_url(url, BITAIR_DL_URL_MAX, rq->repo, rq->tag, BITAIR_DL_ASSET_BIN)) {
+        dl_fail("Invalid update repository or tag");
+        goto out;
+    }
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    int64_t max_len = target != NULL ? (int64_t)target->size : 0;
+    c = dl_open(url, &hdr, HEAD_LEN, max_len, why, sizeof(why));
+    if (c == NULL) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "esp-miner.bin: %s", why);
+        dl_fail(msg);
+        goto out;
+    }
+    st.client = c;
+    update_lock();
+    j->total = (int)s_dl.total;
+    update_unlock();
+    j->replace_stock = rq->replace_stock;
+    j->read = dl_read;
+    j->ctx = &st;
+    j->written = dl_written;
+    if (write_image(j, s_gs) != ESP_OK) {
+        esp_http_client_cleanup(c);
+        c = NULL;
+        dl_fail(j->msg);
+        goto out;
+    }
+    esp_http_client_cleanup(c);
+    c = NULL;
+    dl_advance(BITAIR_DL_REBOOTING);
+    ESP_LOGW(TAG, "Install from GitHub: %s verified and selected, restarting (stack left %u bytes)", j->version,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    // Time for the Update page to see the result before the restart.
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    esp_restart();
+
+out:
+    if (c != NULL) esp_http_client_cleanup(c);
+    ESP_LOGI(TAG, "Install from GitHub: task ends (stack left %u bytes)", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    free(url);
+    free(loc);
+    free(sums);
+    free(j);
+    free(rq);
+    vTaskDelete(NULL);
+}
+
+esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const char **status, char *msg, size_t msg_len)
+{
+    *status = "409 Conflict";
+    if (s_gs == NULL) {
+        *status = "503 Service Unavailable";
+        snprintf(msg, msg_len, "Not ready yet");
+        return ESP_FAIL;
+    }
+    if (ap_mode()) {
+        *status = "500 Internal Server Error";
+        snprintf(msg, msg_len, "Not allowed in AP mode");
+        return ESP_FAIL;
+    }
+    if (bitair_lock_blocks_ota()) {
+        snprintf(msg, msg_len, SECURE_BOOT_REFUSAL);
+        return ESP_FAIL;
+    }
+    if (!bitair_release_tag_valid(tag)) {
+        *status = "400 Bad Request";
+        snprintf(msg, msg_len, "Invalid release tag: expected v<major>.<minor>.<patch>-air.<n>");
+        return ESP_FAIL;
+    }
+    dl_req_t *rq = dl_alloc(sizeof(dl_req_t));
+    if (rq == NULL) {
+        *status = "500 Internal Server Error";
+        snprintf(msg, msg_len, "Out of memory");
+        return ESP_FAIL;
+    }
+    // Only the configured update repository (the same value the Update page shows).
+    char *repo = nvs_config_get_string(NVS_CONFIG_UPDATE_REPO);
+    strlcpy(rq->repo, repo && bitair_repo_valid(repo) ? repo : BITAIR_UPDATE_REPO_DEFAULT, sizeof(rq->repo));
+    free(repo);
+    strlcpy(rq->tag, tag, sizeof(rq->tag));
+    rq->replace_stock = replace_stock;
+    if (!bitair_repo_valid(rq->repo)) {
+        free(rq);
+        *status = "500 Internal Server Error";
+        snprintf(msg, msg_len, "No valid update repository");
+        return ESP_FAIL;
+    }
+
+    // Same slot policy answer as an upload, before anything starts.
+    slots_t *sl = calloc(1, sizeof(slots_t));
+    if (sl == NULL) {
+        free(rq);
+        *status = "500 Internal Server Error";
+        snprintf(msg, msg_len, "Out of memory");
+        return ESP_FAIL;
+    }
+    inspect_all(sl, true);
+    cache_from(sl);
+    bitair_slot_decision_t dec = policy_for(sl, replace_stock);
+    free(sl);
+    if (dec != BITAIR_SLOT_OK) {
+        free(rq);
+        if (dec == BITAIR_SLOT_NEEDS_ACK) {
+            snprintf(msg, msg_len, "This update replaces the Heatbit stock copy in the inactive OTA slot. Confirm with replaceStock (factory keeps a stock copy)");
+        } else if (dec == BITAIR_SLOT_REFUSE_ONLY_STOCK) {
+            snprintf(msg, msg_len, "The inactive OTA slot holds the only Heatbit stock firmware left; refusing to overwrite it");
+        } else {
+            *status = "500 Internal Server Error";
+            snprintf(msg, msg_len, "No inactive OTA slot to write");
+        }
+        return ESP_FAIL;
+    }
+
+    update_lock();
+    bitair_dl_start_t sr = bitair_dl_start(&s_dl, tag, s_gs->SYSTEM_MODULE.is_firmware_update);
+    if (sr == BITAIR_DL_START_OK) s_gs->SYSTEM_MODULE.is_firmware_update = true;
+    update_unlock();
+    if (sr != BITAIR_DL_START_OK) {
+        free(rq);
+        snprintf(msg, msg_len, "Another update is running. Wait until it has finished");
+        return ESP_FAIL;
+    }
+    snprintf(s_gs->SYSTEM_MODULE.firmware_update_filename, 20, "esp-miner.bin");
+    snprintf(s_gs->SYSTEM_MODULE.firmware_update_status, 20, "Downloading...");
+    // TLS needs a larger stack. It stays in internal RAM because flash writes
+    // turn the PSRAM cache off.
+    if (xTaskCreate(dl_task, "bitair_dl", DL_STACK, rq, 5, NULL) != pdPASS) {
+        free(rq);
+        dl_fail("Could not start the download task");
+        *status = "500 Internal Server Error";
+        snprintf(msg, msg_len, "Could not start the download task");
+        return ESP_FAIL;
+    }
+    snprintf(msg, msg_len, "Downloading %s from %s on the device", tag, rq->repo);
+    return ESP_OK;
+}
+
+cJSON *bitair_ota_github_status_json(void)
+{
+    bitair_dl_t d;
+    update_lock();
+    d = s_dl;
+    update_unlock();
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) return NULL;
+    cJSON_AddStringToObject(o, "state", bitair_dl_state_name(d.state));
+    cJSON_AddStringToObject(o, "tag", d.tag);
+    cJSON_AddStringToObject(o, "error", d.error);
+    cJSON_AddNumberToObject(o, "received", (double)d.received);
+    cJSON_AddNumberToObject(o, "total", (double)d.total);
+    cJSON_AddNumberToObject(o, "percent", bitair_dl_percent(&d));
+    cJSON_AddBoolToObject(o, "busy", bitair_ota_busy());
+    return o;
 }
 
 // ---------------------------------------------------------------------------
@@ -774,6 +1240,10 @@ bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len
 {
     if (p == NULL) {
         snprintf(msg, msg_len, "Partition not found");
+        return false;
+    }
+    if (bitair_ota_busy()) {
+        snprintf(msg, msg_len, "An update is running. Wait until it has finished");
         return false;
     }
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -815,6 +1285,10 @@ bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len
 esp_err_t bitair_ota_return_to_stock(const char **label, char *msg, size_t msg_len)
 {
     static char s_label[17];
+    if (bitair_ota_busy()) {
+        snprintf(msg, msg_len, "An update is running. Wait until it has finished");
+        return ESP_ERR_INVALID_STATE;
+    }
     slots_t *sl = calloc(1, sizeof(slots_t));
     if (sl == NULL) {
         snprintf(msg, msg_len, "Out of memory");

@@ -84,7 +84,8 @@ update fields of [updates.md](updates.md). Unavailable sensor values are `-1`.
 - `GET /api/bitair/presets`: the preset table and step-down limits.
 - `GET /api/bitair/heatbit`: the Heatbit endpoint settings and whether they are complete.
 - `GET /api/bitair/power`, `POST /api/bitair/power-clear`: see [power-safety.md](power-safety.md).
-- `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock`: see [updates.md](updates.md).
+- `GET /api/bitair/ota`, `POST /api/bitair/return-to-stock`, `POST` and `GET /api/bitair/ota/github` (install a
+  release on the device): see [updates.md](updates.md).
 
 ## NVS keys added
 

@@ -188,4 +188,88 @@ bool bitair_boot_target_allowed(bitair_img_kind_t kind, bool verified, bool is_r
 // Owner/name validation for the update repository setting ("owner/repo").
 bool bitair_repo_valid(const char *repo);
 
+// ---------------------------------------------------------------------------
+// Install from a GitHub release on the device (POST /api/bitair/ota/github).
+// Browsers can't read release assets (the download redirects to a host that
+// sends no CORS header), so the firmware downloads SHA256SUMS and
+// esp-miner.bin itself and streams the image through the upload checks.
+// ---------------------------------------------------------------------------
+#define BITAIR_DL_ASSET_BIN   "esp-miner.bin"
+#define BITAIR_DL_ASSET_SUMS  "SHA256SUMS"
+#define BITAIR_DL_URL_MAX     2048    // longest URL followed (GitHub's signed asset URLs are ~900)
+#define BITAIR_DL_MAX_HOPS    5       // redirects per asset
+#define BITAIR_DL_SUMS_MIN    66      // one "<64 hex>  x" line
+#define BITAIR_DL_SUMS_MAX    4096
+
+// Release tag of this project: v<major>.<minor>.<patch>-air.<n>, digits only
+// (1-5 each), nothing else. Keeps the tag safe to put into a URL path.
+bool bitair_release_tag_valid(const char *tag);
+
+// https://github.com/<repo>/releases/download/<tag>/<asset>. repo must pass
+// bitair_repo_valid, tag bitair_release_tag_valid, and asset must be
+// BITAIR_DL_ASSET_BIN or BITAIR_DL_ASSET_SUMS. False (out = "") otherwise.
+bool bitair_release_asset_url(char *out, size_t out_len, const char *repo, const char *tag, const char *asset);
+
+// Absolute https URL on github.com, api.github.com, objects.githubusercontent.com
+// or release-assets.githubusercontent.com: no user info, no port, no spaces or
+// control characters, shorter than BITAIR_DL_URL_MAX.
+bool bitair_dl_url_allowed(const char *url);
+
+// Finds the SHA-256 of `name` in a sha256sum file ("<hex>  name" or
+// "<hex> *name" per line). Fails on a missing entry, a malformed hash on that
+// entry, or two entries for the same name.
+bool bitair_sha256sums_lookup(const char *text, size_t len, const char *name, uint8_t out[32]);
+
+typedef enum {
+    BITAIR_DL_IDLE = 0,
+    BITAIR_DL_STARTING,     // accepted, download task starting
+    BITAIR_DL_SUMS,         // downloading SHA256SUMS
+    BITAIR_DL_IMAGE,        // streaming esp-miner.bin into the inactive slot
+    BITAIR_DL_VERIFYING,    // image written, ESP-IDF validation, marker, SHA-256
+    BITAIR_DL_REBOOTING,    // verified and selected, restarting into the trial
+    BITAIR_DL_FAILED,
+} bitair_dl_state_t;
+
+typedef struct {
+    uint8_t state;          // bitair_dl_state_t
+    uint8_t hops;           // redirects followed for the current asset
+    char tag[33];
+    char error[128];
+    int64_t total;          // bytes of the current asset, -1 = not known yet
+    int64_t received;
+} bitair_dl_t;
+
+typedef enum {
+    BITAIR_DL_START_OK = 0,
+    BITAIR_DL_START_BAD_TAG,
+    BITAIR_DL_START_BUSY,   // a download or another update is running
+} bitair_dl_start_t;
+
+// STARTING up to REBOOTING.
+bool bitair_dl_busy(const bitair_dl_t *d);
+// IDLE or FAILED -> STARTING (error cleared). other_update: an upload runs.
+bitair_dl_start_t bitair_dl_start(bitair_dl_t *d, const char *tag, bool other_update);
+// One step forward only: STARTING -> SUMS -> IMAGE -> VERIFYING -> REBOOTING.
+// Anything else is refused (false, no change). SUMS and IMAGE reset the
+// counters for the new asset.
+bool bitair_dl_advance(bitair_dl_t *d, bitair_dl_state_t next);
+// A busy download -> FAILED with the message. False when nothing was running.
+bool bitair_dl_fail(bitair_dl_t *d, const char *msg);
+
+typedef enum {
+    BITAIR_DL_HOP_BODY = 0, // 200 with an acceptable size: read the body
+    BITAIR_DL_HOP_FOLLOW,   // redirect to an allowed host: open location next
+    BITAIR_DL_HOP_FAIL,     // anything else: *why says what
+} bitair_dl_hop_t;
+
+// Response headers of one request for the current asset. content_len -1 =
+// not sent. A body needs a known size within [min_len, max_len]. Sets total.
+bitair_dl_hop_t bitair_dl_on_response(bitair_dl_t *d, int status, const char *location, int64_t content_len,
+                                      int64_t min_len, int64_t max_len, char *why, size_t why_len);
+// Body bytes arrived. False once more than the announced size came in.
+bool bitair_dl_on_data(bitair_dl_t *d, int64_t n);
+// 0-100 of the current asset, -1 when the size is unknown.
+int bitair_dl_percent(const bitair_dl_t *d);
+const char *bitair_dl_state_name(uint8_t s);
+
 #endif /* BITAIR_OTA_LOGIC_H_ */

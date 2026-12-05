@@ -950,6 +950,7 @@ esp_err_t bitair_init(GlobalState * GLOBAL_STATE)
 {
     DeviceConfig *cfg = &GLOBAL_STATE->DEVICE_CONFIG;
     s_global = GLOBAL_STATE;
+    bitair_ota_set_global(GLOBAL_STATE);
 
     ESP_LOGI(TAG, "Heatbit Bitair purifier board support");
 
@@ -1287,6 +1288,7 @@ cJSON *bitair_api_get(const char *what)
     if (strcmp(what, "presets") == 0) return presets_json();
     if (strcmp(what, "power") == 0) return power_json();
     if (strcmp(what, "ota") == 0) return bitair_ota_status_json();
+    if (strcmp(what, "ota/github") == 0) return bitair_ota_github_status_json();
 #ifdef CONFIG_HEATBIT_CLOUD
     if (strcmp(what, "heatbit") == 0) {
         cJSON *o = cJSON_CreateObject();

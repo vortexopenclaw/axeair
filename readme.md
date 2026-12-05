@@ -126,12 +126,13 @@ The steps below never erase the NVS partition (your Wi-Fi, identity, and setting
 ### Updating
 
 After the first install, updates go over Wi-Fi. Use the Update page: **Check** shows the latest release of this
-project, and **Install** downloads `esp-miner.bin` and `SHA256SUMS` and verifies them in the browser (or select both
-files you downloaded yourself). Only builds of this firmware are accepted. The update goes into the other OTA slot. The
-first time, that slot holds the newer Heatbit copy, so the page asks once before replacing it. The factory slot keeps
-a Heatbit copy for Return to Heatbit firmware. If the inactive slot holds the only stock copy left, the update is
-refused. Each update runs on trial and goes back to the previous version by itself if Wi-Fi and the web UI aren't up
-within 10 minutes. Details: [docs/updates.md](docs/updates.md).
+project, and **Install** has the miner download `esp-miner.bin` and `SHA256SUMS` from that release and check them
+itself. You can also download both files yourself and select them under **Update Firmware**. Only builds of this
+firmware are accepted. The update goes into the other OTA slot. The first time, that slot holds the newer Heatbit
+copy, so the page asks once before replacing it. The factory slot keeps a Heatbit copy for Return to Heatbit firmware.
+If the inactive slot holds the only stock copy left, the update is refused. Each update runs on trial and goes back to
+the previous version by itself if Wi-Fi and the web UI aren't up within 10 minutes. Details:
+[docs/updates.md](docs/updates.md).
 
 ### Return to stock
 

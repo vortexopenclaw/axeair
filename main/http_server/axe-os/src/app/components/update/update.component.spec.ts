@@ -1,6 +1,6 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 
-import { UpdateComponent } from './update.component';
+import { UpdateComponent, INSTALL_POLL_MS } from './update.component';
 import { ModalComponent } from '../modal/modal.component';
 import { CheckboxComponent } from '../checkbox/checkbox.component';
 import { FormsModule } from '@angular/forms';
@@ -174,5 +174,187 @@ describe('UpdateComponent on Bitair builds', () => {
       const req = http.expectOne('/api/system/OTA');
       expect(req.request.headers.has('X-Image-SHA256')).toBeFalse();
       req.flush('ok');
+    });
+      describe('Install on the device', () => {
+      const release: any = {
+        tag_name: 'v2.15.4-air.3', name: 'AxeAir v2.15.4-air.3', body: '', html_url: 'https://github.com/o/r/releases/tag/v2.15.4-air.3',
+        assets: [
+          { name: 'esp-miner.bin', browser_download_url: 'https://github.com/o/r/releases/download/v2.15.4-air.3/esp-miner.bin', url: 'https://api.github.com/repos/o/r/releases/assets/1' },
+          { name: 'SHA256SUMS', browser_download_url: 'https://github.com/o/r/releases/download/v2.15.4-air.3/SHA256SUMS', url: 'https://api.github.com/repos/o/r/releases/assets/2' },
+        ],
+      };
+      const status = (state: string, extra: any = {}) => ({
+        state, tag: 'v2.15.4-air.3', error: '', received: 0, total: -1, percent: -1, busy: state !== 'failed', ...extra,
+      });
+
+      function noBrowserDownloads() {
+        http.expectNone(r => r.url.includes('github.com') || r.url.includes('githubusercontent'));
+      }
+
+      it('lets the miner download the release and follows its progress', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 0 });
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok', otaTarget: 'ota_1' });
+        const post = http.expectOne('/api/bitair/ota/github');
+        expect(post.request.method).toBe('POST');
+        expect(post.request.body).toEqual({ tag: 'v2.15.4-air.3', replaceStock: false });
+        post.flush({ message: 'Downloading' });
+        expect(component.progressModal?.isVisible).toBeTrue();
+        expect(component.updateStatus).toBe('progress');
+
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('checksums'));
+        expect(component.progressLabel).toContain('SHA256SUMS');
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('downloading', { received: 840000, total: 2000000, percent: 42 }));
+        expect(component.firmwareUpdateProgress).toBe(42);
+        expect(component.progressLabel).toContain('42%');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[data-testid="progress-label"]').textContent).toContain('42%');
+        // A missed poll changes nothing.
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').error(new ProgressEvent('error'));
+        expect(component.updateStatus).toBe('progress');
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('verifying'));
+        expect(component.progressLabel).toContain('Verifying');
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('rebooting'));
+        expect(component.updateStatus).toBe('success');
+        expect(component.updateMessage).toContain('v2.15.4-air.3 installed');
+        // Polling stops after the result.
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+        noBrowserDownloads();
+        expect(component.manualDownload).toBeFalse();
+      }));
+
+      it('shows the reason and the manual way when the miner fails', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({});
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('failed', { error: 'SHA-256 does not match the release checksum' }));
+        expect(component.updateStatus).toBe('error');
+        expect(component.updateMessage).toContain('SHA-256 does not match the release checksum.');
+        expect(component.updateMessage).toContain('by hand');
+        expect(component.manualDownload).toBeTrue();
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+        noBrowserDownloads();
+      }));
+
+      it('shows a refusal of the start request', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({});
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'Another update is running. Wait until it has finished' },
+          { status: 409, statusText: 'Conflict' });
+        expect(component.updateStatus).toBe('error');
+        expect(component.updateMessage).toContain('Another update is running');
+        expect(component.manualDownload).toBeTrue();
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+      }));
+
+      it('gives up after the deadline', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({});
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        for (let i = 0; i < 601; i++) {
+          tick(INSTALL_POLL_MS);
+          http.match('/api/bitair/ota/github').forEach(r => r.flush(status('downloading', { percent: 1, total: 100, received: 1 })));
+        }
+        expect(component.updateStatus).toBe('error');
+        expect(component.updateMessage).toContain('10 minutes');
+        tick(INSTALL_POLL_MS * 3);
+        http.expectNone('/api/bitair/ota/github');
+      }));
+
+      it('asks before replacing the stock copy, then sends replaceStock', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 0 });
+        http.expectOne('/api/bitair/ota').flush({
+          slots: [], otaTarget: 'ota_1', otaTargetHoldsStock: 1, otaTargetVersion: '0.0.38', otaStockFallback: 'factory',
+          otaPolicy: 'replace-stock-ack-required', stockSlot: 'ota_1', stockVersion: '0.0.38',
+        });
+        http.expectNone('/api/bitair/ota/github');
+        expect(component.stockModal?.isVisible).toBeTrue();
+        component.confirmReplaceStock();
+        const post = http.expectOne('/api/bitair/ota/github');
+        expect(post.request.body).toEqual({ tag: 'v2.15.4-air.3', replaceStock: true });
+        post.flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('rebooting'));
+        expect(component.updateStatus).toBe('success');
+      }));
+
+      it('refuses when the inactive slot holds the only stock copy', () => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({});
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'only-stock-copy' });
+        http.expectNone('/api/bitair/ota/github');
+        expect(toastr.error).toHaveBeenCalledWith(jasmine.stringMatching('only Heatbit stock'));
+      });
+
+      it('warns private builds that the Heatbit app link needs setup again', () => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 1 });
+        http.expectNone('/api/bitair/ota');
+        expect(component.privateModal?.isVisible).toBeTrue();
+        fixture.detectChanges();
+        const warning = fixture.nativeElement.querySelector('[data-testid="private-warning"]');
+        expect(warning.textContent).toContain('Heatbit app link');
+        expect(warning.textContent).toContain('v2.15.4-air.3');
+        // Cancel: nothing happens.
+        component.cancelPrivateInstall();
+        expect(component.privateModal?.isVisible).toBeFalse();
+        http.expectNone(() => true);
+        // Install anyway: the normal path continues.
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush({ heatbitEndpointsFixed: 1 });
+        component.confirmPrivateInstall();
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        const post = http.expectOne('/api/bitair/ota/github');
+        expect(post.request.body.tag).toBe('v2.15.4-air.3');
+        post.flush({ message: 'ok' });
+        component.ngOnDestroy();
+      });
+
+      it('installs without the warning when the build has no built-in endpoints or the check fails', () => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/heatbit').flush('no', { status: 404, statusText: 'Not Found' });
+        expect(component.privateModal?.isVisible).toBeFalsy();
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        component.ngOnDestroy();
+      });
+
+      it('does not offer a release without SHA256SUMS', () => {
+        component.installFromRelease({ ...release, assets: [release.assets[0]] });
+        http.expectNone(() => true);
+        expect(toastr.error).toHaveBeenCalledWith(jasmine.stringMatching('SHA256SUMS'));
+      });
+
+      it('keeps the Install button for a newer release and explains it', () => {
+        component.checkLatestRelease = true;
+        component.latestRelease$ = of(release);
+        component.latestEspMinerAsset$ = of(release.assets[0]);
+        component.latestSumsAsset$ = of(release.assets[1]);
+        fixture.detectChanges();
+        const btn = fixture.nativeElement.querySelector('[data-testid="install-release"]');
+        expect(btn.textContent).toContain('Install v2.15.4-air.3');
+        expect(fixture.nativeElement.textContent).toContain('The miner downloads the release');
+      });
     });
   });

@@ -29,6 +29,19 @@ export interface BitairOtaStatus {
   otaTrialState?: string;
 }
 
+// GET /api/bitair/ota/github: install of a release, downloaded by the device
+export type GithubInstallState = 'idle' | 'starting' | 'checksums' | 'downloading' | 'verifying' | 'rebooting' | 'failed';
+
+export interface GithubInstallStatus {
+  state: GithubInstallState;
+  tag: string;
+  error: string;
+  received: number;
+  total: number;
+  percent: number;
+  busy: boolean;
+}
+
 const API_TIMEOUT = 15000;
 
 // Same numbers as main/bitair/bitair_logic.c (estimates, see docs/power-safety.md).
@@ -110,6 +123,17 @@ export class BitairApiService {
     return this.http.post(`${uri}/api/system/OTA${q}`, blob, {
       headers, reportProgress: true, observe: 'events', responseType: 'text',
     });
+  }
+
+  // The device downloads SHA256SUMS and esp-miner.bin of `tag` from the
+  // configured update repository and installs it with the upload checks.
+  public installFromGithub(tag: string, replaceStock: boolean, uri: string = ''): Observable<{ message: string }> {
+    return this.http.post<{ message: string }>(`${uri}/api/bitair/ota/github`, { tag, replaceStock })
+      .pipe(timeout(API_TIMEOUT));
+  }
+
+  public githubInstallStatus(uri: string = ''): Observable<GithubInstallStatus> {
+    return this.http.get<GithubInstallStatus>(`${uri}/api/bitair/ota/github`).pipe(timeout(5000));
   }
 
   public heatbitEndpoints(uri: string = ''): Observable<HeatbitEndpoints> {

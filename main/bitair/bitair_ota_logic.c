@@ -2,6 +2,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #include "bitair_ota_logic.h"
 
@@ -279,4 +280,237 @@ bool bitair_repo_valid(const char *repo)
         if (!(isalnum((unsigned char)*p) || *p == '-' || *p == '_' || *p == '.')) return false;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Install from a GitHub release on the device
+// ---------------------------------------------------------------------------
+// Reads 1-5 digits at *p and advances it. False when there are none or more.
+static bool take_digits(const char **p)
+{
+    int n = 0;
+    while (isdigit((unsigned char)**p)) {
+        (*p)++;
+        if (++n > 5) return false;
+    }
+    return n > 0;
+}
+
+bool bitair_release_tag_valid(const char *tag)
+{
+    if (tag == NULL || strlen(tag) > 32 || tag[0] != 'v') return false;
+    const char *p = tag + 1;
+    if (!take_digits(&p) || *p++ != '.') return false;
+    if (!take_digits(&p) || *p++ != '.') return false;
+    if (!take_digits(&p)) return false;
+    if (strncmp(p, "-air.", 5) != 0) return false;
+    p += 5;
+    if (!take_digits(&p)) return false;
+    return *p == '\0';
+}
+
+bool bitair_release_asset_url(char *out, size_t out_len, const char *repo, const char *tag, const char *asset)
+{
+    if (out == NULL || out_len == 0) return false;
+    out[0] = '\0';
+    if (!bitair_repo_valid(repo) || !bitair_release_tag_valid(tag) || asset == NULL) return false;
+    if (strcmp(asset, BITAIR_DL_ASSET_BIN) != 0 && strcmp(asset, BITAIR_DL_ASSET_SUMS) != 0) return false;
+    int n = snprintf(out, out_len, "https://github.com/%s/releases/download/%s/%s", repo, tag, asset);
+    if (n < 0 || (size_t)n >= out_len) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static const char *const s_dl_hosts[] = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+};
+
+bool bitair_dl_url_allowed(const char *url)
+{
+    if (url == NULL) return false;
+    size_t len = 0;
+    while (len < BITAIR_DL_URL_MAX && url[len] != '\0') len++;
+    if (len >= BITAIR_DL_URL_MAX) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c <= 0x20 || c >= 0x7f || c == '\\') return false;
+    }
+    static const char scheme[] = "https://";
+    if (strncmp(url, scheme, sizeof(scheme) - 1) != 0) return false;
+    const char *host = url + sizeof(scheme) - 1;
+    size_t host_len = strcspn(host, "/?#");
+    if (host_len == 0) return false;
+    // No user info (user@host) and no port: only the plain host names below.
+    if (memchr(host, '@', host_len) != NULL || memchr(host, ':', host_len) != NULL) return false;
+    for (size_t i = 0; i < sizeof(s_dl_hosts) / sizeof(s_dl_hosts[0]); i++) {
+        size_t n = strlen(s_dl_hosts[i]);
+        if (host_len != n) continue;
+        bool same = true;
+        for (size_t k = 0; k < n && same; k++) {
+            same = tolower((unsigned char)host[k]) == s_dl_hosts[i][k];
+        }
+        if (same) return true;
+    }
+    return false;
+}
+
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool bitair_sha256sums_lookup(const char *text, size_t len, const char *name, uint8_t out[32])
+{
+    if (text == NULL || name == NULL || name[0] == '\0' || out == NULL) return false;
+    size_t name_len = strlen(name);
+    int found = 0;
+    uint8_t hash[32];
+    size_t pos = 0;
+    while (pos < len) {
+        size_t end = pos;
+        while (end < len && text[end] != '\n') end++;
+        size_t line_len = end - pos;
+        const char *line = text + pos;
+        if (line_len > 0 && line[line_len - 1] == '\r') line_len--;
+        // "<64 hex><space><space or *><name>"
+        if (line_len == 66 + name_len && (line[64] == ' ') && (line[65] == ' ' || line[65] == '*') &&
+            memcmp(line + 66, name, name_len) == 0) {
+            uint8_t h[32];
+            bool ok = true;
+            for (int i = 0; i < 32 && ok; i++) {
+                int hi = hex_val(line[2 * i]), lo = hex_val(line[2 * i + 1]);
+                ok = hi >= 0 && lo >= 0;
+                if (ok) h[i] = (uint8_t)((hi << 4) | lo);
+            }
+            if (!ok) return false;
+            if (++found > 1) return false;
+            memcpy(hash, h, sizeof(hash));
+        }
+        pos = end + 1;
+    }
+    if (found != 1) return false;
+    memcpy(out, hash, sizeof(hash));
+    return true;
+}
+
+bool bitair_dl_busy(const bitair_dl_t *d)
+{
+    return d != NULL && d->state >= BITAIR_DL_STARTING && d->state <= BITAIR_DL_REBOOTING;
+}
+
+bitair_dl_start_t bitair_dl_start(bitair_dl_t *d, const char *tag, bool other_update)
+{
+    if (d == NULL) return BITAIR_DL_START_BUSY;
+    if (bitair_dl_busy(d) || other_update) return BITAIR_DL_START_BUSY;
+    if (!bitair_release_tag_valid(tag)) return BITAIR_DL_START_BAD_TAG;
+    memset(d, 0, sizeof(*d));
+    d->state = BITAIR_DL_STARTING;
+    strncpy(d->tag, tag, sizeof(d->tag) - 1);
+    d->total = -1;
+    return BITAIR_DL_START_OK;
+}
+
+bool bitair_dl_advance(bitair_dl_t *d, bitair_dl_state_t next)
+{
+    if (d == NULL || !bitair_dl_busy(d) || next != (bitair_dl_state_t)(d->state + 1) || next > BITAIR_DL_REBOOTING) {
+        return false;
+    }
+    d->state = (uint8_t)next;
+    if (next == BITAIR_DL_SUMS || next == BITAIR_DL_IMAGE) {
+        d->hops = 0;
+        d->total = -1;
+        d->received = 0;
+    }
+    return true;
+}
+
+bool bitair_dl_fail(bitair_dl_t *d, const char *msg)
+{
+    if (d == NULL || !bitair_dl_busy(d)) return false;
+    d->state = BITAIR_DL_FAILED;
+    strncpy(d->error, msg ? msg : "Failed", sizeof(d->error) - 1);
+    d->error[sizeof(d->error) - 1] = '\0';
+    return true;
+}
+
+static void set_why(char *why, size_t why_len, const char *fmt, int v)
+{
+    if (why != NULL && why_len > 0) snprintf(why, why_len, fmt, v);
+}
+
+bitair_dl_hop_t bitair_dl_on_response(bitair_dl_t *d, int status, const char *location, int64_t content_len,
+                                      int64_t min_len, int64_t max_len, char *why, size_t why_len)
+{
+    if (why != NULL && why_len > 0) why[0] = '\0';
+    if (d == NULL || (d->state != BITAIR_DL_SUMS && d->state != BITAIR_DL_IMAGE)) {
+        set_why(why, why_len, "Not downloading (%d)", status);
+        return BITAIR_DL_HOP_FAIL;
+    }
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+        if (d->hops >= BITAIR_DL_MAX_HOPS) {
+            set_why(why, why_len, "Too many redirects (%d)", d->hops);
+            return BITAIR_DL_HOP_FAIL;
+        }
+        if (!bitair_dl_url_allowed(location)) {
+            set_why(why, why_len, "Redirect to a host that is not GitHub (HTTP %d)", status);
+            return BITAIR_DL_HOP_FAIL;
+        }
+        d->hops++;
+        return BITAIR_DL_HOP_FOLLOW;
+    }
+    if (status == 404) {
+        set_why(why, why_len, "Not found in the release (HTTP %d)", status);
+        return BITAIR_DL_HOP_FAIL;
+    }
+    if (status != 200) {
+        set_why(why, why_len, "GitHub answered HTTP %d", status);
+        return BITAIR_DL_HOP_FAIL;
+    }
+    if (content_len < 0) {
+        set_why(why, why_len, "GitHub sent no file size (HTTP %d)", status);
+        return BITAIR_DL_HOP_FAIL;
+    }
+    if (content_len < min_len || content_len > max_len) {
+        set_why(why, why_len, "File size %d does not fit", content_len > 0x7fffffff ? 0x7fffffff : (int)content_len);
+        return BITAIR_DL_HOP_FAIL;
+    }
+    d->total = content_len;
+    d->received = 0;
+    return BITAIR_DL_HOP_BODY;
+}
+
+bool bitair_dl_on_data(bitair_dl_t *d, int64_t n)
+{
+    if (d == NULL || n < 0 || d->total < 0) return false;
+    d->received += n;
+    return d->received <= d->total;
+}
+
+int bitair_dl_percent(const bitair_dl_t *d)
+{
+    if (d == NULL || d->total <= 0) return -1;
+    int64_t r = d->received < 0 ? 0 : d->received > d->total ? d->total : d->received;
+    return (int)(r * 100 / d->total);
+}
+
+const char *bitair_dl_state_name(uint8_t s)
+{
+    switch (s) {
+        case BITAIR_DL_IDLE:      return "idle";
+        case BITAIR_DL_STARTING:  return "starting";
+        case BITAIR_DL_SUMS:      return "checksums";
+        case BITAIR_DL_IMAGE:     return "downloading";
+        case BITAIR_DL_VERIFYING: return "verifying";
+        case BITAIR_DL_REBOOTING: return "rebooting";
+        case BITAIR_DL_FAILED:    return "failed";
+    }
+    return "idle";
 }

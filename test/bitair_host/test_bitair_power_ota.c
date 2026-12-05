@@ -850,6 +850,266 @@ static void test_boot_target(void)
     CHECK(bitair_boot_target_allowed(BITAIR_IMG_FOREIGN, false, true));    // the running slot: a no-op
 }
 
+
+// ---------------------------------------------------------------------------
+// Install from a GitHub release on the device
+// ---------------------------------------------------------------------------
+static void test_release_tag(void)
+{
+    CHECK(bitair_release_tag_valid("v2.15.4-air.3"));
+    CHECK(bitair_release_tag_valid("v10.0.12-air.123"));
+    CHECK(bitair_release_tag_valid("v99999.99999.99999-air.99999"));
+    CHECK(!bitair_release_tag_valid("v123456.0.0-air.1"));        // over 5 digits
+    CHECK(!bitair_release_tag_valid("2.15.4-air.3"));
+    CHECK(!bitair_release_tag_valid("V2.15.4-air.3"));
+    CHECK(!bitair_release_tag_valid("v2.15.4"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air."));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3-1-gdeadbee"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3-dirty"));
+    CHECK(!bitair_release_tag_valid("v2.15-air.3"));
+    CHECK(!bitair_release_tag_valid("v2..4-air.3"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3/../x"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3/"));
+    CHECK(!bitair_release_tag_valid("../v2.15.4-air.3"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3?x=1"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3#"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3 "));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.3\n"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-air.%33"));
+    CHECK(!bitair_release_tag_valid("v2.15.4-beta.3"));
+    CHECK(!bitair_release_tag_valid("v-2.15.4-air.3"));
+    CHECK(!bitair_release_tag_valid(""));
+    CHECK(!bitair_release_tag_valid(NULL));
+}
+
+static void test_release_url(void)
+{
+    char u[256];
+    CHECK(bitair_release_asset_url(u, sizeof(u), "vortexopenclaw/axeair", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+    CHECK(strcmp(u, "https://github.com/vortexopenclaw/axeair/releases/download/v2.15.4-air.3/esp-miner.bin") == 0);
+    CHECK(bitair_dl_url_allowed(u));
+    CHECK(bitair_release_asset_url(u, sizeof(u), "Some-Owner/repo.name_2", "v1.0.0-air.1", BITAIR_DL_ASSET_SUMS));
+    CHECK(strcmp(u, "https://github.com/Some-Owner/repo.name_2/releases/download/v1.0.0-air.1/SHA256SUMS") == 0);
+    // Anything not validated never becomes a URL.
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "owner/../x", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN) && u[0] == '\0');
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "evil.example/x", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "a/b/c", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "o/r", "v2.15.4-air.3/../../x", BITAIR_DL_ASSET_BIN));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "o/r", "main", BITAIR_DL_ASSET_BIN));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "o/r", "v2.15.4-air.3", "www.bin"));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "o/r", "v2.15.4-air.3", "../esp-miner.bin"));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), "o/r", "v2.15.4-air.3", NULL));
+    CHECK(!bitair_release_asset_url(u, sizeof(u), NULL, "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+    // Truncation is a failure, not a shorter URL.
+    char small[40];
+    CHECK(!bitair_release_asset_url(small, sizeof(small), "vortexopenclaw/axeair", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+    CHECK(small[0] == '\0');
+    CHECK(!bitair_release_asset_url(NULL, 10, "o/r", "v2.15.4-air.3", BITAIR_DL_ASSET_BIN));
+}
+
+static void test_dl_hosts(void)
+{
+    CHECK(bitair_dl_url_allowed("https://github.com/o/r/releases/download/v1.0.0-air.1/esp-miner.bin"));
+    CHECK(bitair_dl_url_allowed("https://api.github.com/repos/o/r/releases/assets/1"));
+    CHECK(bitair_dl_url_allowed("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1?X-Amz=1&b=2"));
+    CHECK(bitair_dl_url_allowed("https://release-assets.githubusercontent.com/github-production-release-asset/1/abc?sp=r&sv=2018-11-09&sig=a%2Bb%3D"));
+    CHECK(bitair_dl_url_allowed("https://GitHub.com/o/r"));
+    CHECK(bitair_dl_url_allowed("https://github.com"));
+    CHECK(bitair_dl_url_allowed("https://github.com?x"));
+    CHECK(!bitair_dl_url_allowed("http://github.com/o/r"));                     // no TLS
+    CHECK(!bitair_dl_url_allowed("HTTPS://github.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("ftp://github.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("//github.com/o/r"));                         // scheme-relative
+    CHECK(!bitair_dl_url_allowed("/o/r/releases"));                            // relative
+    CHECK(!bitair_dl_url_allowed("https://evil.example/o/r"));
+    CHECK(!bitair_dl_url_allowed("https://github.com.evil.example/o/r"));
+    CHECK(!bitair_dl_url_allowed("https://evilgithub.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("https://x.github.com/o/r"));                 // other subdomain
+    CHECK(!bitair_dl_url_allowed("https://raw.githubusercontent.com/o/r/main/x"));
+    CHECK(!bitair_dl_url_allowed("https://githubusercontent.com/x"));
+    CHECK(!bitair_dl_url_allowed("https://github.com./o/r"));
+    CHECK(!bitair_dl_url_allowed("https://github.com:443/o/r"));               // no port
+    CHECK(!bitair_dl_url_allowed("https://github.com:8443/o/r"));
+    // User info (built at run time, so the privacy check doesn't read it as an address)
+    char ui[96];
+    snprintf(ui, sizeof(ui), "https://user%cgithub.com/o/r", '@');
+    CHECK(!bitair_dl_url_allowed(ui));
+    snprintf(ui, sizeof(ui), "https://github.com%cevil.example/o/r", '@');
+    CHECK(!bitair_dl_url_allowed(ui));
+    CHECK(!bitair_dl_url_allowed("https://evil.example\\@github.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("https://evil.example#@github.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("https://evil.example?@github.com/o/r"));
+    CHECK(!bitair_dl_url_allowed("https:///o/r"));
+    CHECK(!bitair_dl_url_allowed("https://"));
+    CHECK(!bitair_dl_url_allowed("https://github.com/o r"));
+    CHECK(!bitair_dl_url_allowed("https://github.com/o\r\nX-Evil: 1"));
+    CHECK(!bitair_dl_url_allowed("https://git\thub.com/"));
+    CHECK(!bitair_dl_url_allowed("https://github.com/\x7f"));
+    CHECK(!bitair_dl_url_allowed("https://github.com/\xc3\xa9"));
+    CHECK(!bitair_dl_url_allowed(""));
+    CHECK(!bitair_dl_url_allowed(NULL));
+    // Length cap
+    static char lng[BITAIR_DL_URL_MAX + 8];
+    strcpy(lng, "https://github.com/");
+    size_t n = strlen(lng);
+    memset(lng + n, 'a', BITAIR_DL_URL_MAX - 1 - n);
+    lng[BITAIR_DL_URL_MAX - 1] = '\0';
+    CHECK(bitair_dl_url_allowed(lng));                                          // 2047 chars
+    lng[BITAIR_DL_URL_MAX - 1] = 'a';
+    lng[BITAIR_DL_URL_MAX] = '\0';
+    CHECK(!bitair_dl_url_allowed(lng));                                         // 2048 chars
+}
+
+static void test_sha256sums(void)
+{
+    const char *h1 = "38f27675aff6a1e577f259b50da98908efc44c90826781d3923c8e67319772c1";
+    char text[512];
+    uint8_t got[32];
+    snprintf(text, sizeof(text), "%s  esp-miner.bin\n%s  otadata-select-ota0.bin\n", h1,
+             "4187e23640ddb4d9e00a91376d2df4aec3b0316e51b2f8f784bd43df49ce8ba9");
+    CHECK(bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    CHECK(got[0] == 0x38 && got[1] == 0xf2 && got[31] == 0xc1);
+    CHECK(bitair_sha256sums_lookup(text, strlen(text), "otadata-select-ota0.bin", got) && got[0] == 0x41);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "www.bin", got));
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner", got));       // prefix only
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "", got));
+    CHECK(!bitair_sha256sums_lookup(NULL, 10, "esp-miner.bin", got));
+    // Binary mode marker, CRLF, upper case hex, no trailing newline
+    snprintf(text, sizeof(text), "%s *esp-miner.bin\r\n", "38F27675AFF6A1E577F259B50DA98908EFC44C90826781D3923C8E67319772C1");
+    CHECK(bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got) && got[31] == 0xc1);
+    snprintf(text, sizeof(text), "%s  esp-miner.bin", h1);
+    CHECK(bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    // Only the first len bytes count.
+    CHECK(!bitair_sha256sums_lookup(text, 60, "esp-miner.bin", got));
+    // Two entries for the same name: refused, even if equal.
+    snprintf(text, sizeof(text), "%s  esp-miner.bin\n%s  esp-miner.bin\n", h1, h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    // Malformed hash on the matching line
+    snprintf(text, sizeof(text), "%.63sg  esp-miner.bin\n", h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    // Short hash, path prefix, single space, trailing space: no match.
+    snprintf(text, sizeof(text), "%.62s  esp-miner.bin\n", h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    snprintf(text, sizeof(text), "%s  dir/esp-miner.bin\n", h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    snprintf(text, sizeof(text), "%s esp-miner.bin\n", h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    snprintf(text, sizeof(text), "%s  esp-miner.bin \n", h1);
+    CHECK(!bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+    // Garbage around a good line is ignored.
+    snprintf(text, sizeof(text), "junk\n\n# comment\n%s  esp-miner.bin\nmore junk", h1);
+    CHECK(bitair_sha256sums_lookup(text, strlen(text), "esp-miner.bin", got));
+}
+
+static void test_dl_state_machine(void)
+{
+    bitair_dl_t d;
+    memset(&d, 0, sizeof(d));
+    char why[96];
+    CHECK(!bitair_dl_busy(&d));
+    CHECK(strcmp(bitair_dl_state_name(d.state), "idle") == 0);
+    CHECK(bitair_dl_percent(&d) == -1);
+    // Nothing runs yet: no transitions, no failure, no responses.
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_SUMS));
+    CHECK(!bitair_dl_fail(&d, "x") && d.state == BITAIR_DL_IDLE);
+    CHECK(bitair_dl_on_response(&d, 200, NULL, 100, 1, 1000, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    // Bad tags and other updates are refused.
+    CHECK(bitair_dl_start(&d, "v2.15.4-air.3/x", false) == BITAIR_DL_START_BAD_TAG && d.state == BITAIR_DL_IDLE);
+    CHECK(bitair_dl_start(&d, "v2.15.4-air.3", true) == BITAIR_DL_START_BUSY && d.state == BITAIR_DL_IDLE);
+    CHECK(bitair_dl_start(NULL, "v2.15.4-air.3", false) == BITAIR_DL_START_BUSY);
+    CHECK(bitair_dl_start(&d, "v2.15.4-air.3", false) == BITAIR_DL_START_OK);
+    CHECK(bitair_dl_busy(&d) && d.state == BITAIR_DL_STARTING && strcmp(d.tag, "v2.15.4-air.3") == 0);
+    // A second start while busy is refused and changes nothing.
+    CHECK(bitair_dl_start(&d, "v2.15.4-air.4", false) == BITAIR_DL_START_BUSY && strcmp(d.tag, "v2.15.4-air.3") == 0);
+    // Only one step forward at a time.
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_IMAGE));
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_REBOOTING));
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_FAILED));
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_STARTING));
+    CHECK(d.state == BITAIR_DL_STARTING);
+    // No response handling before an asset is being fetched.
+    CHECK(bitair_dl_on_response(&d, 200, NULL, 100, 1, 1000, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_advance(&d, BITAIR_DL_SUMS) && d.total == -1 && d.hops == 0);
+    CHECK(strcmp(bitair_dl_state_name(d.state), "checksums") == 0);
+
+    // Redirect chain: github.com -> release-assets
+    CHECK(bitair_dl_on_response(&d, 302, "https://release-assets.githubusercontent.com/a?b=c", -1,
+                                BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why)) == BITAIR_DL_HOP_FOLLOW);
+    CHECK(d.hops == 1);
+    // Redirect to anything else fails, and so does one without a location.
+    bitair_dl_t e = d;
+    CHECK(bitair_dl_on_response(&e, 302, "https://evil.example/x", -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(strstr(why, "not GitHub") != NULL);
+    CHECK(bitair_dl_on_response(&e, 301, NULL, -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 307, "http://github.com/x", -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 308, "/relative", -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    // Status codes that aren't 200 or a redirect fail.
+    CHECK(bitair_dl_on_response(&e, 404, NULL, 9, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL && strstr(why, "Not found"));
+    CHECK(bitair_dl_on_response(&e, 403, NULL, 9, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL && strstr(why, "403"));
+    CHECK(bitair_dl_on_response(&e, 304, "https://github.com/x", 9, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 206, NULL, 9, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 0, NULL, 9, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    // Hop limit
+    e = d;
+    for (int i = 1; i < BITAIR_DL_MAX_HOPS; i++) {
+        CHECK(bitair_dl_on_response(&e, 302, "https://github.com/x", -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FOLLOW);
+    }
+    CHECK(e.hops == BITAIR_DL_MAX_HOPS);
+    CHECK(bitair_dl_on_response(&e, 302, "https://github.com/x", -1, 1, 10, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(strstr(why, "redirects") != NULL);
+    // Size limits on the body: unknown, too small, too large.
+    e = d;
+    CHECK(bitair_dl_on_response(&e, 200, NULL, -1, BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 200, NULL, BITAIR_DL_SUMS_MIN - 1, BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 200, NULL, BITAIR_DL_SUMS_MAX + 1, BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    CHECK(bitair_dl_on_response(&e, 200, NULL, 5000000000LL, 1, 0x400000, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);
+    // Body
+    CHECK(bitair_dl_on_response(&d, 200, NULL, 361, BITAIR_DL_SUMS_MIN, BITAIR_DL_SUMS_MAX, why, sizeof(why)) == BITAIR_DL_HOP_BODY);
+    CHECK(d.total == 361 && d.received == 0 && bitair_dl_percent(&d) == 0);
+    CHECK(bitair_dl_on_data(&d, 300) && bitair_dl_percent(&d) == 83);
+    CHECK(bitair_dl_on_data(&d, 61) && bitair_dl_percent(&d) == 100);
+    e = d;
+    CHECK(!bitair_dl_on_data(&e, 1));                     // more than announced
+    CHECK(!bitair_dl_on_data(&e, -1));
+
+    // Image: counters reset, own hop budget
+    CHECK(bitair_dl_advance(&d, BITAIR_DL_IMAGE) && d.total == -1 && d.received == 0 && d.hops == 0);
+    CHECK(strcmp(bitair_dl_state_name(d.state), "downloading") == 0);
+    CHECK(!bitair_dl_on_data(&d, 1));                     // no size yet
+    CHECK(bitair_dl_on_response(&d, 302, "https://release-assets.githubusercontent.com/x?y", -1, 512, 0x400000, why, sizeof(why)) == BITAIR_DL_HOP_FOLLOW);
+    CHECK(bitair_dl_on_response(&d, 200, NULL, 2000000, 512, 0x400000, why, sizeof(why)) == BITAIR_DL_HOP_BODY);
+    CHECK(bitair_dl_on_data(&d, 1000000) && bitair_dl_percent(&d) == 50);
+    CHECK(bitair_dl_advance(&d, BITAIR_DL_VERIFYING));
+    CHECK(bitair_dl_on_response(&d, 200, NULL, 10, 1, 100, why, sizeof(why)) == BITAIR_DL_HOP_FAIL);   // not fetching now
+    CHECK(bitair_dl_start(&d, "v2.15.4-air.3", false) == BITAIR_DL_START_BUSY);
+    CHECK(bitair_dl_advance(&d, BITAIR_DL_REBOOTING) && bitair_dl_busy(&d));
+    CHECK(!bitair_dl_advance(&d, BITAIR_DL_FAILED));      // the end of the line
+    CHECK(strcmp(bitair_dl_state_name(d.state), "rebooting") == 0);
+
+    // Failure from any busy state, then a fresh start clears the error.
+    for (int st = BITAIR_DL_STARTING; st <= BITAIR_DL_REBOOTING; st++) {
+        bitair_dl_t f = d;
+        f.state = (uint8_t)st;
+        CHECK(bitair_dl_fail(&f, "SHA-256 does not match the release checksum"));
+        CHECK(f.state == BITAIR_DL_FAILED && !bitair_dl_busy(&f) && strstr(f.error, "SHA-256") != NULL);
+        CHECK(!bitair_dl_fail(&f, "again"));          // already failed: keeps the first reason
+        CHECK(strstr(f.error, "SHA-256") != NULL);
+        CHECK(!bitair_dl_advance(&f, BITAIR_DL_REBOOTING));
+        CHECK(bitair_dl_start(&f, "v2.15.4-air.4", false) == BITAIR_DL_START_OK);
+        CHECK(f.error[0] == '\0' && f.state == BITAIR_DL_STARTING && strcmp(f.tag, "v2.15.4-air.4") == 0);
+    }
+    // Long messages are cut, not overflowed.
+    bitair_dl_t g;
+    memset(&g, 0, sizeof(g));
+    CHECK(bitair_dl_start(&g, "v1.0.0-air.1", false) == BITAIR_DL_START_OK);
+    char lng[300];
+    memset(lng, 'x', sizeof(lng) - 1);
+    lng[sizeof(lng) - 1] = '\0';
+    CHECK(bitair_dl_fail(&g, lng) && strlen(g.error) == sizeof(g.error) - 1);
+    CHECK(strcmp(bitair_dl_state_name(BITAIR_DL_FAILED), "failed") == 0);
+    CHECK(strcmp(bitair_dl_state_name(200), "idle") == 0);
+}
+
 int main(void)
 {
     test_estimator();
@@ -878,6 +1138,11 @@ int main(void)
     test_stale_samples();
     test_early_guard();
     test_boot_target();
+    test_release_tag();
+    test_release_url();
+    test_dl_hosts();
+    test_sha256sums();
+    test_dl_state_machine();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

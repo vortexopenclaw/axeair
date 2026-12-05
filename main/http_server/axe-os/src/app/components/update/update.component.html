@@ -46,6 +46,7 @@
                               (click)="installFromRelease(latestRelease)">
                         <i class="pi pi-download mr-2"></i>Install {{ latestRelease.tag_name }}
                       </button>
+                      <div class="text-xs text-secondary mt-2">The miner downloads the release from GitHub and checks it against SHA256SUMS before installing.</div>
                     } @else {
                       <div class="text-sm text-secondary mt-2">This version is installed.</div>
                     }
@@ -57,8 +58,8 @@
                   }
                   @if (manualDownload) {
                     <div class="text-sm text-secondary mt-2" data-testid="manual-download">
-                      The browser blocked the direct download. Download esp-miner.bin and SHA256SUMS with the links above,
-                      then select both files under Update Firmware. They are checked before the upload.
+                      The miner couldn't install the release by itself. Download esp-miner.bin and SHA256SUMS with the links above,
+                      then select both files under Update Firmware. They're checked before the upload.
                     </div>
                   }
                 }
@@ -183,6 +184,21 @@
   </div>
 </app-modal>
 
+<app-modal #privateModal [headline]="'The Heatbit app link will need setup again'">
+  <div data-testid="private-warning">
+    <p>
+      This miner runs a private build with the Heatbit app endpoints built in. Release builds don't contain them,
+      so after installing <strong>{{ pending?.version }}</strong> the Heatbit app link won't connect until you enter
+      the endpoints again under Settings. That's only possible in the first 10 minutes after plugging the unit in.
+    </p>
+    <p>Settings, Wi-Fi, and the pool are kept.</p>
+    <div class="flex gap-3 mt-5">
+      <button class="btn btn-danger" data-testid="private-confirm-yes" (click)="confirmPrivateInstall()">Install anyway</button>
+      <button class="btn btn-secondary" (click)="cancelPrivateInstall()">Cancel</button>
+    </div>
+  </div>
+</app-modal>
+
 <app-modal #progressModal [headline]="'Updating ' + updateTarget" [closable]="updateStatus !== 'progress'">
   <div class="flex flex-col items-center justify-center p-4">
     @if (updateStatus === 'progress') {
@@ -192,8 +208,8 @@
         </div>
       }
       @if (updateTarget === 'Firmware' && firmwareUpdateProgress !== null) {
-        <div class="text-xl mb-3">
-          Uploading... {{ firmwareUpdateProgress }}%
+        <div class="text-xl mb-3" data-testid="progress-label">
+          @if (progressLabel) { {{ progressLabel }} } @else { Uploading... {{ firmwareUpdateProgress }}% }
         </div>
       }
       @if ((updateTarget === 'AxeOS' && websiteUpdateProgress === null) || (updateTarget === 'Firmware' && firmwareUpdateProgress === null)) {
