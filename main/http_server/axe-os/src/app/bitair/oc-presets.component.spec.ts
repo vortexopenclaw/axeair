@@ -3,12 +3,13 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideToastr } from 'ngx-toastr';
 import { OcPresetsComponent } from './oc-presets.component';
+import { MOCK_PRESETS } from './bitair-api.service';
 
 const PRESETS = {
   presets: [
-    { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1150, minFanMode: 'silent', expectedPowerW: 15, expectedHashrate: 1071, beyondSpec: false },
-    { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1150, minFanMode: 'silent', expectedPowerW: 18.8, expectedHashrate: 1224, beyondSpec: false },
-    { id: 'max', label: 'Max', frequency: 675, coreVoltage: 1225, minFanMode: 'turbo', expectedPowerW: 22.6, expectedHashrate: 1377, beyondSpec: true, expectedCoreW: 19.4, expectedInputA: 1.79 },
+    { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1175, minFanMode: 'silent', expectedPowerW: 17.6, expectedHashrate: 1071, beyondSpec: false },
+    { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1200, minFanMode: 'silent', expectedPowerW: 20.0, expectedHashrate: 1224, beyondSpec: false },
+    { id: 'max', label: 'Max', frequency: 675, coreVoltage: 1225, minFanMode: 'silent', expectedPowerW: 22.6, expectedHashrate: 1377, beyondSpec: true, expectedCoreW: 19.4, expectedInputA: 1.79 },
   ],
   specPowerW: 25, specChipW: 17, stepDownChipTemp: 67, stepDownVrTemp: 80, powerLimitMax: 30, presetTargetA: 1.8,
 };
@@ -24,7 +25,7 @@ describe('OcPresetsComponent', () => {
       providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()],
     });
     fixture = TestBed.createComponent(OcPresetsComponent);
-    fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'stock', ocPresetActive: 'stock', ocPowerLimit: 28, ocAutoStepDown: 1, frequency: 600, coreVoltage: 1150 } as any;
+    fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'stock', ocPresetActive: 'stock', ocPowerLimit: 28, ocAutoStepDown: 1, frequency: 600, coreVoltage: 1200 } as any;
     http = TestBed.inject(HttpTestingController);
     fixture.detectChanges();
     http.expectOne('/api/bitair/presets').flush(PRESETS);
@@ -76,8 +77,21 @@ describe('OcPresetsComponent', () => {
 
   it('shows nothing when the frequency is not limited', () => {
     fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'stock', ocPresetActive: 'stock', ocPowerLimit: 28,
-      ocAutoStepDown: 1, frequency: 600, coreVoltage: 1150, frequencyLimitMhz: 0, frequencyLimitReason: 'none' } as any;
+      ocAutoStepDown: 1, frequency: 600, coreVoltage: 1200, frequencyLimitMhz: 0, frequencyLimitReason: 'none' } as any;
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="stepdown-status"]')).toBeNull();
+  });
+
+  it('shows the air.7 Stock point and a Light minimum fan', () => {
+    expect(el.querySelector('[data-testid="preset-stock"]')?.textContent).toContain('600 MHz · 1200 mV');
+    expect(el.querySelector('[data-testid="preset-quiet"]')?.textContent).toContain('525 MHz · 1175 mV');
+    expect(fixture.componentInstance.presetTip(PRESETS.presets[2] as any)).toContain('fan at least Light');
+  });
+
+  it('keeps the fallback preset table in step with the firmware', () => {
+    const pts = MOCK_PRESETS.presets.map(p => `${p.id} ${p.frequency}/${p.coreVoltage} ${p.minFanMode}`);
+    expect(pts).toEqual(['quiet 525/1175 silent', 'stock 600/1200 silent', 'performance 650/1200 silent', 'max 675/1225 silent']);
+    expect(MOCK_PRESETS.presets.map(p => p.expectedInputA)).toEqual([1.31, 1.54, 1.66, 1.79]);
+    expect(MOCK_PRESETS.presets.every(p => (p.expectedInputA ?? 9) <= 1.8)).toBeTrue();
   });
 });

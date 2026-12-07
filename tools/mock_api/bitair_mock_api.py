@@ -35,8 +35,8 @@ def base_info(board):
         "maxPower": 25, "nominalVoltage": 5, "hashRate": 1211.0, "hashRate_1m": 1205.0, "hashRate_10m": 1198.0,
         "hashRate_1h": 1190.0, "expectedHashrate": 1224.0, "errorPercentage": 0.31, "bestDiff": 238214491,
         "bestSessionDiff": 21212121, "cpuUsage": 11.0, "freeHeap": 8100000, "freeHeapInternal": 120000,
-        "freeHeapSpiram": 7980000, "minFreeHeap": 7000000, "maxAllocHeap": 90000, "coreVoltage": 1150,
-        "coreVoltageActual": 1148, "hostname": "bitair-demo", "macAddr": "02:00:00:00:00:01", "ssid": "demo-wifi",
+        "freeHeapSpiram": 7980000, "minFreeHeap": 7000000, "maxAllocHeap": 90000, "coreVoltage": 1200,
+        "coreVoltageActual": 1198, "hostname": "bitair-demo", "macAddr": "02:00:00:00:00:01", "ssid": "demo-wifi",
         "ipv4": "192.0.2.50", "ipv6": "", "wifiStatus": "Connected!", "wifiRSSI": -48, "apEnabled": 0,
         "sharesAccepted": 1532, "sharesRejected": 2, "sharesPending": 0,
         "sharesRejectedReasons": [{"message": "Above target", "count": 2}],
@@ -92,13 +92,13 @@ def bitair_info(heatbit_on, configured):
 
 PRESETS = {
     "presets": [
-        {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1150, "minFanMode": "silent",
-         "expectedPowerW": 17.1, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 13.3, "expectedInputA": 1.26},
-        {"id": "stock", "label": "Stock", "frequency": 600, "coreVoltage": 1150, "minFanMode": "silent",
-         "expectedPowerW": 18.8, "expectedHashrate": 1224, "beyondSpec": False, "expectedCoreW": 15.2, "expectedInputA": 1.42},
-        {"id": "performance", "label": "Performance", "frequency": 650, "coreVoltage": 1200, "minFanMode": "auto",
+        {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1175, "minFanMode": "silent",
+         "expectedPowerW": 17.6, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 13.9, "expectedInputA": 1.31},
+        {"id": "stock", "label": "Stock", "frequency": 600, "coreVoltage": 1200, "minFanMode": "silent",
+         "expectedPowerW": 20.0, "expectedHashrate": 1224, "beyondSpec": False, "expectedCoreW": 16.5, "expectedInputA": 1.54},
+        {"id": "performance", "label": "Performance", "frequency": 650, "coreVoltage": 1200, "minFanMode": "silent",
          "expectedPowerW": 21.3, "expectedHashrate": 1326, "beyondSpec": False, "expectedCoreW": 17.9, "expectedInputA": 1.66},
-        {"id": "max", "label": "Max", "frequency": 675, "coreVoltage": 1225, "minFanMode": "turbo",
+        {"id": "max", "label": "Max", "frequency": 675, "coreVoltage": 1225, "minFanMode": "silent",
          "expectedPowerW": 22.6, "expectedHashrate": 1377, "beyondSpec": True, "expectedCoreW": 19.4, "expectedInputA": 1.79},
     ],
     "specPowerW": 25, "specChipW": 17, "stepDownChipTemp": 67, "stepDownVrTemp": 80, "powerLimitMax": 30,
@@ -109,13 +109,13 @@ PRESETS = {
 
 
 THERMAL_CAP = 0.0
-CURVE = [(525, 1150), (600, 1200), (650, 1200), (675, 1225)]
+CURVE = [(525, 1175), (600, 1200), (650, 1200), (675, 1225)]
 
 
 def curve_mv(f):
     """Measured voltage curve like bitair_curve_mv()."""
     if f <= CURVE[0][0]:
-        return 1150
+        return CURVE[0][1]
     for (f0, v0), (f1, v1) in zip(CURVE, CURVE[1:]):
         if f <= f1:
             return int(5 * round((v0 + (f - f0) / (f1 - f0) * (v1 - v0)) / 5))
@@ -125,7 +125,7 @@ def curve_mv(f):
 def thermal_fields(info):
     """Gradual thermal step-down (bitair_thermal_update), simplified: a cap from --thermal-limit,
     or 25 MHz below the setting while the chip is at or over ocChipLimitC."""
-    f, mv = float(info.get("frequency", 600)), int(info.get("coreVoltage", 1150))
+    f, mv = float(info.get("frequency", 600)), int(info.get("coreVoltage", 1200))
     cap = float(THERMAL_CAP or 0)
     limit = int(info.get("ocChipLimitC", 67))
     if not cap and info.get("temp", 41) >= limit:
@@ -239,10 +239,15 @@ class Handler(BaseHTTPRequestHandler):
                 info.update(power_fields(info))
             return self.send_json(info)
         if path == "/api/system/asic":
-            return self.send_json({"ASICModel": "BM1370", "deviceModel": "Gamma", "swarmColor": "blue", "asicCount": 1,
-                                   "hashDomains": 4, "defaultFrequency": 525,
-                                   "frequencyOptions": [400, 490, 525, 550, 600, 625],
-                                   "defaultVoltage": 1150, "voltageOptions": [1000, 1060, 1100, 1150, 1200, 1250]})
+            asic = {"ASICModel": "BM1370", "deviceModel": "Gamma", "swarmColor": "blue", "asicCount": 1, "hashDomains": 4}
+            if st.bitair:
+                # Bitair lists (bitair_logic.h BITAIR_FREQUENCY_OPTIONS / BITAIR_VOLTAGE_OPTIONS)
+                asic.update({"defaultFrequency": 600, "frequencyOptions": [400, 450, 500, 525, 550, 575, 600, 625, 650, 675],
+                             "defaultVoltage": 1200, "voltageOptions": [1150, 1175, 1200, 1225, 1250]})
+            else:
+                asic.update({"defaultFrequency": 525, "frequencyOptions": [400, 490, 525, 550, 600, 625, 690],
+                             "defaultVoltage": 1150, "voltageOptions": [1000, 1060, 1100, 1150, 1200, 1250]})
+            return self.send_json(asic)
         if path == "/api/system/statistics":
             now = int((time.time() - START) * 1000) + 3600_000
             cols = ["hashrate", "power", "asicTemp", "fanSpeed", "timestamp"]

@@ -534,10 +534,10 @@ static void ev_pause(void) { G.SYSTEM_MODULE.mining_paused = true; }
 static void ev_resume(void) { G.SYSTEM_MODULE.mining_paused = false; }
 static void ev_hot(void) { g_chip_temp = 80.0f; }
 static void ev_cool(void) { g_chip_temp = 50.0f; }
-static void ev_quiet(void) { nvs.mhz = 525.0f; nvs.mv = 1150; }
+static void ev_quiet(void) { nvs.mhz = 525.0f; nvs.mv = 1175; }
 static void ev_max(void) { nvs.mhz = 675.0f; nvs.mv = 1225; }
 static void ev_freq_525(void) { nvs.mhz = 525.0f; }
-static void ev_mv_1150(void) { nvs.mv = 1150; }
+static void ev_mv_1175(void) { nvs.mv = 1175; }
 static void ev_mv_1225(void) { nvs.mv = 1225; }
 static void ev_freq_675(void) { nvs.mhz = 675.0f; }
 static void ev_patch_800(void) { nvs.mhz = 800.0f; }
@@ -548,7 +548,7 @@ static void ev_fault(void) { chip.fault_gain = 1.15f; }
 // ---------------------------------------------------------------------------
 
 // A1. Upstream overheat (chip 80 C) at Max 675/1225 -> bitair_overheat_recovery
-// writes Quiet 525/1150 -> mining_start() brings the chip up at 525/1150.
+// writes Quiet 525/1175 -> mining_start() brings the chip up at 525/1175.
 // Expectation: the chip then stays at 525 MHz.
 static void scenario_overheat_recovery(void)
 {
@@ -562,7 +562,7 @@ static void scenario_overheat_recovery(void)
            "%lld ms above %.0f MHz; final %.0f MHz / %.0f mV\n",
            m.edges, m.edge_ms / 1000.0, m.edge_pll, nvs.mv * 1.0, m.peak_pll, m.rail_at_peak * 1000.0f,
            (long long)m.ms_above_edge, m.edge_pll, chip.pll_mhz, chip.rail_v * 1000.0f);
-    check(nvs.mhz == 525.0f && nvs.mv == 1150, "overheat recovery wrote the Quiet point (525 MHz / 1150 mV), not -100/-100");
+    check(nvs.mhz == 525.0f && nvs.mv == 1175, "overheat recovery wrote the Quiet point (525 MHz / 1175 mV), not -100/-100");
     check(m.edge_pll == 525.0f, "mining_start() after the cool-down ramped the chip to the new setting");
     check(m.peak_pll <= m.edge_pll + 0.01f,
           "after the restart the chip never runs above the recovered setting (FINDING 1 when violated)");
@@ -588,7 +588,7 @@ static void scenario_off_preset_change(void)
 static void scenario_off_preset_raise(void)
 {
     printf("\nA3. Off at Quiet, preset set to Max while Off, then On\n");
-    world_reset(525.0f, 1150);
+    world_reset(525.0f, 1175);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {45000, ev_max, false},
         {60000, ev_resume, false},   {110000, ev_finish, false},
@@ -739,19 +739,19 @@ static void scenario_preset_down_running(void)
     printf("\nC2. Max -> Quiet while mining (frequency write, then voltage write 20 ms later)\n");
     world_reset(675.0f, 1225);
     event_t ev[] = {
-        {1000, ev_cold_boot, false}, {60000, ev_freq_525, false}, {60020, ev_mv_1150, false}, {90000, ev_finish, false},
+        {1000, ev_cold_boot, false}, {60000, ev_freq_525, false}, {60020, ev_mv_1175, false}, {90000, ev_finish, false},
     };
     run(ev, 4);
     printf("  rail lowered to %.0f mV when the chip was at %.2f MHz\n", m.rail_drop_to * 1000.0f, m.worst_pll_at_rail_drop);
     check(m.worst_pll_at_rail_drop <= 525.0f + 0.01f, "voltage only lowered once the frequency reached the new setting");
-    check(chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.15f) < 0.001f, "ends at Quiet");
+    check(chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "ends at Quiet");
 }
 
 // C3. Quiet -> Max while mining: voltage first, then 25 MHz per pass.
 static void scenario_preset_up_running(void)
 {
     printf("\nC3. Quiet -> Max while mining (voltage write, then frequency write 20 ms later)\n");
-    world_reset(525.0f, 1150);
+    world_reset(525.0f, 1175);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {60000, ev_mv_1225, false}, {60020, ev_freq_675, false}, {90000, ev_finish, false},
     };
@@ -777,7 +777,7 @@ static void scenario_trip_rampdown(void)
     check(lim_events[BITAIR_LIM_EV_TRIP] == 1, "hard trip fired");
     check(lim_events[BITAIR_LIM_EV_PAUSE] == 0 && lim_events[BITAIR_LIM_EV_LATCH] == 0,
           "no escalation to a pause while the frequency was still ramping down");
-    check(chip.pll_mhz <= BITAIR_LIM_TRIP_MHZ && fabsf(chip.rail_v - BITAIR_LIM_TRIP_MV / 1000.0f) < 0.001f, "ends at the trip cap 525 MHz / 1150 mV");
+    check(chip.pll_mhz <= BITAIR_LIM_TRIP_MHZ && fabsf(chip.rail_v - BITAIR_LIM_TRIP_MV / 1000.0f) < 0.001f, "ends at the trip cap 525 MHz / 1175 mV");
     printf("  input above the 2.5 A trip level for %.1f s in total (2 s hold + ramp-down)\n", m.ms_above_trip / 1000.0);
 }
 

@@ -59,7 +59,6 @@ static const char *TAG = "bitair";
 #define VBUS_PERIOD_US            (1LL * 1000 * 1000)
 #define AIR_STALE_US              (30LL * 1000 * 1000)
 #define ROOM_STALE_US             (30LL * 1000 * 1000)
-#define FAN_REFRESH_US            (5LL * 1000 * 1000)
 #define TEMP_UNKNOWN_GRACE_US     (3LL * 1000 * 1000)
 #define SLOW_PERIOD_US            (1LL * 1000 * 1000)
 #define FILTER_SAVE_US            (30LL * 60 * 1000 * 1000)   // NVS write at most every 30 min
@@ -509,11 +508,59 @@ static void preset_apply(int idx, const char *why)
     s_state.preset_active = idx;
 }
 
-static void presets_init(void)
+// Boot: bring the stored preset in line with the table before mining starts
+// (bitair_preset_boot_resolve). Runs once, from bitair_init.
+static void presets_boot(void)
 {
-    char *id = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
-    snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id ? id : "custom");
+    bool id_set = nvs_config_has_key(NVS_CONFIG_OC_PRESET);
+    char *id = id_set ? nvs_config_get_string(NVS_CONFIG_OC_PRESET) : NULL;
+    bool core_set = nvs_config_has_key(NVS_CONFIG_ASIC_FREQUENCY) || nvs_config_has_key(NVS_CONFIG_ASIC_VOLTAGE);
+    float freq = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    uint16_t mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    int idx = BITAIR_PRESET_CUSTOM;
+    bitair_preset_boot_t act = bitair_preset_boot_resolve(id, core_set, freq, mv, &idx);
+    const bitair_preset_t *p = bitair_preset_get(idx);
+    switch (act) {
+        case BITAIR_PRESET_BOOT_APPLY:
+            if (p == NULL) break;
+            ESP_LOGW(TAG, "Preset at boot: %s at %.0f MHz, %u mV -> %s %u MHz, %u mV", id ? id : "not set", freq, mv,
+                     p->label, p->frequency_mhz, p->core_voltage_mv);
+            preset_apply(idx, "boot");
+            nvs_config_set_string(NVS_CONFIG_OC_PRESET, p->id);
+            break;
+        case BITAIR_PRESET_BOOT_SET_ID:
+            if (p == NULL) break;
+            ESP_LOGI(TAG, "Preset at boot: %.0f MHz, %u mV is the %s preset", freq, mv, p->label);
+            nvs_config_set_string(NVS_CONFIG_OC_PRESET, p->id);
+            s_state.preset_active = idx;
+            break;
+        case BITAIR_PRESET_BOOT_SET_CUSTOM:
+            ESP_LOGI(TAG, "Preset at boot: own setting %.0f MHz, %u mV kept as Custom", freq, mv);
+            nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
+            s_state.preset_active = BITAIR_PRESET_CUSTOM;
+            break;
+        case BITAIR_PRESET_BOOT_KEEP:
+        default:
+            s_state.preset_active = idx >= 0 ? idx : BITAIR_PRESET_CUSTOM;
+            break;
+    }
+    const char *seen = p != NULL ? p->id : "custom";
+    snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", seen);
     free(id);
+    if (act == BITAIR_PRESET_BOOT_KEEP) return;
+    // The writes go through the NVS queue. Wait briefly so the first ASIC
+    // init already reads the new values (the loop would pick them up anyway).
+    for (int i = 0; i < 20; i++) {
+        char *now_id = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
+        bool done = now_id != NULL && strcmp(now_id, seen) == 0;
+        free(now_id);
+        if (done && act == BITAIR_PRESET_BOOT_APPLY) {
+            done = bitair_preset_match(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
+                                       nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE)) == idx;
+        }
+        if (done) break;
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
 }
 
 static void presets_poll(int64_t now)
@@ -866,7 +913,6 @@ static void bitair_task(void *pv)
     int64_t next_slow_us = 0;
     filter_init(esp_timer_get_time());
     history_init(esp_timer_get_time());
-    presets_init();
     // Slot summary for the Update page (verifies the stock images once).
     bitair_ota_refresh_slots();
 
@@ -971,6 +1017,7 @@ esp_err_t bitair_init(GlobalState * GLOBAL_STATE)
     }
     s_vbus_ok = ADC_init_aux_channel(BITAIR_VBUS_ADC_CHANNEL) == ESP_OK;
     limiter_init();
+    presets_boot();
 
     if (xTaskCreate(bitair_task, "bitair", 5120, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to create bitair task");
@@ -1034,10 +1081,13 @@ static void purifier_off_poll(GlobalState *g, bitair_fan_mode_t mode, int64_t no
 // ---------------------------------------------------------------------------
 // Fan control (called from FAN_CONTROLLER_task)
 // ---------------------------------------------------------------------------
+#define FAN_FAULT_MSG "Fan Control Failed (Bitair)"
+
 void bitair_fan_update(GlobalState * GLOBAL_STATE)
 {
     static bool latch = false;
-    static int64_t last_write_us = 0;
+    static bitair_fan_writer_t writer;   // zero = nothing written yet
+    static bool last_fail_logged = false;
     static int64_t temp_unknown_since_us = 0;
     static uint8_t last_reg = 0xFF;
     static bitair_fan_reason_t last_reason = BITAIR_FAN_REASON_NONE;
@@ -1091,14 +1141,36 @@ void bitair_fan_update(GlobalState * GLOBAL_STATE)
         reason = BITAIR_FAN_REASON_POWER_TRIP;
     }
 
-    if (reg != last_reg || (now - last_write_us) >= FAN_REFRESH_US) {
-        if (Thermal_set_fan_reg(&GLOBAL_STATE->DEVICE_CONFIG, reg) != ESP_OK) {
-            ESP_LOGE(TAG, "FATAL: Fan Control Failed. Flagging hardware fault.");
-            GLOBAL_STATE->SYSTEM_MODULE.hardware_fault = true;
-            snprintf(GLOBAL_STATE->SYSTEM_MODULE.hardware_fault_msg, sizeof(GLOBAL_STATE->SYSTEM_MODULE.hardware_fault_msg), "Fan Control Failed (Bitair)");
-        } else {
-            last_write_us = now;
+    // Write on change (plus a refresh once a minute). A failed write is
+    // retried. Only repeated failures stop mining, and a good write clears it.
+    if (bitair_fan_writer_due(&writer, reg, now)) {
+        bool ok = Thermal_set_fan_reg(&GLOBAL_STATE->DEVICE_CONFIG, reg) == ESP_OK;
+        SystemModule *sys = &GLOBAL_STATE->SYSTEM_MODULE;
+        switch (bitair_fan_writer_result(&writer, reg, ok, now)) {
+            case BITAIR_FAN_WRITE_FAILED:
+                if (writer.fails == 1) ESP_LOGW(TAG, "Fan write failed, retrying");
+                break;
+            case BITAIR_FAN_WRITE_FAULT:
+                ESP_LOGE(TAG, "Fan write failed %d times in a row. Flagging hardware fault (mining stops).",
+                         BITAIR_FAN_FAULT_FAILS);
+                sys->hardware_fault = true;
+                snprintf(sys->hardware_fault_msg, sizeof(sys->hardware_fault_msg), "%s", FAN_FAULT_MSG);
+                break;
+            case BITAIR_FAN_WRITE_RECOVERED:
+                ESP_LOGW(TAG, "Fan writes work again: hardware fault cleared");
+                if (sys->hardware_fault && strcmp(sys->hardware_fault_msg, FAN_FAULT_MSG) == 0) {
+                    sys->hardware_fault = false;
+                    sys->hardware_fault_msg[0] = '\0';
+                }
+                break;
+            case BITAIR_FAN_WRITE_OK:
+            default:
+                if (writer.fails == 0 && last_fail_logged) {
+                    ESP_LOGI(TAG, "Fan write retry succeeded");
+                }
+                break;
         }
+        last_fail_logged = writer.fails > 0;
     }
 
     if (reg != last_reg || reason != last_reason || mode != last_mode) {

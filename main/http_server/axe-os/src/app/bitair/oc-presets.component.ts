@@ -22,7 +22,7 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLa
       <div class="card" data-testid="oc-presets">
         <div class="flex flex-col md:flex-row md:items-start mb-4 gap-2">
           <label class="w-full md:w-2/12 font-medium md:pt-2">
-            <span appTooltip="Sets frequency, core voltage and a minimum fan mode. Changing frequency or voltage by hand switches to Custom."
+            <span appTooltip="Sets frequency and core voltage. Stock is Heatbit's 600 MHz with 50 mV more voltage, because Heatbit's 1150 mV gave about 13 % errors. Every preset runs with the fan at Light or higher. Changing frequency or voltage by hand switches to Custom."
                   tooltipPosition="top" [tooltipToggle]="true">Preset <i class="pi pi-info-circle text-xs text-secondary"></i></span>
           </label>
           <div class="w-full md:w-10/12">

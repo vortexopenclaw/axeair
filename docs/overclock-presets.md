@@ -1,30 +1,62 @@
 # Performance presets
 
-Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency, the core voltage,
-and a minimum fan mode. Manual frequency and core voltage stay available in the regular AxeOS form below the presets,
-exactly as in AxeOS. Changing them by hand switches the preset to **Custom**.
+Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency and the core voltage.
+Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
+Changing them by hand switches the preset to **Custom**. Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
 |---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1150 mV | Light | about 1.07 TH/s | about 17 W | 1.26 A |
-| Stock | 600 MHz | 1150 mV | Light | about 1.22 TH/s | about 19 W | 1.42 A |
-| Performance | 650 MHz | 1200 mV | Medium | about 1.33 TH/s | about 21 W | 1.66 A |
-| Max (beyond spec) | 675 MHz | 1225 mV | Turbo | about 1.38 TH/s | about 23 W | 1.79 A |
+| Quiet | 525 MHz | 1175 mV | Light | about 1.07 TH/s | about 18 W | 1.31 A |
+| Stock | 600 MHz | 1200 mV | Light | about 1.22 TH/s | about 20 W | 1.54 A |
+| Performance | 650 MHz | 1200 mV | Light | about 1.33 TH/s | about 21 W | 1.66 A |
+| Max (beyond spec) | 675 MHz | 1225 mV | Light | about 1.38 TH/s | about 23 W | 1.79 A |
 
 "Power in AxeOS" is the power AxeOS shows (regulator output plus a fixed 5 W), which is also what the Heatbit app
-shows as miner consumption. The input current is the estimated current from the 15 V input with a 10 % margin; every
-preset stays at or below 1.8 A, under the 2.0 A input limit (see [power-safety.md](power-safety.md)). All values are
-estimates to be confirmed on hardware with `tools/validate_power_presets.sh`.
+shows as miner consumption. The input current is the estimated current from the 15 V input with a 10 % margin. Every
+preset stays at or below 1.8 A, under the 2.0 A input limit (see [power-safety.md](power-safety.md)). The firmware's
+own estimates measured on fan Light were lower: about 1.30 A for Quiet, 1.46 A for Stock, 1.59 A for Performance and
+1.74 A for Max.
 
 Heatbit's spec is 25 W total and 17 W for the mining chip. Max is above the chip spec, so the UI marks it and asks for
-confirmation, and the API refuses `{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`. Max and
-Performance were lowered from 700/1250 and 650/1200 so that no preset relies on beyond-spec input power.
+confirmation, and the API refuses `{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`.
+
+### Why Stock uses 1200 mV
+
+Stock runs at Heatbit's own speed, 600 MHz, with 50 mV more voltage. Heatbit's firmware sets 600 MHz and 1150 mV on
+every boot. On our unit that gave about 13 % ASIC errors and only 95 % of the expected hashrate, and a tester reported
+the same. At 1200 mV the errors drop to about 1 % and the full 1.22 TH/s comes through. Quiet went from 1150 to
+1175 mV for the same reason. Performance and Max already had enough voltage.
+
+Up to air.6 the presets were Quiet 525/1150, Stock 600/1150, Performance 650/1200 with a Medium minimum fan, and Max
+675/1225 with a Turbo minimum fan. The measurements below showed that every preset runs fine on Light, so no preset
+raises the fan any more.
+
+### Updating from an older version
+
+Presets are saved by name, so AxeAir checks them once at every boot, before mining starts:
+
+- A unit saved on a preset gets that preset's current frequency and voltage. Old Stock (600/1150) becomes 600/1200,
+  old Quiet (525/1150) becomes 525/1175.
+- A new install starts on Stock. Heatbit's factory setting 600 MHz / 1150 mV becomes Stock too.
+- Custom values that equal a preset, or a value an older preset table used (525/1150, 525/1100, 600/1150, 625/1175,
+  650/1200, 675/1225, 700/1250), become that preset with today's values.
+- Any other custom frequency and voltage stay exactly as they are.
+
+### Manual dropdowns
+
+On a Bitair the manual Frequency and Core Voltage dropdowns list 400 to 675 MHz and 1150 to 1250 mV, with the preset
+points included and Stock (600 MHz, 1200 mV) marked as the default. They stop at Max, so picking a frequency there
+never skips the Max confirmation. The low voltages from the Gamma list (1000, 1060 and 1100 mV) are gone because they
+hash badly on this chip. The API still accepts 400 to 800 MHz and 1000 to 1400 mV for anyone who sets values by
+hand, and the power limiter covers them.
 
 ## Where the numbers come from
 
-- **Stock** is the measured stock setting: 600 MHz and 1150 mV gave about 1.15 to 1.25 TH/s at about 18.8 W.
+- **Stock** uses Heatbit's frequency. 600 MHz at 1200 mV gave 1.23 TH/s (100 % of expected) with about 1 % errors
+  at about 20.6 W in AxeOS. Heatbit's 1150 mV gave 1.16 TH/s at 19.1 W with about 13 % errors.
 - Hashrate is frequency times the BM1370's 2040 cores, the same formula AxeOS uses for "expected hashrate".
-- Power estimates scale the measured stock point by frequency times voltage squared.
+- Power estimates scale a measured reference point (600 MHz / 1150 mV, 13.8 W core) by frequency times voltage
+  squared and add 10 %.
 - Reference measurements from another firmware on the same hardware: 700 MHz and 1250 mV ran at 1.43 TH/s with the
   regulator at 63 to 65 °C. 800 MHz and 1265 mV ran at 1.62 TH/s with the regulator at 73 °C and about 38 W at the
   wall, close to the 3 A input fuse at 15 V. Max now stops at 675 MHz / 1225 mV to keep the input at 1.8 A or less.
@@ -39,10 +71,11 @@ All upstream and Bitair safety rules stay on with every preset:
 - At 65 °C ASIC temperature the fan is forced to Turbo (released below 62 °C).
 - If the ASIC temperature is unknown while hashing, the fan is forced to Turbo.
 - Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts on the Quiet preset
-  (525 MHz / 1150 mV) instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip and,
+  (525 MHz / 1175 mV) instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip and,
   after a second event, go below the regulator's 1.0 V minimum. If you were already at Quiet or lower, your setting
   stays as it is.
 - Frequency and core voltage only accept 400 to 800 MHz and 1000 to 1400 mV on a Bitair. Anything else is refused.
+  The manual dropdowns offer a smaller, tested list (see above).
 - The fan output stays capped at the hardware maximum (register 0x2F, about 75 % PWM).
 - The TPS546 current limits (35 A warning, 40 A fault) are unchanged.
 - The input power limiter (2.0 A sustained, 2.5 A hard trip) applies on top, to presets and manual settings alike.
@@ -56,9 +89,10 @@ setting: it is a runtime cap, like the input power limiter.
 
 - **Step down.** When the chip is at the **chip temp limit** (67 °C by default) or the voltage regulator at 80 °C,
   for 10 seconds in a row, the frequency drops 25 MHz. The core voltage follows the measured curve for the new
-  frequency (525 MHz / 1150 mV, 600 / 1200, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV),
-  never above your own voltage. On the test unit 600 MHz at 1150 mV gave 10 to 35 % ASIC errors, or one of the four
-  hash domains stopped, while 1175 mV gave about 2.5 % and 1200 mV under 1 %, so the curve uses 1200 mV at 600 MHz.
+  frequency (525 MHz / 1175 mV, 600 / 1200, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV,
+  1175 mV below 525 MHz), never above your own voltage. The points are the preset settings. On the test unit 600 MHz
+  at 1150 mV gave 10 to 35 % ASIC errors, or one of the four hash domains stopped, while 1200 mV gave about 1 %. At
+  525 MHz, 1175 mV gave the fewest errors.
 - **Again if needed.** Every 60 seconds it checks again and drops another 25 MHz if still over.
 - **Floor.** It stops at 400 MHz. If the chip is still too hot there, the upstream overheat protection (chip 75 °C,
   regulator 105 °C) is the last resort, as before.
@@ -94,9 +128,36 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 
 `GET /api/bitair/presets` returns the preset table and the step-down limits and timings.
 
+## Error rate on fan Light
+
+One unit, case closed, purifier fan on Light (silent) the whole time, room about 26 °C. Each point ran 10 minutes:
+2 minutes to settle, then 16 samples 30 s apart. Errors are the mean ASIC `errorPercentage`. Hashrate is the share of
+the expected hashrate. Input is the firmware estimate.
+
+| Setting | ASIC errors | Hashrate | AxeOS power | Input (est.) | Chip | Regulator |
+|---|---|---|---|---|---|---|
+| 525 MHz / 1150 mV | 1.35 % | 99.6 % | 17.2 W | not recorded | 40.1 °C | 48 °C |
+| 525 MHz / 1175 mV (Quiet) | 0.64 % | 101.1 % | 17.9 W | about 1.30 A | 41.2 °C | 49 °C |
+| 525 MHz / 1200 mV | 0.82 % | 99.0 % | 18.5 W | not recorded | 42.4 °C | 50 °C |
+| 600 MHz / 1150 mV (Heatbit) | 12.87 % | 95.1 % | 19.1 W | not recorded | 43.6 °C | 52 °C |
+| 600 MHz / 1175 mV | 1.22 % | 98.1 % | 19.8 W | not recorded | 44.7 °C | 53 °C |
+| 600 MHz / 1200 mV (Stock) | 1.02 % | 100.4 % | 20.6 W | about 1.46 A | 46.4 °C | 55 °C |
+| 650 MHz / 1200 mV (Performance) | 0.98 % | 101.0 % | 22.0 W | 1.59 A | 48.9 °C | 58 °C |
+| 650 MHz / 1225 mV | 0.86 % | 99.8 % | 23.0 W | 1.67 A | 50.8 °C | 60 °C |
+| 675 MHz / 1225 mV (Max) | 0.66 % | 99.4 % | 23.7 W | 1.74 A | 52.3 °C | 62 °C |
+| 675 MHz / 1250 mV | 0.75 % | 100.4 % | 24.8 W | 1.83 A | 54.1 °C | 64 °C |
+| 700 MHz / 1250 mV | stopped | | | 1.89 A | 54.8 °C | 65 °C |
+
+- Heatbit's 600 MHz / 1150 mV is the only setting that fails Heatbit's own stability rule (at least 96 % of the
+  expected hashrate and under 3 % errors). 25 to 50 mV more fixes it.
+- More voltage than the preset gave no real gain at 650 or 675 MHz, only more current.
+- 700 MHz / 1250 mV is not a preset. It read 1.89 A right away, over the 1.8 A every preset has to stay under, so the
+  test stopped it. Above 675 MHz the limit is the input current (the fuse), not heat or noise.
+- Every preset runs on Light with a wide margin: Max settles about 15 °C under the 67 °C chip limit.
+
 ## Measured on hardware
 
-One Bitair, purifier fan on Light unless the preset sets a higher minimum, 3 minutes per setting. Input current is the firmware estimate, not a meter reading.
+One Bitair, purifier fan on Light unless the preset set a higher minimum (up to air.6), 3 minutes per setting. Input current is the firmware estimate, not a meter reading. These are the old preset points.
 
 | Setting | Hashrate | Core power | Input estimate | Chip | Regulator |
 | --- | --- | --- | --- | --- | --- |
@@ -105,9 +166,9 @@ One Bitair, purifier fan on Light unless the preset sets a higher minimum, 3 min
 | 650 MHz / 1200 mV | 1.32 TH/s | 16.9 W | 1.58 A | 47 C | 59 C |
 | 675 MHz / 1225 mV | 1.36 TH/s | 18.1 W | 1.69 A | 45 C | 58 C |
 
-525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, so Quiet uses 1150 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
+525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, and 1150 mV still gave 1.4 % errors, so Quiet uses 1175 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
 
-The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. Each preset sets a minimum fan mode for that reason.
+The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. The fan never drops below Light while the chip is powered, and the measurements show Light is enough for every preset.
 
 ## Long runs on each fan mode
 
@@ -129,8 +190,9 @@ the 10-minute average. Input is the firmware estimate.
 - Light is enough for every preset here: even Max settles 14 °C below the chip limit and 17 °C below the regulator
   limit. A hotter room raises these about one for one.
 - 600 MHz at 1150 mV is marginal on this unit. The colder the chip, the more ASIC errors (10 % on Light, 28 % on
-  Medium, 36 % on Turbo), and after a restart one of the four hash domains can stop altogether. At 1175 mV errors were
-  about 2.5 %, at 1200 mV under 1 % with the full 1.22 TH/s. The 600 MHz Light row above ran with one domain stopped.
+  Medium, 36 % on Turbo), and after a restart one of the four hash domains can stop altogether. At 1200 mV errors
+  were about 1 % with the full 1.22 TH/s, so Stock now uses 1200 mV. The 600 MHz Light row above ran with one domain
+  stopped.
 
 ## Wall power
 
@@ -139,12 +201,13 @@ setup in [power-safety.md](power-safety.md#wall-power-measurements).
 
 - Max with the fan on Turbo drew 30.56 W at the wall. The firmware estimated 25.0 W and 1.69 A for the board. That
   includes the adapter loss and the purifier fan, so the board itself draws less.
-- Stock drew 21.81 W on Light and 24.78 W on Turbo. The fan accounts for about 3 W of that difference.
+- The old Stock point (600 MHz / 1150 mV) drew 21.81 W on Light and 24.78 W on Turbo. The fan accounts for about
+  3 W of that difference.
 - The firmware estimate matches or slightly exceeds what the wall numbers leave for the board, so it errs safe.
 - The worst case is about 1.8 A on the 15 V side, against the 3 A fuse.
 - With the case closed, Quiet, Stock, Performance and Max averaged 37.0, 40.5, 42.6 and 45.2 °C at the chip and 45.2,
   48.0, 50.2 and 53.0 °C at the regulator. That is 3 to 7 °C cooler at the regulator than with the case open.
-- Performance keeps its Medium minimum fan, because at 650 MHz / 1200 mV on Light the temperatures were still rising
-  after 3 minutes.
+- Up to air.6 Performance kept a Medium minimum fan, because at 650 MHz / 1200 mV on Light the temperatures were
+  still rising after 3 minutes. The 10-minute runs above show they settle at 49 °C at the chip, so air.7 dropped it.
 - Two more readings (Max on Turbo again, and the idle draw with mining paused and the fan off) are being measured. See
   the placeholder rows in [power-safety.md](power-safety.md#wall-power-measurements).

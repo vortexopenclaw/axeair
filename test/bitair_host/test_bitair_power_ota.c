@@ -70,7 +70,7 @@ static void test_estimator(void)
 static void test_preset_currents(void)
 {
     const bitair_preset_t *stock = bitair_preset_get(1);
-    CHECK(stock && stock->frequency_mhz == 600 && stock->core_voltage_mv == 1150);
+    CHECK(stock && stock->frequency_mhz == 600 && stock->core_voltage_mv == 1200);
     for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
         const bitair_preset_t *p = bitair_preset_get(i);
         float nominal = bitair_predict_core_w(BITAIR_STOCK_REF_CORE_W, 600, 1150, p->frequency_mhz, p->core_voltage_mv);
@@ -452,8 +452,13 @@ static void test_limiter_trip_voltage(void)
     bitair_limiter_t l;
     bitair_limiter_init(&l, 2000, 0);
     l.trip_active = true;
-    CHECK(bitair_limiter_effective_mv(&l, 1225) == 1150);
+    CHECK(bitair_limiter_effective_mv(&l, 1225) == 1175);
     CHECK(bitair_limiter_effective_mv(&l, 1100) == 1100);
+    // The fallback cap never raises a lower request either.
+    bitair_limiter_init(&l, 2000, 0);
+    l.sensor_fallback = true;
+    CHECK(bitair_limiter_effective_mv(&l, 1225) == 1200);
+    CHECK(bitair_limiter_effective_mv(&l, 1150) == 1150);
 }
 
 // Over the limit even at 400 MHz, again and again: the floor pauses count as
@@ -741,7 +746,7 @@ static void test_over_range_trips(void)
     CHECK(s.trips >= 1);
     CHECK(s.latches == 1 && s.l.latched);
     CHECK(s.fallbacks == 0);
-    // While tripped the voltage is capped at Quiet's 1150 mV.
+    // While tripped the voltage is capped at Quiet's 1175 mV.
     CHECK(bitair_limiter_effective_mv(&s.l, 1900) == BITAIR_LIM_TRIP_MV);
 }
 

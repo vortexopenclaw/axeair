@@ -381,7 +381,7 @@ static void test_limiter(void)
             if (l.sensor_fallback && fb < 0) fb = (now - t0) / 1e6;
             if (fb >= 0 && !l.sensor_fallback) ever_released = true;
         }
-        printf("  NOTE readings stale from t0: counted invalid, fallback cap (600 MHz / 1150 mV) after %.1f s, held for the hour: %s\n",
+        printf("  NOTE readings stale from t0: counted invalid, fallback cap (600 MHz / 1200 mV) after %.1f s, held for the hour: %s\n",
                fb, ever_released ? "NO" : "yes");
         CHECK(fb > 0 && fb <= 7.1 && !ever_released, "stale readings not handled");
         // and it recovers once the loop runs again (not disabled for good)
@@ -579,7 +579,7 @@ static void test_ramp_and_recovery(void)
             CHECK(ch == (of != (float)f || ov != v), "change flag");
             CHECK(ov >= 1000 || ov == v, "recovery voltage below the regulator minimum");
             if (ov > v) raised_mv++;
-            if (f > 525) CHECK(of == 525.0f && ov == 1150, "above Quiet must give the Quiet point");
+            if (f > 525) CHECK(of == 525.0f && ov == BITAIR_LIM_TRIP_MV, "above Quiet must give the Quiet point");
         }
     }
     long power_up = 0, in_range_raised = 0;
@@ -600,7 +600,7 @@ static void test_ramp_and_recovery(void)
         }
     }
     printf("  NOTE overheat recovery over the accepted range (400-800 MHz, 1000-1400 mV): %ld settings get a HIGHER voltage "
-           "(header says \"never raises either value\"); in %ld of them the model core power rises, worst %d MHz / %d mV -> 525 / 1150: +%.0f %%\n",
+           "(header says \"never raises either value\"); in %ld of them the model core power rises, worst %d MHz / %d mV -> 525 / 1175: +%.0f %%\n",
            in_range_raised, power_up, wf, wv, (worst_gain - 1.0f) * 100.0f);
     (void)raised_mv;
     (void)total;
@@ -615,6 +615,9 @@ static void test_ramp_and_recovery(void)
     }
     const int up_f[] = {400, 490, 525, 550, 600, 625}, up_v[] = {1000, 1060, 1100, 1150, 1200, 1250};
     for (int i = 0; i < 6; i++) CHECK(bitair_core_setting_valid(up_f[i], up_v[i]), "upstream option outside the range");
+    for (int i = 0; BITAIR_FREQUENCY_OPTIONS[i]; i++)
+        for (int k = 0; BITAIR_VOLTAGE_OPTIONS[k]; k++)
+            CHECK(bitair_core_setting_valid(BITAIR_FREQUENCY_OPTIONS[i], BITAIR_VOLTAGE_OPTIONS[k]), "Bitair dropdown option outside the range");
     // worst accepted setting against the fuse
     float worst = bitair_input_a_from_core(bitair_predict_core_w(13.8f, 600, 1150, 800, 1400), 15.0f);
     printf("  NOTE highest accepted setting 800 MHz / 1400 mV: model input %.2f A (trip 2.5 A, fuse 3 A)\n", worst);

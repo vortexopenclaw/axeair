@@ -77,6 +77,10 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 `heatbit*` link status fields, the input power fields of [power-safety.md](power-safety.md), and the `ota*`/`stock*`
 update fields of [updates.md](updates.md). Unavailable sensor values are `-1`.
 
+`preset-min` stays in the list for older clients, but it can't show up with the current presets. Since air.7 every
+preset's minimum fan is Light, and the `mining-min` rule already keeps the fan at Light or higher while the chip is
+powered, so a preset never has to raise it.
+
 ### Endpoints
 
 - `GET /api/bitair/history`: `{intervalS, count, lastAgeS, co2[], tvoc[], temp[], rh[], fan[]}`, oldest first, `null`

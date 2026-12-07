@@ -49,7 +49,7 @@ Check against measurements on this hardware (core W measured by the regulator):
 
 | Point | Core | Estimated input | At 15 V |
 |---|---|---|---|
-| Stock 600 MHz / 1150 mV (AxeOS 18.8 W) | 13.8 W | 19.5 W | 1.30 A |
+| 600 MHz / 1150 mV, Heatbit's setting and Stock up to air.6 (AxeOS 18.8 W) | 13.8 W | 19.5 W | 1.30 A |
 | 600 / 1240 (other firmware) | 16.5 W | 23.1 W | 1.54 A |
 | 700 / 1250 (other firmware) | 20.0 W | 27.6 W | 1.84 A |
 | 800 / 1265 (other firmware) | 23.6 W | 32.3 W | 2.16 A |
@@ -73,13 +73,13 @@ higher than shown until it is measured** with a USB-C power meter. The limits be
 |---|---|---|
 | Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz; repeats every 8 s while still above. Back up one step after 60 s below limit - 0.15 A. |
 | User setting | 1.0 to 2.0 A freely; up to **2.25 A** (75 % of the fuse) only with the beyond-spec acknowledgement | PATCH `inputCurrentLimitMa`, plus `inputBeyondSpecAck: 1` above 2000 |
-| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1150 mV). The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
+| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1175 mV). The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate and 1150 mV still gave 1.4 % errors. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
 | Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. |
 | Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip, and it counts toward the 3-trip latch. |
 | Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. |
 | Chip / regulator temperature | chip 67 °C (`ocChipLimitC`, lower only, 45 to 67), regulator 80 °C | Gradual thermal step-down: 25 MHz down after 10 s over, again every 60 s while over, floor 400 MHz. Voltage follows the measured curve at the capped frequency, never above the setting. Back up 25 MHz per 5 min below chip limit - 5 °C, regulator 75 °C and core power limit - 1 W. See [overclock-presets.md](overclock-presets.md#automatic-step-down). |
 | TPS546 current warn/fault | 35 A / 40 A | Unchanged (regulator protection). |
-| Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1150 mV) until they are valid again for 30 s. |
+| Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1200 mV, never above your own voltage) until they are valid again for 30 s. |
 | Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. |
 
 The limiter never changes your saved settings. It caps what is applied, and the UI shows both the set and the
@@ -95,18 +95,20 @@ and dropped when the new setting is at or below it. On a step down, the frequenc
 ## Presets
 
 Every preset's estimated input current is at or below **1.8 A**, leaving room under the 2.0 A limit. Estimates scale
-the measured stock point by f x V² and add 10 % (which also covers the reference points above). **To be confirmed on
-hardware** with `tools/validate_power_presets.sh`.
+the measured 600 MHz / 1150 mV point by f x V² and add 10 % (which also covers the reference points above). The
+firmware's own estimate measured on fan Light, in the last column, stays below the table value for every preset.
 
-| Preset | Frequency | Voltage | Fan at least | Hashrate (est.) | AxeOS power (est.) | Core with margin | Input at 15 V (est.) |
-|---|---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1150 mV | Light | 1.07 TH/s | 17.1 W | 13.3 W | 1.26 A |
-| Stock | 600 MHz | 1150 mV | Light | 1.22 TH/s | 18.8 W (measured) | 15.2 W | 1.42 A |
-| Performance | 650 MHz | 1200 mV | Medium | 1.33 TH/s | 21.3 W | 17.9 W | 1.66 A |
-| Max | 675 MHz | 1225 mV | Turbo | 1.38 TH/s | 22.6 W | 19.4 W | 1.79 A |
+| Preset | Frequency | Voltage | Fan at least | Hashrate (est.) | AxeOS power (est.) | Core with margin | Input at 15 V (est.) | Measured on Light |
+|---|---|---|---|---|---|---|---|---|
+| Quiet | 525 MHz | 1175 mV | Light | 1.07 TH/s | 17.6 W | 13.9 W | 1.31 A | about 1.30 A |
+| Stock | 600 MHz | 1200 mV | Light | 1.22 TH/s | 20.0 W | 16.5 W | 1.54 A | about 1.46 A |
+| Performance | 650 MHz | 1200 mV | Light | 1.33 TH/s | 21.3 W | 17.9 W | 1.66 A | 1.59 A |
+| Max | 675 MHz | 1225 mV | Light | 1.38 TH/s | 22.6 W | 19.4 W | 1.79 A | 1.74 A |
 
-Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. The former Max (700 MHz /
-1250 mV, measured at 20 W core, about 1.84 A) and Performance (650 / 1200) were lowered to fit 1.8 A.
+Stock is Heatbit's 600 MHz with 50 mV more voltage, because Heatbit's 1150 mV gave about 13 % ASIC errors on our unit.
+Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. 700 MHz / 1250 mV is not a
+preset: it read 1.89 A on fan Light, over the 1.8 A target. See
+[overclock-presets.md](overclock-presets.md#error-rate-on-fan-light) for the error-rate runs.
 
 With the VBUS reading missing (12 V assumed) Max would read 2.24 A and be limited: that is intended.
 
@@ -121,8 +123,8 @@ at the same time.
 |---|---|---|---|---|---|---|
 | Max 675 MHz / 1225 mV | Turbo | 30.56 W | 25.0 W | 1.69 A | 45 °C | 53 °C |
 | 650 MHz / 1200 mV | Light | 25.69 W | 23.7 W | 1.59 A | 49.9 °C, still rising | 58 °C |
-| Stock 600 MHz / 1150 mV | Turbo | 24.78 W | 19.5 W | 1.30 A | 39 °C | 46 °C |
-| Stock 600 MHz / 1150 mV | Light | 21.81 W | 19.8 W | 1.33 A | 44 °C | 52 °C |
+| 600 MHz / 1150 mV (Stock up to air.6) | Turbo | 24.78 W | 19.5 W | 1.30 A | 39 °C | 46 °C |
+| 600 MHz / 1150 mV (Stock up to air.6) | Light | 21.81 W | 19.8 W | 1.33 A | 44 °C | 52 °C |
 | Max 675 MHz / 1225 mV (repeat) | Turbo | 30.5 W | not recorded | not recorded | not recorded | not recorded |
 | Mining paused, idle | Off | 1.57 W | not recorded | not recorded | ASIC off | not recorded |
 
@@ -140,20 +142,21 @@ What this shows:
 
 ### Closed-case preset test
 
-The presets measured with the case closed, chip and regulator averages over each run:
+An earlier preset table measured with the case closed, chip and regulator averages over each run:
 
-| Preset | Chip | Regulator |
+| Setting | Chip | Regulator |
 |---|---|---|
-| Quiet (the former 525 MHz / 1100 mV) | 37.0 °C | 45.2 °C |
-| Stock | 40.5 °C | 48.0 °C |
-| Performance (the former 625 MHz / 1175 mV) | 42.6 °C | 50.2 °C |
-| Max | 45.2 °C | 53.0 °C |
+| 525 MHz / 1100 mV (an early Quiet) | 37.0 °C | 45.2 °C |
+| 600 MHz / 1150 mV (Stock up to air.6) | 40.5 °C | 48.0 °C |
+| 625 MHz / 1175 mV (an early Performance) | 42.6 °C | 50.2 °C |
+| 675 MHz / 1225 mV (Max) | 45.2 °C | 53.0 °C |
 
 The closed case ran 3 to 7 °C cooler at the regulator than the open case, because the case channels the purifier's
 airflow over the heatsink. Run the unit with the case closed.
 
-Performance keeps Medium as its minimum fan mode. At 650 MHz / 1200 mV on Light the temperatures were still rising
-after 3 minutes.
+Up to air.6 Performance kept Medium and Max kept Turbo as their minimum fan modes, because at 650 MHz / 1200 mV on
+Light the temperatures were still rising after 3 minutes. Longer runs on Light settled at 49 °C (Performance) and
+52 °C (Max) at the chip, well under the 67 °C step-down limit, so since air.7 every preset runs on Light.
 
 ## API
 

@@ -5,6 +5,7 @@
 #include "global_state.h"
 #include "asic.h"
 #include "http_server.h"
+#include "bitair_logic.h"
 
 static int system_asic_prebuffer_len = 256;
 
@@ -44,23 +45,29 @@ esp_err_t GET_system_asic(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "asicCount", GLOBAL_STATE->DEVICE_CONFIG.family.asic_count);
     cJSON_AddNumberToObject(root, "hashDomains", GLOBAL_STATE->DEVICE_CONFIG.family.asic.hash_domains);
 
-    cJSON_AddNumberToObject(root, "defaultFrequency", GLOBAL_STATE->DEVICE_CONFIG.family.asic.default_frequency_mhz);
+    // Bitair: own defaults and lists (bitair_logic.h). Other boards unchanged.
+    const AsicConfig *asic = &GLOBAL_STATE->DEVICE_CONFIG.family.asic;
+    bool bitair = GLOBAL_STATE->DEVICE_CONFIG.bitair;
+    const uint16_t *freq_list = bitair ? BITAIR_FREQUENCY_OPTIONS : asic->frequency_options;
+    const uint16_t *volt_list = bitair ? BITAIR_VOLTAGE_OPTIONS : asic->voltage_options;
+
+    cJSON_AddNumberToObject(root, "defaultFrequency", bitair ? BITAIR_DEFAULT_FREQUENCY_MHZ : asic->default_frequency_mhz);
 
     // Create arrays for frequency and voltage options based on ASIC model
     cJSON *freqOptions = cJSON_CreateArray();
     size_t count = 0;
-    while (GLOBAL_STATE->DEVICE_CONFIG.family.asic.frequency_options[count] != 0) {
-        cJSON_AddItemToArray(freqOptions, cJSON_CreateNumber(GLOBAL_STATE->DEVICE_CONFIG.family.asic.frequency_options[count]));
+    while (freq_list[count] != 0) {
+        cJSON_AddItemToArray(freqOptions, cJSON_CreateNumber(freq_list[count]));
         count++;
     }
     cJSON_AddItemToObject(root, "frequencyOptions", freqOptions);
 
-    cJSON_AddNumberToObject(root, "defaultVoltage", GLOBAL_STATE->DEVICE_CONFIG.family.asic.default_voltage_mv);
+    cJSON_AddNumberToObject(root, "defaultVoltage", bitair ? BITAIR_DEFAULT_VOLTAGE_MV : asic->default_voltage_mv);
 
     cJSON *voltageOptions = cJSON_CreateArray();
     count = 0;
-    while (GLOBAL_STATE->DEVICE_CONFIG.family.asic.voltage_options[count] != 0) {
-        cJSON_AddItemToArray(voltageOptions, cJSON_CreateNumber(GLOBAL_STATE->DEVICE_CONFIG.family.asic.voltage_options[count]));
+    while (volt_list[count] != 0) {
+        cJSON_AddItemToArray(voltageOptions, cJSON_CreateNumber(volt_list[count]));
         count++;
     }
     cJSON_AddItemToObject(root, "voltageOptions", voltageOptions);

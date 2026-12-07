@@ -328,8 +328,21 @@ static void test_presets(void)
     }
     CHECK(bitair_preset_get(BITAIR_PRESET_COUNT - 1)->beyond_spec);
     CHECK(bitair_preset_get(4) == NULL && bitair_preset_get(-1) == NULL);
-    CHECK(bitair_preset_match(600.0f, 1200) == BITAIR_PRESET_CUSTOM);
-    CHECK(bitair_preset_match(601.0f, 1150) == BITAIR_PRESET_CUSTOM);
+    // air.7 voltages, measured on fan Light (docs/overclock-presets.md)
+    CHECK(bitair_preset_match(525.0f, 1175) == 0);
+    CHECK(bitair_preset_match(600.0f, 1200) == 1);
+    CHECK(bitair_preset_match(650.0f, 1200) == 2);
+    CHECK(bitair_preset_match(675.0f, 1225) == 3);
+    CHECK(bitair_preset_match(600.0f, 1150) == BITAIR_PRESET_CUSTOM);   // Heatbit's 600/1150: about 13 % errors
+    CHECK(bitair_preset_match(525.0f, 1150) == BITAIR_PRESET_CUSTOM);
+    CHECK(bitair_preset_match(601.0f, 1200) == BITAIR_PRESET_CUSTOM);
+    // Every preset runs on Light: no preset raises the fan above it.
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) CHECK(bitair_preset_get(i)->min_fan == BITAIR_FAN_SILENT);
+    // Every preset voltage is at least the measured curve at its frequency.
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
+        const bitair_preset_t *p = bitair_preset_get(i);
+        CHECK(p->core_voltage_mv >= bitair_curve_mv(p->frequency_mhz));
+    }
 
     bitair_fan_reason_t r = BITAIR_FAN_REASON_NONE;
     CHECK(bitair_fan_apply_preset_min(0x17, BITAIR_FAN_TURBO, true, &r) == 0x2F && r == BITAIR_FAN_REASON_PRESET_MIN);
@@ -391,11 +404,11 @@ static float th_eff(const th_sim_t *s)
 
 static void test_curve(void)
 {
-    CHECK(bitair_curve_mv(400) == 1150);
-    CHECK(bitair_curve_mv(525) == 1150);
-    CHECK(bitair_curve_mv(550) == 1165);      // 1166.7 rounds to 1165
-    CHECK(bitair_curve_mv(575) == 1185);      // 1183.3 rounds to 1185
-    CHECK(bitair_curve_mv(600) == 1200);      // 1150 mV was not clean at 600 MHz
+    CHECK(bitair_curve_mv(400) == 1175);
+    CHECK(bitair_curve_mv(525) == 1175);      // 1150 mV gave 1.4 % errors at 525 MHz, 1175 mV 0.6 %
+    CHECK(bitair_curve_mv(550) == 1185);      // 1183.3 rounds to 1185
+    CHECK(bitair_curve_mv(575) == 1190);      // 1191.7 rounds to 1190
+    CHECK(bitair_curve_mv(600) == 1200);      // 1150 mV gave about 13 % errors at 600 MHz
     CHECK(bitair_curve_mv(612.5f) == 1200);
     CHECK(bitair_curve_mv(625) == 1200);
     CHECK(bitair_curve_mv(650) == 1200);
@@ -471,7 +484,7 @@ static void test_thermal_floor(void)
     CHECK(th_eff(&s) == 400.0f);
     CHECK(s.steps == 11);              // 675 -> 400
     CHECK(s.t.at_floor);
-    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1150);
+    CHECK(bitair_thermal_effective_mv(&s.t, 675, 1225) == 1175);
     // A setting at the floor already: one floor event, nothing else.
     th_sim_t f;
     th_init(&f, 400);
@@ -515,15 +528,197 @@ static void test_ramp_and_order(void)
     // Overheat recovery: Quiet, never upstream's -100 MHz / -100 mV.
     float f;
     uint16_t mv;
-    CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1150);
-    CHECK(bitair_overheat_recovery_setting(675, 1225, &f, &mv) && f == 525.0f && mv == 1150);
-    CHECK(bitair_overheat_recovery_setting(600, 1200, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1175);
+    CHECK(bitair_overheat_recovery_setting(675, 1225, &f, &mv) && f == 525.0f && mv == 1175);
+    CHECK(bitair_overheat_recovery_setting(600, 1200, &f, &mv) && f == 525.0f && mv == 1175);
     // a second event at Quiet changes nothing (upstream: 425 MHz / 1050 mV, then 950 mV)
-    CHECK(!bitair_overheat_recovery_setting(525, 1150, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(!bitair_overheat_recovery_setting(525, 1175, &f, &mv) && f == 525.0f && mv == 1175);
     CHECK(!bitair_overheat_recovery_setting(450, 1100, &f, &mv) && f == 450.0f && mv == 1100);
     CHECK(bitair_overheat_recovery_setting(NAN, 1150, &f, &mv) && f == 525.0f);
     const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
-    CHECK(q && q->frequency_mhz == 525 && q->core_voltage_mv == 1150);
+    CHECK(q && q->frequency_mhz == 525 && q->core_voltage_mv == 1175);
+}
+
+// Boot-time preset migration (bitair_preset_boot_resolve). The boot helper in
+// bitair.c applies the returned action: APPLY writes the table values and id.
+typedef struct { const char *id; uint16_t mhz; uint16_t mv; } boot_out_t;
+
+static boot_out_t boot_run(const char *stored_id, bool core_stored, uint16_t mhz, uint16_t mv)
+{
+    int idx = -9;
+    bitair_preset_boot_t act = bitair_preset_boot_resolve(stored_id, core_stored, (float)mhz, mv, &idx);
+    boot_out_t o = {stored_id, mhz, mv};
+    const bitair_preset_t *p = bitair_preset_get(idx);
+    switch (act) {
+        case BITAIR_PRESET_BOOT_APPLY:
+            CHECK(p != NULL);
+            if (p) { o.id = p->id; o.mhz = p->frequency_mhz; o.mv = p->core_voltage_mv; }
+            break;
+        case BITAIR_PRESET_BOOT_SET_ID:
+            CHECK(p != NULL);
+            if (p) o.id = p->id;
+            break;
+        case BITAIR_PRESET_BOOT_SET_CUSTOM:
+            CHECK(idx == BITAIR_PRESET_CUSTOM);
+            o.id = "custom";
+            break;
+        case BITAIR_PRESET_BOOT_KEEP:
+        default:
+            CHECK(p != NULL || idx == BITAIR_PRESET_CUSTOM);
+            break;
+    }
+    if (o.id == NULL) o.id = "(unset)";
+    // A second boot with the result changes nothing.
+    int idx2 = -9;
+    CHECK(bitair_preset_boot_resolve(o.id, true, (float)o.mhz, o.mv, &idx2) == BITAIR_PRESET_BOOT_KEEP);
+    return o;
+}
+
+#define BOOT_IS(o, ID, F, V) CHECK(strcmp((o).id, ID) == 0 && (o).mhz == (F) && (o).mv == (V))
+
+static void test_preset_boot_migration(void)
+{
+    // Fresh install, nothing stored: Stock 600/1200.
+    boot_out_t o = boot_run(NULL, false, 250, 1400);
+    BOOT_IS(o, "stock", 600, 1200);
+    // First boot after Heatbit stock: no oc_preset, Heatbit's factory 600/1150 -> Stock 600/1200.
+    o = boot_run(NULL, true, 600, 1150);
+    BOOT_IS(o, "stock", 600, 1200);
+    // Old Stock 600/1150 stored by air.1 to air.6 -> Stock 600/1200.
+    o = boot_run("stock", true, 600, 1150);
+    BOOT_IS(o, "stock", 600, 1200);
+    // Old Quiet 525/1150 -> Quiet 525/1175.
+    o = boot_run("quiet", true, 525, 1150);
+    BOOT_IS(o, "quiet", 525, 1175);
+    // Performance and Max kept their values: nothing to do.
+    CHECK(bitair_preset_boot_resolve("performance", true, 650, 1200, NULL) == BITAIR_PRESET_BOOT_KEEP);
+    CHECK(bitair_preset_boot_resolve("max", true, 675, 1225, NULL) == BITAIR_PRESET_BOOT_KEEP);
+    // A stored preset id with other values (interrupted write, old table) gets the table values.
+    o = boot_run("max", true, 700, 1250);
+    BOOT_IS(o, "max", 675, 1225);
+    o = boot_run("performance", true, 625, 1175);
+    BOOT_IS(o, "performance", 650, 1200);
+    // Genuine custom values stay untouched.
+    int idx = -9;
+    CHECK(bitair_preset_boot_resolve("custom", true, 610, 1210, &idx) == BITAIR_PRESET_BOOT_KEEP &&
+          idx == BITAIR_PRESET_CUSTOM);
+    o = boot_run("custom", true, 610, 1210);
+    BOOT_IS(o, "custom", 610, 1210);
+    o = boot_run("custom", true, 600, 1175);
+    BOOT_IS(o, "custom", 600, 1175);
+    o = boot_run("custom", true, 525, 1200);
+    BOOT_IS(o, "custom", 525, 1200);
+    // Unset with the user's own values (air.6 defaulted to custom): stored as Custom, values kept.
+    o = boot_run(NULL, true, 610, 1210);
+    BOOT_IS(o, "custom", 610, 1210);
+    // Custom that equals Heatbit's factory 600/1150 -> Stock 600/1200.
+    o = boot_run("custom", true, 600, 1150);
+    BOOT_IS(o, "stock", 600, 1200);
+    // Custom on an old preset point -> that preset, today's values.
+    o = boot_run("custom", true, 525, 1150);
+    BOOT_IS(o, "quiet", 525, 1175);
+    o = boot_run("custom", true, 525, 1100);
+    BOOT_IS(o, "quiet", 525, 1175);
+    o = boot_run("custom", true, 625, 1175);
+    BOOT_IS(o, "performance", 650, 1200);
+    o = boot_run("custom", true, 700, 1250);
+    BOOT_IS(o, "max", 675, 1225);
+    // Custom that equals a current preset (the owner's 600/1200) -> that preset, values as they are.
+    CHECK(bitair_preset_boot_resolve("custom", true, 600, 1200, &idx) == BITAIR_PRESET_BOOT_SET_ID && idx == 1);
+    o = boot_run("custom", true, 600, 1200);
+    BOOT_IS(o, "stock", 600, 1200);
+    o = boot_run("custom", true, 650, 1200);
+    BOOT_IS(o, "performance", 650, 1200);
+    // Unknown stored id: treated like unset.
+    o = boot_run("turbo", true, 610, 1210);
+    BOOT_IS(o, "custom", 610, 1210);
+    o = boot_run("turbo", true, 600, 1150);
+    BOOT_IS(o, "stock", 600, 1200);
+    // Legacy table lookups.
+    CHECK(bitair_preset_legacy_match(600, 1150) == 1);
+    CHECK(bitair_preset_legacy_match(525, 1150) == 0);
+    CHECK(bitair_preset_legacy_match(610, 1210) == BITAIR_PRESET_CUSTOM);
+    CHECK(bitair_preset_legacy_match(600, 1200) == BITAIR_PRESET_CUSTOM);
+    CHECK(strcmp(BITAIR_PRESET_DEFAULT_ID, "stock") == 0);
+}
+
+static void test_bitair_asic_options(void)
+{
+    // Defaults are Stock.
+    CHECK(BITAIR_DEFAULT_FREQUENCY_MHZ == bitair_preset_get(1)->frequency_mhz);
+    CHECK(BITAIR_DEFAULT_VOLTAGE_MV == bitair_preset_get(1)->core_voltage_mv);
+    // Every preset point is in the lists, nothing above Max, no known-bad low voltages.
+    for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
+        const bitair_preset_t *p = bitair_preset_get(i);
+        bool f_ok = false, v_ok = false;
+        for (int k = 0; BITAIR_FREQUENCY_OPTIONS[k]; k++) f_ok |= BITAIR_FREQUENCY_OPTIONS[k] == p->frequency_mhz;
+        for (int k = 0; BITAIR_VOLTAGE_OPTIONS[k]; k++) v_ok |= BITAIR_VOLTAGE_OPTIONS[k] == p->core_voltage_mv;
+        CHECK(f_ok && v_ok);
+    }
+    const bitair_preset_t *max = bitair_preset_get(BITAIR_PRESET_COUNT - 1);
+    int n = 0;
+    for (int k = 0; BITAIR_FREQUENCY_OPTIONS[k]; k++, n++) {
+        CHECK(BITAIR_FREQUENCY_OPTIONS[k] <= max->frequency_mhz);   // above Max needs the beyond-spec ack
+        CHECK(BITAIR_FREQUENCY_OPTIONS[k] >= 400);
+        if (k > 0) CHECK(BITAIR_FREQUENCY_OPTIONS[k] > BITAIR_FREQUENCY_OPTIONS[k - 1]);
+    }
+    CHECK(n >= 4);
+    for (int k = 0; BITAIR_VOLTAGE_OPTIONS[k]; k++) {
+        CHECK(BITAIR_VOLTAGE_OPTIONS[k] >= 1150 && BITAIR_VOLTAGE_OPTIONS[k] <= 1250);
+        CHECK(BITAIR_VOLTAGE_OPTIONS[k] != 1000 && BITAIR_VOLTAGE_OPTIONS[k] != 1060 && BITAIR_VOLTAGE_OPTIONS[k] != 1100);
+        if (k > 0) CHECK(BITAIR_VOLTAGE_OPTIONS[k] > BITAIR_VOLTAGE_OPTIONS[k - 1]);
+    }
+}
+
+static void test_fan_writer(void)
+{
+    bitair_fan_writer_t w;
+    bitair_fan_writer_init(&w);
+    int64_t t = 1000;
+    // First pass writes.
+    CHECK(bitair_fan_writer_due(&w, 0x17, t));
+    CHECK(bitair_fan_writer_result(&w, 0x17, true, t) == BITAIR_FAN_WRITE_OK);
+    // Same target: one refresh a minute (was every 5 s).
+    int writes = 0;
+    for (int i = 1; i <= 600; i++) {   // 60 s at 100 ms
+        t += 100000;
+        if (bitair_fan_writer_due(&w, 0x17, t)) {
+            writes++;
+            bitair_fan_writer_result(&w, 0x17, true, t);
+        }
+    }
+    CHECK(writes == 1);
+    // A target change writes at once.
+    t += 100000;
+    CHECK(bitair_fan_writer_due(&w, 0x23, t));
+    // One failed write: no fault, retried on the next pass.
+    CHECK(bitair_fan_writer_result(&w, 0x23, false, t) == BITAIR_FAN_WRITE_FAILED);
+    CHECK(!w.fault && w.fails == 1);
+    t += 100000;
+    CHECK(bitair_fan_writer_due(&w, 0x23, t));
+    CHECK(bitair_fan_writer_result(&w, 0x23, true, t) == BITAIR_FAN_WRITE_OK && w.fails == 0);
+    CHECK(!bitair_fan_writer_due(&w, 0x23, t + 100000));
+    // Several failures in a row, but fewer than the limit: still no fault.
+    for (int i = 0; i < BITAIR_FAN_FAULT_FAILS - 1; i++) {
+        t += 100000;
+        CHECK(bitair_fan_writer_due(&w, 0x2F, t));
+        CHECK(bitair_fan_writer_result(&w, 0x2F, false, t) == BITAIR_FAN_WRITE_FAILED);
+    }
+    CHECK(!w.fault);
+    // The limit: one fault event.
+    t += 100000;
+    CHECK(bitair_fan_writer_due(&w, 0x2F, t));
+    CHECK(bitair_fan_writer_result(&w, 0x2F, false, t) == BITAIR_FAN_WRITE_FAULT && w.fault);
+    // Faulted: retries once a second, more failures don't report again.
+    CHECK(!bitair_fan_writer_due(&w, 0x2F, t + 100000));
+    t += BITAIR_FAN_FAULT_RETRY_US;
+    CHECK(bitair_fan_writer_due(&w, 0x2F, t));
+    CHECK(bitair_fan_writer_result(&w, 0x2F, false, t) == BITAIR_FAN_WRITE_FAILED);
+    // A good write clears it.
+    t += BITAIR_FAN_FAULT_RETRY_US;
+    CHECK(bitair_fan_writer_result(&w, 0x2F, true, t) == BITAIR_FAN_WRITE_RECOVERED && !w.fault && w.fails == 0);
+    CHECK(!bitair_fan_writer_due(&w, 0x2F, t + 100000));
+    CHECK(bitair_fan_writer_due(&w, 0x2F, t + BITAIR_FAN_REFRESH_US));
 }
 
 static void test_boot_init_owner(void)
@@ -1073,6 +1268,9 @@ int main(void)
     test_aht20();
     test_led();
     test_presets();
+    test_preset_boot_migration();
+    test_bitair_asic_options();
+    test_fan_writer();
     test_curve();
     test_thermal_step_down();
     test_thermal_floor();

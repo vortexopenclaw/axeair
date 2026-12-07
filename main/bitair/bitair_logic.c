@@ -391,21 +391,71 @@ uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, boo
     return reg;
 }
 
+void bitair_fan_writer_init(bitair_fan_writer_t *w)
+{
+    memset(w, 0, sizeof(*w));
+}
+
+bool bitair_fan_writer_due(const bitair_fan_writer_t *w, uint8_t reg, int64_t now_us)
+{
+    if (w->fault) return now_us - w->last_try_us >= BITAIR_FAN_FAULT_RETRY_US;
+    if (!w->known || w->written != reg) return true;
+    return now_us - w->last_ok_us >= BITAIR_FAN_REFRESH_US;
+}
+
+bitair_fan_write_event_t bitair_fan_writer_result(bitair_fan_writer_t *w, uint8_t reg, bool ok, int64_t now_us)
+{
+    w->last_try_us = now_us;
+    if (ok) {
+        bool was_fault = w->fault;
+        w->known = true;
+        w->written = reg;
+        w->last_ok_us = now_us;
+        w->fails = 0;
+        w->fault = false;
+        return was_fault ? BITAIR_FAN_WRITE_RECOVERED : BITAIR_FAN_WRITE_OK;
+    }
+    w->known = false;
+    if (w->fails < UINT32_MAX) w->fails++;
+    if (!w->fault && w->fails >= BITAIR_FAN_FAULT_FAILS) {
+        w->fault = true;
+        return BITAIR_FAN_WRITE_FAULT;
+    }
+    return BITAIR_FAN_WRITE_FAILED;
+}
+
 // ---------------------------------------------------------------------------
 // Overclock presets (docs/overclock-presets.md, docs/power-safety.md)
-// Nominal core power scales the measured stock point (600 MHz / 1150 mV,
+// Nominal core power scales the measured reference point (600 MHz / 1150 mV,
 // 18.8 W in AxeOS = 13.8 W core + 5 W offset) by f * V^2. The input current
 // adds 10 % to that and uses the estimator of bitair_power.c at 15 V. Every
 // preset stays at or below 1.8 A. Hashrate = frequency * 2040 cores.
-// Estimates, to be confirmed on hardware (tools/validate_power_presets.sh).
+// Voltages come from 10 min error-rate runs on fan Light (docs/overclock-presets.md):
+// Heatbit's 600 MHz / 1150 mV gave about 13 % ASIC errors, 600 / 1200 about 1 %.
+// Every preset runs on Light, so no preset raises the fan.
 // ---------------------------------------------------------------------------
 static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
     //  id             label          MHz   mV   min fan            AxeOS W  GH/s    beyond  core W  input A
-    {"quiet",       "Quiet",       525, 1150, BITAIR_FAN_SILENT, 17.1f, 1071.0f, false, 13.3f, 1.26f},
-    {"stock",       "Stock",       600, 1150, BITAIR_FAN_SILENT, 18.8f, 1224.0f, false, 15.2f, 1.42f},
-    {"performance", "Performance", 650, 1200, BITAIR_FAN_AUTO,   21.3f, 1326.0f, false, 17.9f, 1.66f},
-    {"max",         "Max",         675, 1225, BITAIR_FAN_TURBO,  22.6f, 1377.0f, true,  19.4f, 1.79f},
+    {"quiet",       "Quiet",       525, 1175, BITAIR_FAN_SILENT, 17.6f, 1071.0f, false, 13.9f, 1.31f},
+    {"stock",       "Stock",       600, 1200, BITAIR_FAN_SILENT, 20.0f, 1224.0f, false, 16.5f, 1.54f},
+    {"performance", "Performance", 650, 1200, BITAIR_FAN_SILENT, 21.3f, 1326.0f, false, 17.9f, 1.66f},
+    {"max",         "Max",         675, 1225, BITAIR_FAN_SILENT, 22.6f, 1377.0f, true,  19.4f, 1.79f},
 };
+
+const uint16_t BITAIR_FREQUENCY_OPTIONS[] = {400, 450, 500, 525, 550, 575, 600, 625, 650, 675, 0};
+const uint16_t BITAIR_VOLTAGE_OPTIONS[]   = {1150, 1175, 1200, 1225, 1250, 0};
+
+// Frequency/voltage pairs that earlier preset tables used (git history and
+// releases up to air.6), with the preset that replaces each one. Heatbit's
+// factory setting 600 MHz / 1150 mV is the old Stock point.
+static const struct { uint16_t mhz; uint16_t mv; const char *id; } LEGACY_PRESET_POINTS[] = {
+    {600, 1150, "stock"},        // Stock up to air.6, and Heatbit's factory setting
+    {525, 1150, "quiet"},        // Quiet up to air.6
+    {525, 1100, "quiet"},        // Quiet before the first release
+    {625, 1175, "performance"},  // Performance before the first release
+    {700, 1250, "max"},          // Max before the first release
+};
+#define LEGACY_PRESET_POINTS_N ((int)(sizeof(LEGACY_PRESET_POINTS) / sizeof(LEGACY_PRESET_POINTS[0])))
 
 const bitair_preset_t *bitair_preset_get(int index)
 {
@@ -436,6 +486,48 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv)
         }
     }
     return BITAIR_PRESET_CUSTOM;
+}
+
+int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv)
+{
+    for (int i = 0; i < LEGACY_PRESET_POINTS_N; i++) {
+        float d = frequency_mhz - (float)LEGACY_PRESET_POINTS[i].mhz;
+        if (d > -0.5f && d < 0.5f && core_voltage_mv == LEGACY_PRESET_POINTS[i].mv) {
+            return bitair_preset_index(LEGACY_PRESET_POINTS[i].id);
+        }
+    }
+    return BITAIR_PRESET_CUSTOM;
+}
+
+bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, float frequency_mhz,
+                                                uint16_t core_voltage_mv, int *out_idx)
+{
+    int idx = stored_id != NULL ? bitair_preset_index(stored_id) : -2;
+    int match = bitair_preset_match(frequency_mhz, core_voltage_mv);
+    bitair_preset_boot_t act = BITAIR_PRESET_BOOT_KEEP;
+    int out = BITAIR_PRESET_CUSTOM;
+    if (idx >= 0) {
+        // A stored preset id is the user's choice: its values follow the table.
+        out = idx;
+        act = match == idx ? BITAIR_PRESET_BOOT_KEEP : BITAIR_PRESET_BOOT_APPLY;
+    } else if (match >= 0) {
+        // Custom (or unset) values that equal a preset are that preset.
+        out = match;
+        act = BITAIR_PRESET_BOOT_SET_ID;
+    } else if ((out = bitair_preset_legacy_match(frequency_mhz, core_voltage_mv)) >= 0) {
+        // Values of an older preset table or Heatbit's factory setting.
+        act = BITAIR_PRESET_BOOT_APPLY;
+    } else if (stored_id == NULL && !core_settings_stored) {
+        // Nothing stored at all: start on Stock.
+        out = bitair_preset_index("stock");
+        act = BITAIR_PRESET_BOOT_APPLY;
+    } else if (stored_id == NULL || idx != BITAIR_PRESET_CUSTOM) {
+        // Unset or unknown id with the user's own values: keep them, as Custom.
+        out = BITAIR_PRESET_CUSTOM;
+        act = BITAIR_PRESET_BOOT_SET_CUSTOM;
+    }
+    if (out_idx) *out_idx = out;
+    return act;
 }
 
 bool bitair_preset_freq_first(float current_mhz, float new_mhz)
@@ -535,10 +627,12 @@ static bool temp_valid(float t)
 // ---------------------------------------------------------------------------
 // Gradual thermal step-down (see bitair_logic.h)
 // ---------------------------------------------------------------------------
-// Measured on one unit: 600 MHz needs 1200 mV for clean hashing (1150 mV gave
-// 10-35 % ASIC errors or a dead hash domain, 1175 mV about 2.5 % errors).
+// Measured on one unit, 10 min per point on fan Light: 525 MHz is cleanest at
+// 1175 mV (1150 mV gave 1.4 % errors), 600 MHz needs 1200 mV (1150 mV gave
+// about 13 % errors), 650 MHz runs clean at 1200 mV and 675 MHz at 1225 mV.
+// The points equal the presets (a host test keeps them in step).
 static const struct { float mhz; float mv; } CURVE[] = {
-    {525.0f, 1150.0f}, {600.0f, 1200.0f}, {650.0f, 1200.0f}, {675.0f, 1225.0f},
+    {525.0f, 1175.0f}, {600.0f, 1200.0f}, {650.0f, 1200.0f}, {675.0f, 1225.0f},
 };
 #define CURVE_N ((int)(sizeof(CURVE) / sizeof(CURVE[0])))
 

@@ -157,6 +157,32 @@ uint32_t bitair_led_duty(uint16_t brightness_percent, bool night_mode);
 // Returns reg unchanged (and leaves *reason alone) when no raise is needed.
 uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, bool asic_powered, bitair_fan_reason_t *reason);
 
+// EMC2101 fan register writes. Write when the target changes, plus a refresh
+// at most once a minute. A failed write is retried on the next pass (100 ms).
+// Only BITAIR_FAN_FAULT_FAILS failures in a row report a fault (mining stops
+// through SYSTEM_MODULE.hardware_fault). While faulted it retries once a
+// second, and the first good write reports the recovery.
+#define BITAIR_FAN_REFRESH_US       (60LL * 1000 * 1000)
+#define BITAIR_FAN_FAULT_FAILS      10
+#define BITAIR_FAN_FAULT_RETRY_US   (1000LL * 1000)
+typedef struct {
+    bool known;            // the EMC2101 holds `written`
+    uint8_t written;
+    int64_t last_ok_us;
+    int64_t last_try_us;
+    uint32_t fails;        // failed writes in a row
+    bool fault;
+} bitair_fan_writer_t;
+typedef enum {
+    BITAIR_FAN_WRITE_OK = 0,
+    BITAIR_FAN_WRITE_FAILED,     // failed, retried on the next pass
+    BITAIR_FAN_WRITE_FAULT,      // this failure reached the limit: report the fault (once)
+    BITAIR_FAN_WRITE_RECOVERED,  // good write after a fault: clear it
+} bitair_fan_write_event_t;
+void bitair_fan_writer_init(bitair_fan_writer_t *w);
+bool bitair_fan_writer_due(const bitair_fan_writer_t *w, uint8_t reg, int64_t now_us);
+bitair_fan_write_event_t bitair_fan_writer_result(bitair_fan_writer_t *w, uint8_t reg, bool ok, int64_t now_us);
+
 // ---------------------------------------------------------------------------
 // Purifier Off (docs/air.md). Off from AxeOS, from the purifier's own buttons
 // (GPIO40) or from the Heatbit app pauses mining through SYSTEM_MODULE.mining_paused,
@@ -241,8 +267,10 @@ typedef struct {
 #define BITAIR_PRESET_CUSTOM (-1)
 #define BITAIR_SPEC_POWER_W 25.0f       // Heatbit: 25 W total at max mode
 #define BITAIR_SPEC_CHIP_W  17.0f       // Heatbit: mining chip 17 W
-// Preset estimates: measured stock point (600 MHz / 1150 mV: 18.8 W in AxeOS,
-// which adds a 5 W offset, so 13.8 W core), scaled by f * V^2, plus 10 %.
+// Preset estimates: measured reference point (600 MHz / 1150 mV, Heatbit's
+// factory setting: 18.8 W in AxeOS, which adds a 5 W offset, so 13.8 W core),
+// scaled by f * V^2, plus 10 %. Only the model uses this point. Stock runs
+// 600 MHz at 1200 mV.
 #define BITAIR_STOCK_REF_CORE_W 13.8f
 #define BITAIR_AXEOS_POWER_OFFSET_W 5.0f
 #define BITAIR_PRESET_MARGIN 1.10f
@@ -269,9 +297,44 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv);
 // it goes down (the chip never runs the old frequency on a lower voltage),
 // voltage first otherwise.
 bool bitair_preset_freq_first(float current_mhz, float new_mhz);
+// Preset index for a frequency/voltage pair that an earlier preset table used
+// (or Heatbit's factory 600 MHz / 1150 mV), else BITAIR_PRESET_CUSTOM.
+int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv);
+
+// Preset state at boot, before mining starts (docs/overclock-presets.md):
+//  - a stored preset id keeps its preset. Values that differ from the table
+//    (the table changed in an update) are written again from the table,
+//  - Custom or unset values that equal a preset become that preset,
+//  - Custom or unset values of an older preset table, or Heatbit's factory
+//    600 MHz / 1150 mV, become the matching preset with today's values,
+//  - nothing stored at all (no preset, frequency or voltage): Stock,
+//  - an unset or unknown id with the user's own values is stored as Custom,
+//    and the values stay as they are.
+// stored_id is NULL when the oc_preset key is missing. core_settings_stored:
+// the frequency or voltage key exists in NVS.
+typedef enum {
+    BITAIR_PRESET_BOOT_KEEP = 0,    // nothing to write
+    BITAIR_PRESET_BOOT_SET_ID,      // the values already match *out_idx: store its id
+    BITAIR_PRESET_BOOT_APPLY,       // store the id of *out_idx and write its frequency and voltage
+    BITAIR_PRESET_BOOT_SET_CUSTOM,  // store "custom", keep the values
+} bitair_preset_boot_t;
+bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, float frequency_mhz,
+                                                uint16_t core_voltage_mv, int *out_idx);
+#define BITAIR_PRESET_DEFAULT_ID "stock"
+
+// Manual frequency and voltage dropdowns on a Bitair (/api/system/asic). The
+// Gamma lists don't fit this board: they mark 525 MHz / 1150 mV as default,
+// lack the preset points and offer voltages that hash badly here. Frequencies
+// stop at Max (675 MHz), so a dropdown choice never skips the beyond-spec
+// acknowledgement of the Max preset. PATCH still accepts the full range.
+// Zero-terminated, like the AsicConfig lists.
+#define BITAIR_DEFAULT_FREQUENCY_MHZ 600
+#define BITAIR_DEFAULT_VOLTAGE_MV    1200
+extern const uint16_t BITAIR_FREQUENCY_OPTIONS[];
+extern const uint16_t BITAIR_VOLTAGE_OPTIONS[];
 
 // Upstream overheat recovery (chip 75 C or VR 105 C) on a Bitair: move to the
-// Quiet preset (525 MHz / 1150 mV) instead of upstream's fixed -100 MHz and
+// Quiet preset (525 MHz / 1175 mV) instead of upstream's fixed -100 MHz and
 // -100 mV, which leaves an undervolted setting and can reach 950 mV, below
 // the regulator minimum. Never raises either value. Returns true when the
 // setting changes.
@@ -376,8 +439,8 @@ float bitair_thermal_effective_mhz(const bitair_thermal_t *t, float req_mhz);
 // While capped: the measured voltage curve at the capped frequency, never above
 // the user's voltage. Otherwise req_mv.
 uint16_t bitair_thermal_effective_mv(const bitair_thermal_t *t, float req_mhz, uint16_t req_mv);
-// Measured voltage curve (525/1150, 600/1200, 650/1200, 675/1225), linear in
-// between, 1150 mV at 525 MHz and below, rounded to 5 mV.
+// Measured voltage curve (525/1175, 600/1200, 650/1200, 675/1225), linear in
+// between, 1175 mV at 525 MHz and below, rounded to 5 mV.
 uint16_t bitair_curve_mv(float mhz);
 const char *bitair_thermal_event_name(bitair_thermal_event_t ev);
 

@@ -163,21 +163,28 @@ current from the core regulator's output, with conservative efficiency numbers. 
 - **Sustained limit**: 2.0 A by default (about 67 % of the fuse). Above it, the frequency steps down 25 MHz at a time
   and steps back up once the current has stayed lower for a minute. Up to 2.25 A is allowed with an explicit
   acknowledgement.
-- **Hard trip**: 2.5 A for 2 seconds caps the unit at the Quiet preset (525 MHz at 1150 mV) for 10 minutes. If the
+- **Hard trip**: 2.5 A for 2 seconds caps the unit at the Quiet preset (525 MHz at 1175 mV) for 10 minutes. If the
   current stays that high after the step-down has settled, mining pauses. Three trips in an hour latch the pause until
   you clear it in Settings. A unit that's still over the limit at the lowest frequency counts as a trip too.
-- **Sensor fallback**: if the regulator readings go bad, the unit runs at the Stock preset until they're good again.
+- **Sensor fallback**: if the regulator readings go bad, the unit runs at the Stock preset (600 MHz at 1200 mV) until
+  they're good again.
 - **Thermal step-down**: 25 MHz down when the chip reaches its limit (67 °C by default) or the regulator reaches
   80 °C, with the voltage following a measured curve.
 
 | Preset | Frequency | Core voltage | Minimum fan |
 |---|---|---|---|
-| Quiet | 525 MHz | 1150 mV | Light |
-| Stock (default) | 600 MHz | 1150 mV | Light |
-| Performance | 650 MHz | 1200 mV | Medium |
-| Max | 675 MHz | 1225 mV | Turbo |
+| Quiet | 525 MHz | 1175 mV | Light |
+| Stock (default) | 600 MHz | 1200 mV | Light |
+| Performance | 650 MHz | 1200 mV | Light |
+| Max | 675 MHz | 1225 mV | Light |
 
-Every preset is estimated at 1.8 A input or less. Max is above the stock spec and asks for a confirmation first.
+Stock runs at the same speed as Heatbit's firmware, 600 MHz, with 50 mV more voltage. Heatbit's 1150 mV gave about
+13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. A new install starts on Stock. After an update, a
+unit on a preset gets that preset's new voltage, and Heatbit's 600 MHz at 1150 mV becomes Stock. Your own custom
+frequency and voltage stay as they are.
+
+Every preset is estimated at 1.8 A input or less and runs fine with the fan on Light. Max is above the stock spec
+and asks for a confirmation first.
 Manual frequency and voltage control stays as in AxeOS, and the limiter covers manual settings the same way. Measured
 numbers: [docs/overclock-presets.md](docs/overclock-presets.md). The power model and its uncertainty:
 [docs/power-safety.md](docs/power-safety.md).

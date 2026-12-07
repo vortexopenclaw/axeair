@@ -58,17 +58,16 @@
 #define BITAIR_LIM_HYST_W               1.0f
 #define BITAIR_LIM_MIN_MHZ              400.0f
 // Trip cap = the Quiet preset, 525 MHz at the measured curve voltage
-// (bitair_curve_mv(525) = 1150 mV). 525 MHz at 1100 mV hashed badly with a
+// (bitair_curve_mv(525) = 1175 mV). 525 MHz at 1100 mV hashed badly with a
 // high error rate, so the safe state must not undervolt. A host test keeps
-// this equal to the curve.
+// this equal to the curve and to the Quiet preset.
 #define BITAIR_LIM_TRIP_MHZ             525.0f
-#define BITAIR_LIM_TRIP_MV              1150
-// Sensor fallback = the Stock preset (600 MHz / 1150 mV). The curve asks for
-// 1200 mV at 600 MHz for clean hashing, but with the readings untrusted the
-// fallback keeps the lower, known power of the Stock preset. It only lowers
-// the voltage, it never raises it.
+#define BITAIR_LIM_TRIP_MV              1175
+// Sensor fallback = the Stock preset (600 MHz / 1200 mV), the measured clean
+// voltage for 600 MHz (1150 mV gave about 13 % errors). A host test keeps it
+// equal to the Stock preset. It only lowers the voltage, it never raises it.
 #define BITAIR_LIM_FALLBACK_MHZ         600.0f
-#define BITAIR_LIM_FALLBACK_MV          1150
+#define BITAIR_LIM_FALLBACK_MV          1200
 // Input current assumed when the regulator reads above its plausible range.
 #define BITAIR_LIM_OVER_RANGE_A         9.9f
 
