@@ -18,8 +18,10 @@ You need:
 - **The unit plugged into its normal power adapter.** Keep it powered the whole time. Your computer's USB port
   can't power it.
 - **The internal USB-C port.** It's USB-C connector J5 on the mining board (the board with the ESP32-S3 and the
-  miner's heatsink) inside the unit, not the 15 V power port on the outside. J5 carries data only. The README's
-  Install section has more on it.
+  miner's heatsink) inside the unit, not the 15 V power port on the outside. J5 carries data only. It sits on the
+  edge of the mining board, beside the heatsink:
+
+  ![The internal USB-C port (yellow box) on the edge of the mining board, beside the heatsink](images/web-install/00-usb-port.jpg)
 
 Then download three files from the
 [latest AxeAir release](https://github.com/vortexopenclaw/axeair/releases/latest) (scroll down to **Assets**):

@@ -81,7 +81,9 @@ No Python or esptool? You can do the same install from Chrome or Edge with ESPCo
 - A USB data cable to the **internal USB-C port** J5 on the mining board (the board with the ESP32-S3 and the miner's
   heatsink) inside the unit. It carries data only and can't power the unit. The external 15 V port carries power only
   and has no data connection to the ESP32-S3. The Bitair mainboard files (linked under Supported hardware) show J5 on
-  the board. A photo of where it sits in the case is still to come.
+  the board. It sits on the edge of the mining board, beside the miner's heatsink (photo below).
+
+  ![The internal USB-C port (yellow box) on the edge of the mining board, beside the heatsink](docs/images/web-install/00-usb-port.jpg)
 - The unit **powered normally** from its own 15 V adapter the whole time. The board's 5 V supply only starts at about
   12 V, so a computer's USB port alone won't run it.
 
