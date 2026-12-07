@@ -374,6 +374,19 @@ hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool 
  * the default mode (auto). */
 bool hb_app_power_restore(bool app_power_on, const char *axeos_mode);
 
+/* ------------------------------------------------------------------------
+ * WebSocket frames that aren't errors.
+ * ------------------------------------------------------------------------ */
+/* The backend sends very short text frames (3 bytes seen) that aren't JSON
+ * between messages: a heartbeat. They carry no command and are only logged at
+ * debug level. Anything longer, or starting with '{', is a real message. */
+#define HB_WS_HEARTBEAT_MAX_LEN 4
+bool hb_ws_frame_is_heartbeat(const char *buf, size_t len);
+
+/* Close code 1000 is a normal close (the server ends the session, the link
+ * reconnects). Not an error to show. */
+bool hb_ws_close_is_error(bool have_code, unsigned code);
+
 #ifdef __cplusplus
 }
 #endif

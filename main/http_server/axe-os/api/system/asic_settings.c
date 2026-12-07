@@ -40,8 +40,11 @@ esp_err_t GET_system_asic(httpd_req_t *req)
 
     // Add ASIC model to the JSON object
     cJSON_AddStringToObject(root, "ASICModel", GLOBAL_STATE->DEVICE_CONFIG.family.asic.name);
-    cJSON_AddStringToObject(root, "deviceModel", GLOBAL_STATE->DEVICE_CONFIG.family.name);
-    cJSON_AddStringToObject(root, "swarmColor", GLOBAL_STATE->DEVICE_CONFIG.family.swarm_color);
+    // Bitair: its own model name and Swarm colour. The family stays Gamma
+    // inside the firmware (same chip, regulator and power path).
+    bool is_bitair = GLOBAL_STATE->DEVICE_CONFIG.bitair;
+    cJSON_AddStringToObject(root, "deviceModel", is_bitair ? "Bitair" : GLOBAL_STATE->DEVICE_CONFIG.family.name);
+    cJSON_AddStringToObject(root, "swarmColor", is_bitair ? "teal" : GLOBAL_STATE->DEVICE_CONFIG.family.swarm_color);
     cJSON_AddNumberToObject(root, "asicCount", GLOBAL_STATE->DEVICE_CONFIG.family.asic_count);
     cJSON_AddNumberToObject(root, "hashDomains", GLOBAL_STATE->DEVICE_CONFIG.family.asic.hash_domains);
 

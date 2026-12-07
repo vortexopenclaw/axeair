@@ -208,7 +208,8 @@ typedef struct {
 void bitair_limiter_init(bitair_limiter_t *l, uint16_t limit_ma, float core_limit_w);
 void bitair_limiter_set_limits(bitair_limiter_t *l, uint16_t limit_ma, float core_limit_w);
 bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_in_t *in);
-// Clears a latch (user action). Returns true when something was cleared.
+// Clears a trip, a pause or a latch (user action). Returns true when something
+// was cleared. Only clearing a latch resets the trip count of the latch window.
 bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us);
 
 float bitair_limiter_effective_mhz(const bitair_limiter_t *l, float req_mhz);
@@ -221,9 +222,9 @@ const char *bitair_lim_why_name(bitair_lim_why_t w);
 
 // ---------------------------------------------------------------------------
 // Fuse limiter + gradual thermal step-down (bitair_logic.h) combined.
-// Effective frequency = min(setting, fuse cap, thermal cap). Voltage: the fuse
-// limiter's trip/fallback caps, then the measured curve at the thermal cap,
-// never above the setting.
+// Effective frequency = min(setting, fuse cap, thermal cap). Voltage: the
+// measured curve at the fuse limiter's sustained cap, its trip/fallback caps,
+// then the curve at the thermal cap, never above the setting.
 // ---------------------------------------------------------------------------
 struct bitair_thermal_s;
 float bitair_caps_effective_mhz(const bitair_limiter_t *l, const struct bitair_thermal_s *t, float req_mhz);

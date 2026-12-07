@@ -24,6 +24,7 @@ import { eChartLabel, ChartUnitGroups, chartLabelValue, chartLabelKey } from 'sr
 import { LocalStorageService } from 'src/app/local-storage.service';
 import { GridStack, GridItemHTMLElement } from 'gridstack';
 import { DashboardEditService, WidgetDef } from 'src/app/services/dashboard-edit.service';
+import { BitairDashboardPower, bitairChipLimitC, bitairDashboardPower } from 'src/app/bitair/bitair.models';
 
 type PoolLabel = 'Primary' | 'Fallback';
 type ProtocolLabel = 'SV2 Standard Channel' | 'SV2 Extended Channel';
@@ -95,6 +96,15 @@ export class HomeComponent implements OnInit, OnDestroy {
 
   public maxPower: number = 0;
   public nominalVoltage: number = 0;
+  // Bitair Power and Heat cards (src/app/bitair/bitair.models.ts).
+  public bitairPower(info: unknown): BitairDashboardPower {
+    return bitairDashboardPower(info as Parameters<typeof bitairDashboardPower>[0]);
+  }
+
+  public bitairChipLimit(info: unknown): number {
+    return bitairChipLimitC(info as Parameters<typeof bitairChipLimitC>[0]);
+  }
+
   public maxTemp: number = 75;
   public maxRpm: number = 7000;
   public maxFrequency: number = 800;

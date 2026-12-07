@@ -5,3 +5,4 @@ NOTICE
 UPSTREAM_VERSION
 .github/workflows/*
 .github/ISSUE_TEMPLATE/*
+SECURITY.md

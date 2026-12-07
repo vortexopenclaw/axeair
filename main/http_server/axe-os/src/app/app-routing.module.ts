@@ -15,7 +15,8 @@ import { AppLayoutComponent } from './layout/app.layout.component';
 import { ApModeGuard } from './guards/ap-mode.guard';
 import { AirComponent } from './bitair/air.component';
 
-const TITLE_PREFIX = 'AxeOS';
+// This fork's name (docs/naming.md), so AxeAir tabs stand out from other miners.
+const TITLE_PREFIX = 'AxeAir';
 
 const routes: Routes = [
   {

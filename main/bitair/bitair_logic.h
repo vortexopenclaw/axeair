@@ -246,6 +246,10 @@ const char *bitair_off_phase_name(bitair_off_phase_t phase);
 // Raises reg to Light during the Off cooldown (reason off-cooldown). Run
 // bitair_fan_apply_safety afterwards so overheat and the 65 C latch still win.
 uint8_t bitair_off_fan_floor(uint8_t reg, const bitair_off_t *s, bool *raised);
+// Input power trip, pause or latch: the fan runs at least at Medium so the
+// chip and regulator cool. Not once purifier Off has stopped mining and its
+// cooldown is done: the chip is off then, and Off must turn the fan off.
+uint8_t bitair_trip_fan_floor(uint8_t reg, bool tripped, const bitair_off_t *off, bool *raised);
 
 // ---------------------------------------------------------------------------
 // Overclock presets (our own names and values, see docs/overclock-presets.md)
@@ -334,10 +338,10 @@ extern const uint16_t BITAIR_FREQUENCY_OPTIONS[];
 extern const uint16_t BITAIR_VOLTAGE_OPTIONS[];
 
 // Upstream overheat recovery (chip 75 C or VR 105 C) on a Bitair: move to the
-// Quiet preset (525 MHz / 1175 mV) instead of upstream's fixed -100 MHz and
-// -100 mV, which leaves an undervolted setting and can reach 950 mV, below
-// the regulator minimum. Never raises either value. Returns true when the
-// setting changes.
+// Quiet preset's frequency (525 MHz) and at most its voltage (1175 mV) instead
+// of upstream's fixed -100 MHz and -100 mV, which leaves an undervolted
+// setting and can reach 950 mV, below the regulator minimum. Never raises
+// either value. Returns true when the setting changes.
 bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, uint16_t *out_mv);
 #define BITAIR_QUIET_PRESET_ID "quiet"
 

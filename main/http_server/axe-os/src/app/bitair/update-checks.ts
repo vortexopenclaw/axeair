@@ -96,8 +96,17 @@ export function parseAppDesc(bytes: Uint8Array): AppDesc {
   return { ok: chipId === 9, chipId, version: cstr(bytes, 48, 32), project: cstr(bytes, 80, 32) };
 }
 
+// Same rule as bitair_img_version_looks_ours() in bitair_ota_logic.c:
+// v<major>.<minor>.<patch>, then optionally '-' and anything (git describe).
+// Both sides run the cases in version-looks-ours.vectors.json.
 export function versionLooksOurs(v: string): boolean {
-  return /^v\d+\.\d+\.\d+([-+.].*)?$/.test(v);
+  if (!v || v[0] !== 'v' || !/^[0-9]$/.test(v[1] ?? '')) return false;
+  let dots = 0;
+  for (let i = 1; i < v.length && v[i] !== '-'; i++) {
+    if (v[i] === '.') dots++;
+    else if (!/^[0-9]$/.test(v[i])) return false;
+  }
+  return dots === 2;
 }
 
 export function containsMarker(bytes: Uint8Array): boolean {
@@ -139,4 +148,30 @@ export function checkImage(bytes: Uint8Array): ImageCheck {
 
 export function repoValid(repo: string | undefined | null): boolean {
   return !!repo && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/.test(repo) && !/\/\.\.?$/.test(repo);
+}
+
+// Release notes as shown in the Update page modal: the first heading is
+// dropped when it repeats the release name (the modal shows it already), and
+// "this repository" names the repository, because on the device it isn't
+// obvious which one is meant.
+export function prepareReleaseNotes(body: string | null | undefined, name: string | null | undefined, repo: string): string {
+  let text = (body ?? '').replace(/^\uFEFF/, '');
+  const m = text.match(/^\s*#{1,6}\s+(.+?)\s*(\r?\n|$)/);
+  if (m && name && m[1].trim() === name.trim()) {
+    text = text.slice(m[0].length).replace(/^(\s*\r?\n)+/, '');
+  }
+  if (repoValid(repo)) {
+    text = text.replace(/\bthis repository\b/g, `the ${repo} repository on GitHub`);
+  }
+  return text;
+}
+
+// Which firmware a slot on the Update page holds: AxeAir builds use the git
+// describe version (v...), Heatbit stock firmware a plain 0.0.N version.
+export type SlotKind = 'axeair' | 'heatbit-stock' | 'other' | 'empty';
+export function slotKind(version: string | null | undefined, label: string, stockSlot?: string): SlotKind {
+  if (!version) return 'empty';
+  if (versionLooksOurs(version)) return 'axeair';
+  if ((stockSlot && label === stockSlot) || /^\d+\.\d+\.\d+$/.test(version)) return 'heatbit-stock';
+  return 'other';
 }

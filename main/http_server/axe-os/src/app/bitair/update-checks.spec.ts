@@ -1,6 +1,8 @@
 import {
-  IMAGE_MARKER, checkImage, containsMarker, parseAppDesc, parseSha256Sums, repoValid, sha256Hex, versionLooksOurs,
+  IMAGE_MARKER, checkImage, containsMarker, parseAppDesc, parseSha256Sums, prepareReleaseNotes, repoValid, sha256Hex, slotKind,
+  versionLooksOurs,
 } from './update-checks';
+import VERSION_VECTORS from './version-looks-ours.vectors.json';
 
 function image(project: string, version: string, chip = 9, marker = true, size = 4096): Uint8Array {
   const b = new Uint8Array(size);
@@ -58,6 +60,35 @@ describe('update checks', () => {
     b.set(new TextEncoder().encode(IMAGE_MARKER), 60);
     expect(containsMarker(b)).toBeTrue();
     expect(containsMarker(new TextEncoder().encode(IMAGE_MARKER.slice(0, -1)))).toBeFalse();
+  });
+
+  it('accepts the same versions as the firmware (shared vectors)', () => {
+    const vectors = VERSION_VECTORS as [string, boolean][];
+    expect(vectors.length).toBeGreaterThan(10);
+    for (const [v, ours] of vectors) {
+      expect(versionLooksOurs(v)).withContext(v).toBe(ours);
+    }
+  });
+
+  it('drops a heading that repeats the release name and names the repository', () => {
+    const body = '# AxeAir v2.15.4-air.6\n\nSee docs/web-install.md in this repository.\n';
+    const out = prepareReleaseNotes(body, 'AxeAir v2.15.4-air.6', 'vortexopenclaw/axeair');
+    expect(out.startsWith('See docs/web-install.md')).toBeTrue();
+    expect(out).toContain('the vortexopenclaw/axeair repository on GitHub');
+    expect(out).not.toContain('this repository');
+    // a different first heading stays
+    expect(prepareReleaseNotes('## What is new\n- x', 'AxeAir v1', 'a/b')).toContain('## What is new');
+    expect(prepareReleaseNotes(undefined, 'x', 'a/b')).toBe('');
+  });
+
+  it('labels firmware slots', () => {
+    expect(slotKind('v2.15.4-air.6', 'ota_1', 'factory')).toBe('axeair');
+    expect(slotKind('0.0.30', 'factory', 'factory')).toBe('heatbit-stock');
+    expect(slotKind('0.0.38', 'ota_0', 'factory')).toBe('heatbit-stock');
+    expect(slotKind('something', 'ota_0', 'ota_0')).toBe('heatbit-stock');
+    expect(slotKind('v2.16.0', 'ota_0')).toBe('axeair');
+    expect(slotKind('esp-idf', 'ota_0')).toBe('other');
+    expect(slotKind(null, 'ota_0')).toBe('empty');
   });
 
   it('validates versions and repositories', () => {

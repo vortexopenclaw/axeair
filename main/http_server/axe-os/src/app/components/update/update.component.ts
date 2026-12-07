@@ -12,7 +12,7 @@ import { SystemInfo } from 'src/app/generated/models';
 import { BitairApiService, BitairOtaStatus, GithubInstallStatus } from 'src/app/bitair/bitair-api.service';
 import { BitairInfo, isBitairBoard } from 'src/app/bitair/bitair.models';
 import {
-  RELEASE_ASSET, SUMS_ASSET, checkImage, parseSha256Sums, repoValid, sha256Hex,
+  RELEASE_ASSET, SUMS_ASSET, SlotKind, checkImage, parseSha256Sums, prepareReleaseNotes, repoValid, sha256Hex, slotKind,
 } from 'src/app/bitair/update-checks';
 
 const IGNORE_RELEASE_CHECK_WARNING = 'IGNORE_RELEASE_CHECK_WARNING';
@@ -59,6 +59,7 @@ export class UpdateComponent implements OnDestroy {
 
   // Bitair builds (docs/updates.md)
   public bitair = false;
+  public bitairStockSlot?: string;
   public repo = UPSTREAM_REPO;
   public projectName = '';
   public verifyStatus = '';
@@ -102,6 +103,7 @@ export class UpdateComponent implements OnDestroy {
     this.liveDataService.info$.subscribe(info => {
       const b = info as BitairInfo;
       this.bitair = isBitairBoard(b);
+      this.bitairStockSlot = b.stockSlot;
       this.repo = this.repoFor(b);
       this.projectName = b.projectName ?? '';
       if (this.currentVersion === undefined) {
@@ -518,6 +520,16 @@ export class UpdateComponent implements OnDestroy {
     }
 
     this.localStorageService.setBool(IGNORE_RELEASE_CHECK_WARNING, true);
+  }
+
+  // Release notes for the modal (see prepareReleaseNotes).
+  public releaseNotes(release: { body?: string; name?: string } | null | undefined): string {
+    return prepareReleaseNotes(release?.body, release?.name, this.repo);
+  }
+
+  // What a slot in Installed Firmware holds (Bitair labels and routing).
+  public partitionKind(partition: { label: string; version?: string | null }): SlotKind {
+    return slotKind(partition.version, partition.label, this.bitair ? this.bitairStockSlot : undefined);
   }
 
   public switchPartition(label: string): void {

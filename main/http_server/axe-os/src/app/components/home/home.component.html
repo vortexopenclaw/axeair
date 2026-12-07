@@ -248,6 +248,34 @@
         <div class="card">
           <h4 class="text-center font-medium">Power</h4>
 
+          @if (info.boardVersion === 'bitair') {
+            <!-- Bitair: the 15 V input (VBUS) and the input estimate the fuse limiter uses. -->
+            @let bi = bitairPower(info);
+            <div class="mb-4" data-testid="bitair-input-power">
+              <h6 class="flex justify-between mb-1">
+                Input (est.)<span>{{ bi.inputW >= 0 ? (bi.inputW | number:'1.1-1') + ' W' : '--' }}</span>
+              </h6>
+              <app-progressbar [value]="bi.inputW >= 0 ? (bi.inputW / bi.limitW) * 100 : 0"></app-progressbar>
+              <small class="block mt-1 text-secondary" data-testid="bitair-core-power">
+                Core {{ bi.coreW >= 0 ? (bi.coreW | number:'1.1-1') + ' W' : '--' }} measured · limit {{ bi.limitW | number:'1.0-0' }} W input
+              </small>
+            </div>
+
+            <div class="mb-4" data-testid="bitair-input-voltage">
+              <h6 class="flex justify-between mb-1">
+                Input Voltage<span>{{ bi.vbus >= 0 ? (bi.vbus | number:'1.1-1') + ' V' : '--' }}</span>
+              </h6>
+              <app-progressbar
+                [value]="bi.vbus >= 0 ? (bi.vbus / 16.5) * 100 : 0"
+                [markers]="[{ value: (15 / 16.5) * 100, label: '15 V' }]">
+              </app-progressbar>
+              @if (bi.vbus >= 0 && bi.vbus < 15 * 0.949) {
+                <strong class="text-red-500">
+                  Danger: Low Voltage
+                </strong>
+              }
+            </div>
+          } @else {
           <div class="mb-4">
             <h6 class="flex justify-between mb-1">
               Power<span>{{info.power}} W</span>
@@ -270,6 +298,7 @@
               </strong>
             }
           </div>
+          }
 
           <div class="mb-4">
             <h6 class="flex justify-between mb-1">
@@ -313,7 +342,9 @@
             </h6>
             <app-progressbar
               [value]="(info.temp / maxTemp) * 100"
-              [markers]="[{ value: (info.temptarget / maxTemp) * 100, label: info.temptarget + ' °C', visible: info.autofanspeed === 1 && 0 >= info.temp2 }]">
+              [markers]="info.boardVersion === 'bitair'
+                ? [{ value: (bitairChipLimit(info) / maxTemp) * 100, label: 'Step-down ' + bitairChipLimit(info) + ' °C' }]
+                : [{ value: (info.temptarget / maxTemp) * 100, label: info.temptarget + ' °C', visible: info.autofanspeed === 1 && 0 >= info.temp2 }]">
             </app-progressbar>
 
             @if (info.temp >= 70) {

@@ -63,6 +63,7 @@ export interface BitairFields {
   heatbitMqttConnected?: number;
   heatbitStatus?: string;
   heatbitLastError?: string;
+  heatbitLastErrorAgeS?: number;
   heatbitLastCommand?: string;
   heatbitLastCommandAgeS?: number;
   heatbitAppPoolUrl?: string;
@@ -411,4 +412,65 @@ export function formatRoomTemp(info?: Partial<BitairInfo> | null): string {
   if (!info || (info.roomTemp ?? -1) <= -1) return '--';
   const v = celsiusTo(info.unitTemp, info.roomTemp);
   return v === null ? '--' : `${v.toFixed(1)} ${info.unitTemp === 'f' ? '°F' : '°C'}`;
+}
+
+// "3 min ago" style age for seconds, '' when unknown.
+export function ageLabel(s?: number): string {
+  if (s === undefined || s === null || s < 0) return '';
+  if (s < 90) return `${Math.round(s)} s ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 172800) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+// Centred moving average over `window` points (odd), skipping gaps. A gap
+// stays a gap.
+export function smoothSeries(data: (number | null)[], window: number): (number | null)[] {
+  const half = Math.max(0, Math.floor(window / 2));
+  return data.map((v, i) => {
+    if (v === null || v === undefined) return null;
+    let sum = 0, n = 0;
+    for (let k = i - half; k <= i + half; k++) {
+      const x = data[k];
+      if (x !== null && x !== undefined && Number.isFinite(x)) { sum += x; n++; }
+    }
+    return n ? sum / n : v;
+  });
+}
+
+// Chart axis hints that keep at least `minSpan` around the data, so a steady
+// reading doesn't fill the whole height.
+export function chartSpan(data: (number | null)[], minSpan: number): { suggestedMin?: number; suggestedMax?: number } {
+  const vals = data.filter((x): x is number => x !== null && x !== undefined && Number.isFinite(x));
+  if (!vals.length) return {};
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo >= minSpan) return {};
+  const mid = (lo + hi) / 2;
+  return { suggestedMin: Math.floor(mid - minSpan / 2), suggestedMax: Math.ceil(mid + minSpan / 2) };
+}
+
+// Dashboard Power card on a Bitair: the input estimate (what the fuse limiter
+// protects), the measured core power, the input current limit in watts and
+// the 15 V input (VBUS). -1 = unknown.
+export interface BitairDashboardPower {
+  inputW: number;
+  coreW: number;
+  limitW: number;
+  vbus: number;
+}
+
+export function bitairDashboardPower(info?: Partial<BitairInfo> | null): BitairDashboardPower {
+  const v = info?.inputEstimateVbus && info.inputEstimateVbus > 0 ? info.inputEstimateVbus : 15;
+  const limitA = info?.inputCurrentLimit && info.inputCurrentLimit > 0 ? info.inputCurrentLimit : 2;
+  return {
+    inputW: info?.inputPowerEstimate ?? -1,
+    coreW: info?.corePowerMeasured ?? -1,
+    limitW: limitA * v,
+    vbus: info?.inputVoltageVbus ?? -1,
+  };
+}
+
+// Chip temperature where Auto Step-down starts (ocChipLimitC, default 67 C).
+export function bitairChipLimitC(info?: Partial<BitairInfo> | null): number {
+  return info?.ocChipLimitC && info.ocChipLimitC > 0 ? info.ocChipLimitC : 67;
 }

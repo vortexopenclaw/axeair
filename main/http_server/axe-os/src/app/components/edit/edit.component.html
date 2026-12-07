@@ -51,51 +51,68 @@
           </small>
         </div>
       }
-      <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
-        <label for="autofanspeed" class="w-full md:w-2/12 font-medium cursor-pointer select-none">Automatic Fan Control</label>
-        <div class="w-full md:w-10/12 flex items-center">
-          <app-checkbox name="autofanspeed" formControlName="autofanspeed" inputId="autofanspeed" [binary]="true"></app-checkbox>
-        </div>
-      </div>
-      @if (form.controls['autofanspeed'].value) {
-        <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
-          <label class="hidden md:flex w-full md:w-2/12 font-medium">Target Temperature</label>
+      @if (isBitair) {
+        <!-- Bitair: the purifier fan is set on the Air page. Only the Temp target setpoint lives here. -->
+        <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2" data-testid="bitair-temp-target">
+          <label class="hidden md:flex w-full md:w-2/12 font-medium">Temp target setpoint</label>
           <div class="w-full md:w-10/12">
             <label class="block mb-1">
-              <span class="md:hidden mr-1">Target Temperature:</span>{{form.controls['temptarget'].value}} °C
+              <span class="md:hidden mr-1">Temp target setpoint:</span>{{form.controls['temptarget'].value}} °C
             </label>
             <app-slider [min]="35" [max]="66" formControlName="temptarget"></app-slider>
-          </div>
-        </div>
-        <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
-          <label class="hidden md:flex w-full md:w-2/12 font-medium">Minimum Fan Speed</label>
-          <div class="w-full md:w-10/12">
-            <label class="block mb-1">
-              <span class="md:hidden mr-1">Minimum Fan Speed:</span>{{form.controls['minFanSpeed'].value}} %
-            </label>
-            <app-slider [min]="0" [max]="99" formControlName="minFanSpeed"></app-slider>
+            <small class="block mt-1 text-secondary">
+              Used only by the Temp target fan mode. The fan mode itself is set on the
+              <a routerLink="/air" class="text-primary">Air page</a>.
+            </small>
           </div>
         </div>
       } @else {
         <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
-          <label class="hidden md:flex w-full md:w-2/12 font-medium">Fan Speed</label>
-          <div class="w-full md:w-10/12">
-            <label class="block mb-1">
-              <span class="md:hidden mr-1">Fan Speed:</span>{{form.controls['manualFanSpeed'].value}} %
-              @if (form.controls['manualFanSpeed'].value < 33) {
-                <b class="text-primary font-medium">
-                  Danger: Could Cause Overheating
-                </b>
-              }
-              @if (form.controls['manualFanSpeed'].value == 100) {
-                <b class="text-orange-500 ml-2 font-medium">
-                  S19 Simulator
-                </b>
-              }
-            </label>
-            <app-slider formControlName="manualFanSpeed"></app-slider>
+          <label for="autofanspeed" class="w-full md:w-2/12 font-medium cursor-pointer select-none">Automatic Fan Control</label>
+          <div class="w-full md:w-10/12 flex items-center">
+            <app-checkbox name="autofanspeed" formControlName="autofanspeed" inputId="autofanspeed" [binary]="true"></app-checkbox>
           </div>
         </div>
+        @if (form.controls['autofanspeed'].value) {
+          <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+            <label class="hidden md:flex w-full md:w-2/12 font-medium">Target Temperature</label>
+            <div class="w-full md:w-10/12">
+              <label class="block mb-1">
+                <span class="md:hidden mr-1">Target Temperature:</span>{{form.controls['temptarget'].value}} °C
+              </label>
+              <app-slider [min]="35" [max]="66" formControlName="temptarget"></app-slider>
+            </div>
+          </div>
+          <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+            <label class="hidden md:flex w-full md:w-2/12 font-medium">Minimum Fan Speed</label>
+            <div class="w-full md:w-10/12">
+              <label class="block mb-1">
+                <span class="md:hidden mr-1">Minimum Fan Speed:</span>{{form.controls['minFanSpeed'].value}} %
+              </label>
+              <app-slider [min]="0" [max]="99" formControlName="minFanSpeed"></app-slider>
+            </div>
+          </div>
+        } @else {
+          <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
+            <label class="hidden md:flex w-full md:w-2/12 font-medium">Fan Speed</label>
+            <div class="w-full md:w-10/12">
+              <label class="block mb-1">
+                <span class="md:hidden mr-1">Fan Speed:</span>{{form.controls['manualFanSpeed'].value}} %
+                @if (form.controls['manualFanSpeed'].value < 33) {
+                  <b class="text-primary font-medium">
+                    Danger: Could Cause Overheating
+                  </b>
+                }
+                @if (form.controls['manualFanSpeed'].value == 100) {
+                  <b class="text-orange-500 ml-2 font-medium">
+                    S19 Simulator
+                  </b>
+                }
+              </label>
+              <app-slider formControlName="manualFanSpeed"></app-slider>
+            </div>
+          </div>
+        }
       }
     </div>
     @if (hasDisplay) {
@@ -172,9 +189,15 @@
         </div>
       </div>
     </div>
-    <div class="flex mt-5 gap-3">
+    @if (isBitair) {
+      <small class="block mt-5 text-secondary" data-testid="save-covers">
+        Save stores Frequency, Core Voltage, the Temp target setpoint, and Data Logging. Presets, limits, and the fan
+        mode save on their own.
+      </small>
+    }
+    <div class="flex gap-3" [class.mt-5]="!isBitair" [class.mt-2]="isBitair">
       <button [disabled]="!form.dirty || form.invalid" (click)="updateSystem()"
-      class="btn">Save</button>
+      class="btn" data-testid="settings-save">Save</button>
       <button [disabled]="!savedChanges" (click)="restart()" class="btn" [class.btn-secondary]="!savedChanges">Restart</button>
       @if (settingsUnlocked) {
         <button (click)="toggleOverclockMode(false)"

@@ -38,14 +38,21 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLa
                   </div>
                   <div class="text-sm text-secondary">{{ p.frequency }} MHz · {{ p.coreVoltage }} mV</div>
                   <div class="text-sm text-secondary" [attr.data-testid]="'preset-input-' + p.id">
-                    ≈ {{ p.expectedHashrate / 1000 | number:'1.2-2' }} TH/s · ≤ {{ p.expectedInputA | number:'1.2-2' }} A
+                    <span class="whitespace-nowrap">≈ {{ p.expectedHashrate / 1000 | number:'1.2-2' }} TH/s</span> ·
+                    <span class="whitespace-nowrap">≤ {{ p.expectedInputA | number:'1.2-2' }} A</span>
                   </div>
                 </button>
               }
             </div>
             @if (active === 'custom') {
-              <small class="block mt-1 text-secondary" data-testid="preset-current">Custom: {{ info.frequency }} MHz, {{ info.coreVoltage }} mV</small>
+              <div class="preset preset-active preset-custom mt-2" data-testid="preset-current">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium">Custom</span><i class="pi pi-check text-primary"></i>
+                </div>
+                <div class="text-sm text-secondary">{{ info.frequency }} MHz · {{ info.coreVoltage }} mV, set by hand below. Pick a preset to leave Custom.</div>
+              </div>
             }
+            <small class="block mt-2 text-secondary" data-testid="preset-applies-now">A preset applies right away, no Save or restart needed.</small>
             @if (pendingMax) {
               <div class="confirm mt-3" data-testid="max-confirm">
                 <div class="font-medium mb-1">{{ pendingMax.label }} runs beyond Heatbit's {{ presets.specChipW ?? 17 }} W chip spec</div>
@@ -87,9 +94,11 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLa
           </div>
         </div>
         <div class="flex flex-col md:flex-row md:items-center gap-2">
-          <label class="w-full md:w-2/12 font-medium">Core Power Limit</label>
+          <label class="w-full md:w-2/12 font-medium">
+            <span [appTooltip]="powerLimitTip" tooltipPosition="top" [tooltipToggle]="true" data-testid="power-limit-label">Power Limit (AxeOS) <i class="pi pi-info-circle text-xs text-secondary"></i></span>
+          </label>
           <div class="w-full md:w-10/12">
-            <label class="block mb-1">{{ powerLimit }} W</label>
+            <label class="block mb-1">{{ powerLimit }} W @if ((info.corePowerMeasured ?? -1) >= 0) {<span class="text-secondary text-sm">(about {{ powerLimit - 5 }} W measured core power)</span>}</label>
             <div class="flex items-center gap-3">
               <app-slider class="flex-1" [min]="15" [max]="presets.powerLimitMax" [step]="1" [(ngModel)]="powerLimit"
                           (ngModelChange)="powerDirty = true" />
@@ -185,6 +194,12 @@ export class OcPresetsComponent implements OnInit {
       + `${p?.stepDownVrTemp ?? 80} °C, then another ${p?.stepDownMhz ?? 25} MHz each minute while still hot, down to `
       + `${p?.stepDownFloorMhz ?? 400} MHz. Voltage follows. Steps back up one step every 5 min once the chip is below `
       + `${chip - margin} °C and the regulator below ${(p?.stepDownVrTemp ?? 80) - margin} °C. Works for presets and manual settings.`;
+  }
+
+  get powerLimitTip(): string {
+    return 'Compares AxeOS power (the power field in the API): measured core power plus a 5 W allowance for the rest '
+      + 'of the board. Above it, frequency drops in 25 MHz steps. The Current Limit under Input Power protects the '
+      + 'fuse. Whichever limit is reached first applies.';
   }
 
   get chipLimitTip(): string {

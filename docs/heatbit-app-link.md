@@ -38,8 +38,8 @@ and never logs the values.
 
 - It runs once per set of Heatbit copies. Restarts don't scan again, and neither does a boot after you cleared the
   settings on purpose. If a copy can't be read or verified, it tries again a minute later and at the next boot.
-- It doesn't replace settings you entered yourself. **Detect from stock firmware** in **Settings > Advanced: Heatbit
-  app link** (or `POST /api/bitair/heatbit/detect`) scans again and replaces them.
+- It doesn't replace settings you entered yourself. **Detect from stock firmware** in Settings, under **Advanced**, **Heatbit
+  App Link** (or `POST /api/bitair/heatbit/detect`) scans again and replaces them.
 - The settings page shows the result, for example "Found in the Heatbit firmware on the unit (factory 0.0.30)".
 
 The values come from the unit's own flash, not from the network, so the 10 minute rule below doesn't apply to them.
@@ -81,7 +81,7 @@ not a restart from the web UI or a crash). Unplug the unit, plug it back in, and
 values, saving the current values again, and **Detect from stock firmware** work any time. The settings page shows
 whether the window is open.
 
-Either paste them into **Settings > Advanced: Heatbit app link** and click **Save**, or send the JSON file:
+Either paste them into Settings, under **Advanced**, **Heatbit App Link**, and click **Save**, or send the JSON file:
 
 ```sh
 curl -X PATCH http://<device-ip>/api/system -H 'Content-Type: application/json' -d @heatbit-endpoints.json

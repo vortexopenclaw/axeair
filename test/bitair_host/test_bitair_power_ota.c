@@ -223,8 +223,10 @@ static void test_limiter_manual_over_limit(void)
     CHECK(plant_amps(&s, 1) <= 2.0f);
     CHECK(s.l.state == BITAIR_LIM_LIMITING);
     CHECK(s.trips == 0);
-    // Voltage is never raised or lowered by the sustained limiter.
-    CHECK(bitair_limiter_effective_mv(&s.l, 1265) == 1265);
+    // The sustained cap never raises the voltage. Above Max the curve stays
+    // over 1265 mV here, so the setting is kept.
+    CHECK(bitair_limiter_effective_mv(&s.l, 1265) == (bitair_curve_mv(eff) < 1265 ? bitair_curve_mv(eff) : 1265));
+    CHECK(bitair_limiter_effective_mv(&s.l, 1265) <= 1265);
     // It settles: no further steps or releases for a long time.
     int st = s.steps, rel = s.releases;
     for (int64_t end = s.t + 600 * S; s.t < end;) sim_step(&s, true, plant_amps(&s, 1), 10.0f);
@@ -266,8 +268,10 @@ static void test_limiter_with_thermal(void)
     CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 650.0f);
     CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 650.0f);
     CHECK(strcmp(bitair_caps_reason(&s.l, &th, 700), "input-current") == 0);
-    // The fuse limiter does not touch the voltage.
-    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == 1250);
+    // The fuse limiter's cap lowers the voltage along the curve, like the thermal cap.
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 700, 1250) == bitair_curve_mv(650));
+    CHECK(bitair_limiter_effective_mv(&s.l, 1250) == 1200);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1150) == 1150);   // never raises
     // Now the chip is hot as well: the thermal cap steps from the effective 650.
     int64_t t0 = s.t;
     for (int i = 0; i <= 11; i++) {
@@ -439,6 +443,54 @@ static void test_limiter_trip_escalation_settles(void)
     CHECK(s2.pauses == 1);
 }
 
+// Leaving a sensor fallback: the hard trip still watches the 30 s of good
+// readings the fallback waits for.
+static void test_limiter_fallback_window_trips(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    sim_run(&s, 31 * S, true, 1.5f);
+    sim_run(&s, 6 * S, false, 0.0f);
+    CHECK(s.l.sensor_fallback);
+    int64_t t0 = s.t;
+    while (s.t < t0 + 20 * S && s.trips == 0) sim_step(&s, true, 3.0f, 18.0f);
+    CHECK(s.trips == 1);
+    CHECK(s.t - t0 <= 3 * S);
+    CHECK(s.l.trip_active);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == BITAIR_LIM_TRIP_MHZ);
+    // Normal readings in the window: no trip, the fallback ends after 30 s.
+    sim_t s2;
+    sim_init(&s2, 2000, 675, 1225);
+    sim_run(&s2, 31 * S, true, 1.5f);
+    sim_run(&s2, 6 * S, false, 0.0f);
+    sim_run(&s2, 31 * S, true, 1.5f);
+    CHECK(s2.trips == 0 && !s2.l.sensor_fallback && s2.sensor_ok == 1);
+}
+
+// Clearing a first-stage trip keeps the trip count: three trips within the
+// hour still latch, however often the user clears in between.
+static void test_limiter_clear_keeps_count(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 650, 1200);
+    for (int k = 0; k < 3; k++) {
+        sim_run(&s, 31 * S, true, 1.5f);
+        sim_run(&s, 2500 * MS, true, 2.7f);
+        if (k < 2) {
+            CHECK(s.trips == k + 1 && s.latches == 0);
+            CHECK(bitair_limiter_clear(&s.l, s.t));
+            CHECK(!s.l.trip_active);
+        }
+    }
+    CHECK(s.latches == 1);
+    CHECK(s.l.latched);
+    // Clearing the latch starts the count over.
+    CHECK(bitair_limiter_clear(&s.l, s.t));
+    sim_run(&s, 31 * S, true, 1.5f);
+    sim_run(&s, 2500 * MS, true, 2.7f);
+    CHECK(s.trips == 3 && s.latches == 1 && !s.l.latched);
+}
+
 // The trip and fallback caps sit on the measured voltage curve's safe side.
 static void test_limiter_trip_voltage(void)
 {
@@ -534,6 +586,36 @@ static void make_image(uint8_t *buf, size_t len, const char *project, const char
     strncpy((char *)d + 48, project, 32);
 }
 
+// Shared with the web UI's versionLooksOurs() (update-checks.spec.ts): every
+// line of the vectors file is ["version", true|false].
+#ifndef VERSION_VECTORS
+#define VERSION_VECTORS "main/http_server/axe-os/src/app/bitair/version-looks-ours.vectors.json"
+#endif
+static void test_version_vectors(void)
+{
+    FILE *fp = fopen(VERSION_VECTORS, "r");
+    CHECK(fp != NULL);
+    if (fp == NULL) return;
+    char line[160];
+    int n = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char *a = strchr(line, '"');
+        if (a == NULL) continue;
+        char *b = strchr(a + 1, '"');
+        if (b == NULL) continue;
+        *b = '\0';
+        bool want = strstr(b + 1, "true") != NULL;
+        CHECK(strstr(b + 1, "true") != NULL || strstr(b + 1, "false") != NULL);
+        if (bitair_img_version_looks_ours(a + 1) != want) {
+            printf("FAIL version vector \"%s\": expected %s\n", a + 1, want ? "true" : "false");
+            failures++;
+        }
+        n++;
+    }
+    fclose(fp);
+    CHECK(n > 10);
+}
+
 static void test_image_classify(void)
 {
     uint8_t img[512];
@@ -567,6 +649,7 @@ static void test_image_classify(void)
     CHECK(!bitair_img_version_looks_ours("2.16.0"));
     CHECK(!bitair_img_version_looks_ours("vx.1.2"));
     CHECK(!bitair_img_version_looks_ours(NULL));
+    test_version_vectors();
 }
 
 static void test_marker_scan(void)
@@ -1131,6 +1214,8 @@ int main(void)
     test_limiter_floor_pause_latches();
     test_limiter_trip_escalation_settles();
     test_limiter_trip_voltage();
+    test_limiter_fallback_window_trips();
+    test_limiter_clear_keeps_count();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();

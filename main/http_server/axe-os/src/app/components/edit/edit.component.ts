@@ -15,6 +15,7 @@ import { CommonModule } from '@angular/common';
 import { TooltipDirective } from '../../directives/tooltip.directive';
 import { CheckboxComponent } from '../checkbox/checkbox.component';
 import { SliderComponent } from '../slider/slider.component';
+import { RouterModule } from '@angular/router';
 
 const DISPLAY_TIMEOUT_STEPS = [0, 1, 2, 5, 15, 30, 60, 60 * 2, 60 * 4, 60* 8, -1];
 const STATS_FREQUENCY_STEPS = [0, 1, 2, 5, 10, 30, 60, 60 * 2, 60 * 6, 60 * 14, 60 * 28, 60 * 60];
@@ -35,6 +36,7 @@ export function boardHasDisplay(boardVersion?: string): boolean {
         DropdownComponent,
         SliderComponent,
         TooltipDirective,
+        RouterModule,
         DateAgoPipe,
     ]
 })
@@ -64,6 +66,9 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
   public rotations = [0, 90, 180, 270];
   // Bitair boards have no display connected: the Display section is hidden.
   public hasDisplay = true;
+  // Bitair: the upstream fan controls do nothing (the purifier fan has its own
+  // modes on the Air page). Only the Temp target setpoint is shown.
+  public isBitair = false;
   public displayTimeoutControl: FormControl;
   public statsFrequencyControl: FormControl;
   public statsLimit: number = 720;
@@ -169,6 +174,7 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
       this.voltageOptions = asic.voltageOptions;
       this.statsLimit = info.statsLimit || 720;
       this.hasDisplay = boardHasDisplay((info as { boardVersion?: string }).boardVersion);
+      this.isBitair = (info as { boardVersion?: string }).boardVersion === 'bitair';
 
       // Check if overclock is enabled in NVS
       if (info.overclockEnabled) {
@@ -218,6 +224,12 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
         startWith(this.form.controls['autofanspeed'].value),
         takeUntil(this.destroy$)
       ).subscribe(autofanspeed => {
+        if (this.isBitair) {
+          // The setpoint stays editable whatever the upstream flag says (the
+          // upstream overheat handler clears it).
+          this.form.controls['temptarget'].enable({ emitEvent: false });
+          return;
+        }
         if (autofanspeed) {
           this.form.controls['manualFanSpeed'].disable();
           this.form.controls['temptarget'].enable();

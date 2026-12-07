@@ -17,8 +17,9 @@ only small hooks in upstream files.
 | `docs/`, `TRADEMARKS.md`, `CONTRIBUTING.md`, `MAINTAINING.md`, `UPSTREAM_VERSION` | documentation and sync metadata |
 | `.github/workflows/`, `.github/bitair/` | this fork's CI (upstream's workflows are removed) |
 
-`readme.md`, `NOTICE`, `UPSTREAM_VERSION`, `.github/workflows/*`, and `.github/ISSUE_TEMPLATE/*` are listed in
-`.github/bitair/ours.txt`: on a sync conflict the fork's version wins automatically.
+`readme.md`, `NOTICE`, `UPSTREAM_VERSION`, `SECURITY.md`, `.github/workflows/*`, and `.github/ISSUE_TEMPLATE/*`
+are listed in `.github/bitair/ours.txt`: on a sync conflict the fork's version wins automatically. The fork removes
+upstream's issue templates, because Issues are off.
 
 ## Hooks in upstream files
 
@@ -40,8 +41,13 @@ only small hooks in upstream files.
 | `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |
 | `axe-os/.../layout/app.menu.component.ts` | the Air menu entry, shown on Bitair only |
-| `axe-os/.../home/home.component.html` (+ spec) | the dashboard strip |
+| `axe-os/.../home/home.component.*` (+ spec) | the dashboard strip, and on a Bitair: Input (est.) and core power, the 15 V input (VBUS) as Input Voltage, the step-down limit on the ASIC temperature bar |
 | `axe-os/.../settings/settings.component.*` | presets and power limits above, the Heatbit app link section and the danger zone (return to stock) below the settings form |
+| `axe-os/.../edit/edit.component.*` | on a Bitair: the upstream fan controls are hidden, the Temp target setpoint stays editable, a line says what Save covers |
+| `axe-os/.../pool/pool.component.*` | notice when the Heatbit app link manages the primary pool |
+| `axe-os/.../swarm/swarm.component.ts` | Swarm model name and colour for a Bitair |
+| `axe-os/.../layout/app.topbar.component.html`, `app-routing.module.ts`, `src/index.html` | the AxeAir name next to the logo and in browser tab titles |
+| `main/http_server/axe-os/api/system/asic_settings.c` | Bitair frequency and voltage lists, `deviceModel` `Bitair` |
 | `.gitignore` | private files (`sdkconfig.defaults.heatbit`, `.privacy-patterns.local`, `build-*/`) |
 
 The Bitair API fields are deliberately not in `main/http_server/openapi.yaml` (a large upstream file). They are
@@ -59,7 +65,7 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 | `purifierManualFanPercent` | 0 to 75 |
 | `ledBrightness`, `nightMode` | 0 to 100, 0 or 1 |
 | `filterLifeHours`, `filterUsedHours` | 100 to 20000, hours (0 resets) |
-| `ocPreset`, `ocBeyondSpecAck`, `ocPowerLimit`, `ocAutoStepDown` | see [overclock-presets.md](overclock-presets.md) |
+| `ocPreset`, `ocBeyondSpecAck`, `ocPowerLimit`, `ocAutoStepDown`, `ocChipLimitC` | see [overclock-presets.md](overclock-presets.md) |
 | `inputCurrentLimitMa`, `inputBeyondSpecAck` | 1000 to 2000, up to 2250 with the acknowledgement, see [power-safety.md](power-safety.md) |
 | `updateRepo` | `owner/repo`, see [updates.md](updates.md) |
 | `weatherLat`, `weatherLon`, `weatherPlace` | -90 to 90, -180 to 180, up to 63 characters |
@@ -71,11 +77,19 @@ All Bitair-only. Settings are written with PATCH `/api/system` and validated by 
 
 `purifierInputMode`, `purifierInputDuty`, `purifierInputPeriodUs`, `purifierOffState` (`none`, `cooldown`, `off`),
 `purifierOffPaused` (1 while Off holds mining paused), `fanDutyReg`, `fanPercent`, `fanMaxPercent`,
-`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`, `power-trip`, `off-cooldown`), `fanTach`, `airSensorOk`,
-`airCO2` (ppm), `airTVOC` (mg/m³), `airCH2O` (mg/m³), `airQuality`, `roomTemp`, `roomHumidity`, `inputVoltageVbus`,
-`filterRemainingPercent`, `ocPresetActive`, `ocStepDownReason`, `ocStepDownFrom`, `ocStepDownAgeS`, and the
-`heatbit*` link status fields, the input power fields of [power-safety.md](power-safety.md), and the `ota*`/`stock*`
-update fields of [updates.md](updates.md). Unavailable sensor values are `-1`.
+`fanOverride` (`none`, `mining-min`, `temp`, `temp-unknown`, `overheat`, `preset-min`, `power-trip`, `off-cooldown`),
+`fanTach` (always 0: the purifier fan has no tach line to this board), `airSensorOk`, `airCO2` (ppm, an estimate from
+the gas sensor, eCO₂), `airTVOC` (mg/m³), `airCH2O` (mg/m³), `airQuality`, `roomTemp` and `roomHumidity` (the AHT20
+inside the unit, which reads warmer and drier than the room), `inputVoltageVbus`, `filterRemainingPercent`,
+`ocPresetActive`, `ocChipRecoverC`, `ocVrLimitC`, the thermal step-down fields `thermalLimitMhz`,
+`thermalLimitReason`, `thermalLimitAtFloor`, `thermalLimitSteps`, `thermalLimitReleases`, `thermalLimitAgeS`, the
+combined cap `frequencyLimitMhz` and `frequencyLimitReason`, the `heatbit*` link status fields (including
+`heatbitLastError` and `heatbitLastErrorAgeS`, -1 when there is none), the input power fields of
+[power-safety.md](power-safety.md), and the `ota*`/`stock*` update fields of [updates.md](updates.md). Unavailable
+sensor values are `-1`.
+
+`/api/system/asic` reports `deviceModel` `Bitair` and `swarmColor` `teal` on a Bitair. Inside the firmware the board
+stays in the Gamma family (same chip, regulator, and power path), and `/api/system/info` is unchanged.
 
 `preset-min` stays in the list for older clients, but it can't show up with the current presets. Since air.7 every
 preset's minimum fan is Light, and the `mining-min` rule already keeps the fan at Light or higher while the chip is
@@ -97,6 +111,11 @@ powered, so a preset never has to raise it.
 All in namespace `main`: `pfan_mode`, `pfan_manual`, `led_bright`, `night_mode`, `hb_link`, `hb_pool_sync`,
 `hb_mqtt`, `hb_rep_ver`, `hb_work_mode`, `hb_power`, `hb_api_url`, `hb_metrics_p`, `hb_config_p`, `hb_ws_url`,
 `hb_mqtt_host`, `hb_mqtt_port`, `hb_topic_tel`, `hb_topic_cmd`, `flt_life_h`, `flt_used_h`, `oc_preset`,
-`oc_pwr_limit`, `oc_stepdown`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, `update_repo`,
+`oc_pwr_limit`, `oc_stepdown`, `oc_chip_lim`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, `update_repo`,
 `in_cur_lim_ma`, and `hb_migrated` (one-time import marker). Namespace `bitair_ota`, key `trial`: the update trial
 record (written synchronously). The stock firmware's namespaces (`device`, `device_state`, and others) are read, never written.
+
+AxeAir finds the board from Heatbit's own keys in namespace `main` (`boardversion` `bitair`, `asicfrequency`,
+`asicvoltage`). There is no fallback detection from the Heatbit namespaces: if `main` is wiped (for example by a
+merged image written at `0x0`), AxeAir boots as an unknown board without the purifier, limiter, and preset logic.
+Restore your backup in that case. This is one more reason the install never writes at `0x0`.

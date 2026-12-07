@@ -1,12 +1,12 @@
 import { Component, Input, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterModule } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Subject, Subscription, debounceTime } from 'rxjs';
 import { ToastrService } from 'ngx-toastr';
 import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
-import { TooltipDirective } from '../directives/tooltip.directive';
 import { SegmentedComponent, SegmentOption } from './segmented.component';
 import { BitairApiService } from './bitair-api.service';
 import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, purifierOffDetail, purifierOffLabel } from './bitair.models';
@@ -16,10 +16,18 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, 
 @Component({
   selector: 'app-purifier-control',
   standalone: true,
-  imports: [CommonModule, FormsModule, SliderComponent, CheckboxComponent, TooltipDirective, SegmentedComponent],
+  imports: [CommonModule, FormsModule, RouterModule, SliderComponent, CheckboxComponent, SegmentedComponent],
   template: `
     <app-segmented [options]="modeOptions" [value]="info.purifierFanMode" ariaLabel="Fan mode"
                    (valueChange)="setMode($event)" data-testid="fan-mode" />
+
+    @if (compact && pendingOff) {
+      <div class="flex flex-wrap items-center gap-2 mt-2 text-sm" data-testid="compact-off-confirm">
+        <span class="text-yellow-500">Off pauses mining.</span>
+        <button type="button" class="btn btn-secondary text-sm py-1" (click)="confirmOff()" data-testid="compact-off-yes">Turn off</button>
+        <button type="button" class="btn btn-secondary text-sm py-1" (click)="pendingOff = false">Cancel</button>
+      </div>
+    }
 
     @if (!compact) {
       @if (info.purifierFanMode === 'manual') {
@@ -29,9 +37,9 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, 
         </div>
       }
       @if (info.purifierFanMode === 'autotemp') {
-        <p class="text-sm text-secondary mt-2 mb-0">
+        <p class="text-sm text-secondary mt-2 mb-0" data-testid="autotemp-note">
           Follows the ASIC temperature: Light at {{ info.temptarget - 10 }} °C, Turbo at {{ info.temptarget }} °C.
-          Change the target in Settings.
+          Change the target in <a routerLink="/settings" class="text-primary">Settings</a> (Temp target setpoint).
         </p>
       }
       @if (offLabel) {
@@ -48,9 +56,9 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, 
           <span class="tile-label">Fan output</span>
           <span class="tile-value">{{ info.fanPercent ?? 0 | number:'1.0-0' }} %</span>
         </div>
-        <div class="tile" appTooltip="Mode requested by the purifier's own controls" tooltipPosition="top">
-          <span class="tile-label">Purifier requests</span>
-          <span class="tile-value">{{ requestedLabel }}</span>
+        <div class="tile">
+          <span class="tile-label">Front panel request</span>
+          <span class="tile-value" data-testid="front-panel-request">{{ requestedLabel }}</span>
         </div>
         <div class="tile">
           <span class="tile-label">Override</span>
@@ -61,6 +69,10 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, 
           <span class="tile-value">{{ (info.inputVoltageVbus ?? -1) >= 0 ? (info.inputVoltageVbus | number:'1.1-1') + ' V' : '--' }}</span>
         </div>
       </div>
+      <p class="text-xs text-secondary mt-2 mb-0" data-testid="front-panel-note">
+        Front panel request is what the purifier's own buttons last asked for. AxeAir follows a button press when it
+        happens, so the fan mode above can differ after you pick a mode here or in the Heatbit app.
+      </p>
 
       <div class="mt-4">
         <h6 class="flex justify-between mb-1">Display LED<span>{{ info.nightMode === 1 ? 'Off (night mode)' : led + ' %' }}</span></h6>
@@ -103,6 +115,8 @@ export class PurifierControlComponent implements OnDestroy {
   private _info!: BitairInfo;
   public manualDirty = false;
   public ledDirty = false;
+  // Dashboard strip: Off pauses mining, so it asks once before sending.
+  public pendingOff = false;
   private subs: Subscription[] = [];
 
   constructor(private api: BitairApiService, private toastr: ToastrService) {
@@ -117,7 +131,10 @@ export class PurifierControlComponent implements OnDestroy {
   get modeOptions(): SegmentOption[] {
     return FAN_MODES
       .filter(m => !this.compact || ['off', 'silent', 'auto', 'turbo'].includes(m.value) || m.value === this.info?.purifierFanMode)
-      .map(m => ({ value: m.value, label: m.label, testId: 'fan-mode-' + m.value }));
+      .map(m => ({
+        value: m.value, label: m.label, testId: 'fan-mode-' + m.value,
+        hint: m.value === 'off' ? 'Off pauses mining' : undefined,
+      }));
   }
 
   get requestedLabel(): string {
@@ -143,7 +160,17 @@ export class PurifierControlComponent implements OnDestroy {
   }
 
   setMode(mode: string): void {
+    if (this.compact && mode === 'off') {
+      this.pendingOff = true;
+      return;
+    }
+    this.pendingOff = false;
     this.save({ purifierFanMode: mode }, 'Fan mode');
+  }
+
+  confirmOff(): void {
+    this.pendingOff = false;
+    this.save({ purifierFanMode: 'off' }, 'Fan mode');
   }
 
   setNight(on: boolean): void {

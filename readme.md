@@ -28,8 +28,8 @@ AxeAir can update from the Update page.
 
 ## What it adds
 
-- **Air page** (Bitair only, in the menu): indoor status (Good, Moderate, Fair, or Poor), CO₂ and TVOC with rating
-  bars, formaldehyde, room temperature and humidity, 24 h history charts, purifier fan modes, display LED and night
+- **Air page** (Bitair only, in the menu): indoor status (Good, Moderate, Fair, or Poor), estimated CO₂ (eCO₂) and
+  TVOC with rating bars, formaldehyde, temperature and humidity from a sensor inside the unit, 24 h history charts, purifier fan modes, display LED and night
   mode, a HEPA filter life estimate, outdoor weather and air quality, and the chip lock state. See
   [docs/air.md](docs/air.md).
 - **Dashboard strip**: air status and one-tap fan modes above the regular AxeOS dashboard.
@@ -72,14 +72,24 @@ No Python or esptool? You can do the same install from Chrome or Edge with ESPCo
 
 - [esptool](https://docs.espressif.com/projects/esptool/) (it includes `espefuse`). If `read-flash` stops partway
   with "No more data to read from the serial port", install esptool 4.x instead (`pip install "esptool<5"`). It
-  reads the Bitair reliably. esptool 4.x spells the commands with underscores (`read_flash`, `write_flash`,
-  `verify_flash`, `--flash_mode`, `--flash_freq`, `--flash_size`), so swap those in the commands below.
-- A USB data cable to the **internal USB-C port on the mainboard**. It carries data only and can't power the unit. The
-  external 15 V port carries power only and has no data connection to the ESP32-S3.
+  reads the Bitair reliably. esptool 4.x names the commands `esptool.py` and `espefuse.py` and spells the
+  subcommands and options with underscores (`read_flash`, `write_flash`, `verify_flash`, `--flash_mode`,
+  `--flash_freq`, `--flash_size`), so swap those in the commands below.
+- Python 3 for step 3. On Windows the command is usually `py` instead of `python3`.
+- The **source code** of the release (the `Source code (zip)` link on the release page, or a clone of this
+  repository), unpacked. Step 3 runs `tools/make_otadata.py` from its top folder.
+- A USB data cable to the **internal USB-C port** J5 on the mining board (the board with the ESP32-S3 and the miner's
+  heatsink) inside the unit. It carries data only and can't power the unit. The external 15 V port carries power only
+  and has no data connection to the ESP32-S3. The Bitair mainboard files (linked under Supported hardware) show J5 on
+  the board. A photo of where it sits in the case is still to come.
 - The unit **powered normally** from its own 15 V adapter the whole time. The board's 5 V supply only starts at about
   12 V, so a computer's USB port alone won't run it.
 
-The steps below never erase the NVS partition (your Wi-Fi, identity, and settings) or the stock firmware.
+The steps below never erase the NVS partition (your Wi-Fi, identity, and settings) or the factory copy of the stock
+firmware.
+
+`PORT` in the commands is the unit's serial port, for example `/dev/cu.usbmodem1101` on a Mac, `/dev/ttyACM0` on
+Linux, or `COM5` on Windows. Compare the list of ports before and after you plug in the cable to find it.
 
 1. **Back up the whole flash** and keep the file somewhere safe. It contains your Wi-Fi password and the device
    identity, so don't share it.
@@ -89,6 +99,9 @@ The steps below never erase the NVS partition (your Wi-Fi, identity, and setting
    esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 my_bitair_backup2.bin
    shasum -a 256 my_bitair_backup*.bin    # the two reads must match
    ```
+
+   On Windows, compare the two files with `certutil -hashfile my_bitair_backup.bin SHA256` (once per file) or, in
+   PowerShell, `Get-FileHash my_bitair_backup*.bin`.
 
 2. **Check the lock state.** This only reads the eFuses:
 
@@ -110,8 +123,10 @@ The steps below never erase the NVS partition (your Wi-Fi, identity, and setting
    python3 -I tools/make_otadata.py --backup my_bitair_backup.bin -o otadata-install.bin
    ```
 
-   It prints the slot the stock firmware uses and the exact write command. If stock runs from `ota_1`, AxeAir goes
-   into `ota_0` at `0x710000`.
+   Run it from the top folder of the source code. It prints the slot the stock firmware uses and the exact write
+   command. If stock runs from `ota_1`, AxeAir goes into `ota_0` at `0x710000`. If it runs from `factory`, AxeAir goes
+   into `ota_0` too, and the file it makes is the same as the release's `otadata-select-ota0.bin`. Whatever is in the
+   slot AxeAir goes into is replaced, often an older or newer Heatbit copy. The factory slot keeps its Heatbit copy.
 
 4. **Write only the app slot and otadata** (here for `ota_0`):
 
@@ -126,7 +141,10 @@ The steps below never erase the NVS partition (your Wi-Fi, identity, and setting
    slot you need.
 
 5. Power-cycle the unit. It joins your Wi-Fi with the credentials the stock firmware stored. Open
-   `http://<device-ip>/`, set your pool, and check that the Air page shows **Chip lock: Unlocked**.
+   `http://<device-ip>/`, set your pool, and check that the Air page shows **Chip lock: Unlocked**. In the router's
+   device list it keeps the name the Heatbit firmware stored (often `bitair` or `Heatbit`, else `espressif`). If it
+   can't join your Wi-Fi, it opens an open setup network named `Bitaxe_` plus 4 characters. Join it, and enter your
+   Wi-Fi details on the setup page that opens (or at the gateway address of that network).
 
 `esp-miner.bin` embeds the web UI. There's no separate `www.bin`.
 
@@ -137,15 +155,16 @@ project, and **Install** has the miner download `esp-miner.bin` and `SHA256SUMS`
 itself. You can also download both files yourself and select them under **Update Firmware**. Only builds of this
 firmware are accepted. The update goes into the other OTA slot. The first time, that slot holds the newer Heatbit
 copy, so the page asks once before replacing it. The factory slot keeps a Heatbit copy for Return to Heatbit firmware.
-If the inactive slot holds the only stock copy left, the update is refused. Each update runs on trial and goes back to
-the previous version by itself if Wi-Fi and the web UI aren't up within 10 minutes. Details:
-[docs/updates.md](docs/updates.md).
+If the inactive slot holds the only stock copy left, the update is refused. Each update runs on trial. It becomes
+permanent after 10 minutes with Wi-Fi and the web UI up. If that hasn't happened 30 minutes after it starts, or it
+crashes 3 times, it goes back to the previous version by itself. Details: [docs/updates.md](docs/updates.md).
 
 ### Return to stock
 
-- Without USB: Settings > Danger zone > **Return to Heatbit firmware**. It boots the Heatbit copy in an OTA slot, or
+- Without USB: Settings > Danger Zone > **Return to Heatbit firmware**. It boots the Heatbit copy in an OTA slot, or
   factory if that's the only one left, and keeps your settings. The Heatbit firmware has no local web page, so coming
-  back to AxeAir needs USB (write `otadata-select-ota0.bin` or `-ota1.bin` for the AxeAir slot at `0xf10000`).
+  back to AxeAir needs USB (write `otadata-select-ota0.bin` or `-ota1.bin` for the AxeAir slot at `0xf10000`). The
+  browser guide has the same steps for ESPConnect: [Coming back to AxeAir](docs/web-install.md#coming-back-to-axeair-after-return-to-heatbit-firmware).
 - Over USB: restore your backup with
   `esptool --chip esp32s3 -p PORT write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 my_bitair_backup.bin`,
   then `esptool --chip esp32s3 -p PORT verify-flash 0x0 my_bitair_backup.bin`.
@@ -157,17 +176,19 @@ Heatbit app.
 ## Presets and the fuse-safe power limiter
 
 The Bitair's input fuse is rated 3 A at 15 V. The board has no input current sensor, so AxeAir estimates the input
-current from the core regulator's output, with conservative efficiency numbers. On one unit the estimate read about
-15 to 20 % higher than a wall meter.
+current from the core regulator's output, with conservative efficiency numbers. Wall measurements on one unit show it
+errs on the safe side: with the adapter's loss and the purifier fan taken out of the wall reading, the board input
+matches the estimate or sits slightly below it ([measurements](docs/power-safety.md#wall-power-measurements)).
 
-- **Sustained limit**: 2.0 A by default (about 67 % of the fuse). Above it, the frequency steps down 25 MHz at a time
-  and steps back up once the current has stayed lower for a minute. Up to 2.25 A is allowed with an explicit
-  acknowledgement.
+- **Sustained limit**: 2.0 A by default (about 67 % of the fuse). Above it, the frequency steps down 25 MHz at a time,
+  with the voltage following a measured curve, and steps back up once the current has stayed lower for a minute. Up
+  to 2.25 A is allowed with an explicit acknowledgement.
 - **Hard trip**: 2.5 A for 2 seconds caps the unit at the Quiet preset (525 MHz at 1175 mV) for 10 minutes. If the
   current stays that high after the step-down has settled, mining pauses. Three trips in an hour latch the pause until
-  you clear it in Settings. A unit that's still over the limit at the lowest frequency counts as a trip too.
+  you clear it in Settings. Clearing an earlier trip doesn't reset that count. A unit that's still over the limit at
+  the lowest frequency counts as a trip too.
 - **Sensor fallback**: if the regulator readings go bad, the unit runs at the Stock preset (600 MHz at 1200 mV) until
-  they're good again.
+  they've been good for 30 seconds. The hard trip keeps watching during those 30 seconds.
 - **Thermal step-down**: 25 MHz down when the chip reaches its limit (67 °C by default) or the regulator reaches
   80 °C, with the voltage following a measured curve.
 

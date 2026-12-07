@@ -12,7 +12,8 @@ export interface SegmentOption {
   selector: 'app-segmented',
   standalone: true,
   template: `
-    <div class="segmented inline-flex flex-wrap w-full" role="tablist" [attr.aria-label]="ariaLabel">
+    <div class="segmented inline-flex flex-wrap w-full" role="tablist" [attr.aria-label]="ariaLabel"
+         [class.segmented-six]="options.length === 6">
       @for (o of options; track o.value) {
         <button type="button" role="tab"
           class="segment flex-1 whitespace-nowrap px-3 py-1.5 text-sm font-medium transition-colors"
@@ -45,6 +46,13 @@ export interface SegmentOption {
     .segment-active {
       background: var(--color-primary);
       color: var(--color-primary-text, #fff);
+    }
+    /* Six options on a phone: a 3 x 2 grid instead of 5 + 1. */
+    @media (max-width: 639px) {
+      .segmented-six { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .segmented-six .segment { min-width: 0; border-bottom: 1px solid var(--color-border-content); }
+      .segmented-six .segment:nth-child(3n) { border-right: 0; }
+      .segmented-six .segment:nth-child(n + 4) { border-bottom: 0; }
     }
   `]
 })

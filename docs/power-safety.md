@@ -56,8 +56,12 @@ Check against measurements on this hardware (core W measured by the regulator):
 
 The other firmware showed its own "wall" estimates of 26-29 W, 32-33 W, and about 38 W (2.6 A) for the last three
 points. Those include losses outside this board (the fan, the adapter) and use that firmware's own model, which is
-not public. The gap is the estimator's main uncertainty: **assume the real board current may be up to about 15 %
-higher than shown until it is measured** with a USB-C power meter. The limits below are chosen with that margin.
+not public.
+
+**How accurate it is.** The [wall power measurements](#wall-power-measurements) below show the estimate errs on the
+safe side. The estimate leaves out the adapter's conversion loss and the purifier fan (powered on the purifier side,
+not through F1). With those taken out of the wall reading, the board input matches the estimate or sits slightly
+below it. The limits below keep a wide margin on top of that.
 
 ### Uncertainty, in short
 
@@ -71,15 +75,15 @@ higher than shown until it is measured** with a USB-C power meter. The limits be
 
 | Limit | Default | Behaviour |
 |---|---|---|
-| Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz; repeats every 8 s while still above. Back up one step after 60 s below limit - 0.15 A. |
+| Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz, repeated every 8 s while still above. The voltage follows the measured curve at the capped frequency, never above the setting (the same curve as the thermal step-down). Back up one step after 60 s below limit - 0.15 A. |
 | User setting | 1.0 to 2.0 A freely; up to **2.25 A** (75 % of the fuse) only with the beyond-spec acknowledgement | PATCH `inputCurrentLimitMa`, plus `inputBeyondSpecAck: 1` above 2000 |
-| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1175 mV). The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate and 1150 mV still gave 1.4 % errors. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more. Logged, alert in the UI. Normal limits return after 10 minutes. |
-| Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. |
+| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1175 mV). The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate and 1150 mV still gave 1.4 % errors. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more, except once purifier Off has stopped mining and finished its cooldown (the chip is off then). Logged, alert in the UI. Normal limits return after 10 minutes. |
+| Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. Clearing an earlier trip that hasn't latched keeps the count, so clearing can't keep the latch from engaging. Clearing the latch starts the count over. |
 | Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip, and it counts toward the 3-trip latch. |
-| Core power (`ocPowerLimit`) | 28 W as AxeOS shows it | Same 25 MHz steps, for presets and manual settings. |
-| Chip / regulator temperature | chip 67 °C (`ocChipLimitC`, lower only, 45 to 67), regulator 80 °C | Gradual thermal step-down: 25 MHz down after 10 s over, again every 60 s while over, floor 400 MHz. Voltage follows the measured curve at the capped frequency, never above the setting. Back up 25 MHz per 5 min below chip limit - 5 °C, regulator 75 °C and core power limit - 1 W. See [overclock-presets.md](overclock-presets.md#automatic-step-down). |
+| AxeOS power (`ocPowerLimit`, **Power Limit (AxeOS)** in Settings) | 28 W of AxeOS power, which is the measured core power plus 5 W (about 23 W of core power) | Same 25 MHz steps, for presets and manual settings. Whichever of this and the input current limit is reached first applies. |
+| Chip / regulator temperature | chip 67 °C (`ocChipLimitC`, lower only, 45 to 67), regulator 80 °C | Gradual thermal step-down: 25 MHz down after 10 s over, again every 60 s while over, floor 400 MHz. Voltage follows the measured curve at the capped frequency, never above the setting. Back up 25 MHz per 5 min below chip limit - 5 °C, regulator 75 °C and AxeOS power below the Power Limit (AxeOS) - 1 W. See [overclock-presets.md](overclock-presets.md#automatic-step-down). |
 | TPS546 current warn/fault | 35 A / 40 A | Unchanged (regulator protection). |
-| Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1200 mV, never above your own voltage) until they are valid again for 30 s. |
+| Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1200 mV, never above your own voltage) until they are valid again for 30 s. The hard trip checks every reading during those 30 s. |
 | Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. |
 
 The limiter never changes your saved settings. It caps what is applied, and the UI shows both the set and the

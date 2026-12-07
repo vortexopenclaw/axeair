@@ -766,7 +766,10 @@ bool bitair_overheat_recovery(void)
         ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV is at or below Quiet, left as is", cur_f, cur_mv);
         return false;
     }
-    ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> Quiet %.0f MHz / %u mV", cur_f, cur_mv, f, mv);
+    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
+    bool is_quiet = q != NULL && f == (float)q->frequency_mhz && mv == q->core_voltage_mv;
+    ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> %s%.0f MHz / %u mV", cur_f, cur_mv, is_quiet ? "Quiet " : "",
+             f, mv);
     if (bitair_preset_freq_first(cur_f, f)) {
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
@@ -774,7 +777,8 @@ bool bitair_overheat_recovery(void)
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
     }
-    nvs_config_set_string(NVS_CONFIG_OC_PRESET, BITAIR_QUIET_PRESET_ID);
+    // A lower voltage than Quiet's is kept, and the setting is then Custom.
+    nvs_config_set_string(NVS_CONFIG_OC_PRESET, is_quiet ? BITAIR_QUIET_PRESET_ID : "custom");
     return true;
 }
 
@@ -999,6 +1003,11 @@ esp_err_t bitair_init(GlobalState * GLOBAL_STATE)
     bitair_ota_set_global(GLOBAL_STATE);
 
     ESP_LOGI(TAG, "Heatbit Bitair purifier board support");
+    // The 512 KB log ring held only about 30 min, mostly one line per nonce
+    // and full mining.notify jobs. Keep warnings and errors from these two:
+    // shares, pool results and connections are still logged elsewhere.
+    esp_log_level_set("asic_result", ESP_LOG_WARN);
+    esp_log_level_set("stratum_api", ESP_LOG_WARN);
 
     if (cfg->purifier_input) {
         s_purifier_ok = purifier_input_init() == ESP_OK;
@@ -1135,9 +1144,11 @@ void bitair_fan_update(GlobalState * GLOBAL_STATE)
     if (off_cooling && reason == BITAIR_FAN_REASON_NONE) {
         reason = BITAIR_FAN_REASON_OFF_COOLDOWN;
     }
-    // Input power trip: mining may be paused, but the fan keeps running.
-    if (power_tripped() && reg < BITAIR_FAN_REG_AUTO) {
-        reg = BITAIR_FAN_REG_AUTO;
+    // Input power trip: mining may be paused, but the fan keeps running
+    // (not after purifier Off has stopped mining and cooled down).
+    bool trip_raised = false;
+    reg = bitair_trip_fan_floor(reg, power_tripped(), &s_off, &trip_raised);
+    if (trip_raised) {
         reason = BITAIR_FAN_REASON_POWER_TRIP;
     }
 

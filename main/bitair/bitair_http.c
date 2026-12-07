@@ -86,11 +86,18 @@ static esp_err_t POST_bitair(httpd_req_t *req)
     if (req->content_len >= sizeof(body)) {
         return send_msg(req, "400 Bad Request", "Body too large");
     }
+    // A stalled client must not hold the single httpd task: give up after
+    // 20 receive timeouts in a row (like the OTA upload).
     int got = 0;
+    int timeouts = 0;
     while (got < (int)req->content_len) {
         int n = httpd_req_recv(req, body + got, req->content_len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts >= 20) return ESP_FAIL;
+            continue;
+        }
         if (n <= 0) return ESP_FAIL;
+        timeouts = 0;
         got += n;
     }
     cJSON *root = got > 0 ? cJSON_Parse(body) : NULL;

@@ -157,13 +157,14 @@ jobs:
             echo "|---|---|"
             echo "| \`esp-miner.bin\` | The firmware. Use it for the first USB install and for updates on the Update page. |"
             echo "| \`SHA256SUMS\` | Checksums. **Install** on the Update page checks the download against it. Select it next to \`esp-miner.bin\` when you install by hand. |"
-            echo "| \`otadata-select-ota0.bin\`, \`otadata-select-ota1.bin\` | First USB install only, if you already know the free slot. Otherwise make \`otadata-install.bin\` from your backup, see the README. |"
+            echo "| \`otadata-select-ota0.bin\`, \`otadata-select-ota1.bin\` | USB installs (esptool or the browser guide), and coming back to AxeAir after Return to Heatbit firmware. Pick the file for the free slot, or make \`otadata-install.bin\` from your backup, see the README. |"
             echo "| \`axeair-$TAG-source.tar.gz\` | The source this build came from (GPL-3.0). |"
             echo
             echo "### How to install"
             echo
             echo "- **Already on AxeAir:** open **Update**, click **Check**, then **Install**. The miner downloads and checks the release itself. You can also select the downloaded \`esp-miner.bin\` and \`SHA256SUMS\` yourself under **Update Firmware**."
             echo "- **First install from Heatbit firmware:** follow [Install](https://github.com/$GITHUB_REPOSITORY#install) in the README. It's a USB install into the free OTA slot that keeps your settings. Never write a merged image at 0x0."
+            echo "- **No Python or esptool?** The browser guide installs with Chrome or Edge: https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/web-install.md"
             echo "- **Unlocked units only.** Check your chip first, see [docs/chip-lock.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/chip-lock.md)."
             echo
             echo "Provided as is, without support. Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project."

@@ -17,8 +17,9 @@ You need:
 - **A USB-C data cable.** Some cables only charge. If the unit never shows up, try another cable.
 - **The unit plugged into its normal power adapter.** Keep it powered the whole time. Your computer's USB port
   can't power it.
-- **The internal USB-C port.** It's on the mainboard inside the unit, not the power port on the outside. The
-  README's Install section shows where it is.
+- **The internal USB-C port.** It's USB-C connector J5 on the mining board (the board with the ESP32-S3 and the
+  miner's heatsink) inside the unit, not the 15 V power port on the outside. J5 carries data only. The README's
+  Install section has more on it.
 
 Then download three files from the
 [latest AxeAir release](https://github.com/vortexopenclaw/axeair/releases/latest) (scroll down to **Assets**):
@@ -70,6 +71,15 @@ The backup contains your Wi-Fi password, so don't share it or post it anywhere.
 
 If either one says **enabled**, stop here. AxeAir can't run on that unit, and nothing has been changed yet.
 
+3. Check the settings storage (NVS). Open the **NVS Inspector** in ESPConnect (it's marked experimental). It should
+   list namespaces such as `main` and `device_state` with readable values, for example your Wi-Fi name. If it can't
+   read any namespace, the settings storage is encrypted with an eFuse key: stop here.
+
+ESPConnect doesn't show which eFuse keys are burned. A unit with an NVS key (HMAC) but readable settings passes the
+checks above. AxeAir checks this itself at every boot: on such a unit the Air page shows **Chip lock: Locked** and
+mining stays off. If that happens, restore your backup (see [If something goes wrong](#if-something-goes-wrong)).
+The README's esptool steps can check the keys before you install.
+
 ## Step 4: Find the free slot
 
 The chip has two places for firmware, called `ota_0` and `ota_1`. The stock firmware runs from one of them. AxeAir
@@ -86,7 +96,15 @@ goes into the other one, so the stock firmware stays as a fallback.
    |---|---|---|
    | `ota_1` | `0x710000` | `otadata-select-ota0.bin` |
    | `ota_0` | `0xb10000` | `otadata-select-ota1.bin` |
-   | `factory` or "unknown" | Stop. Use the README's esptool steps instead. | |
+   | `factory` | `0x710000` | `otadata-select-ota0.bin` |
+   | "unknown", or anything else | Stop. Use the README's esptool steps instead. | |
+
+   On a unit that runs from `factory`, `otadata-select-ota0.bin` is the same file the README's `make_otadata.py`
+   makes from a backup, so both ways end up the same. The Heatbit firmware stays in `factory`.
+
+Writing AxeAir replaces whatever is in that slot. On most units the other slot holds an older or newer copy of the
+Heatbit firmware. That copy is gone afterwards, and the `factory` slot keeps a Heatbit copy for Return to Heatbit
+firmware.
 
 ## Step 5: Write AxeAir
 
@@ -124,11 +142,21 @@ version.
 2. Unplug the unit's power, wait 5 seconds, and plug it back in.
 3. Wait a minute. AxeAir joins your Wi-Fi with the same settings the stock firmware used.
 4. Find the unit's address in your router's list of connected devices, and type it into your browser's address
-   bar.
+   bar. The unit keeps the name the Heatbit firmware stored, often `bitair` or `Heatbit`. If none was stored it
+   shows up as `espressif`.
 5. Set up your pool if it isn't set already. Then open the **Air** page and check that it says **Chip lock:
    Unlocked**.
 
 That's it. You can unplug the USB cable.
+
+### Can't find it on your network?
+
+- Give it 2 minutes, then check the router's device list again for `bitair`, `Heatbit`, or `espressif`.
+- If AxeAir couldn't use the stored Wi-Fi settings, it opens its own setup Wi-Fi network named `Bitaxe_` followed
+  by 4 characters (it keeps the upstream AxeOS name). Join it with your phone or computer. A setup page should open
+  by itself. If it doesn't, open the router (gateway) address your phone shows for that network in a browser. Enter
+  your Wi-Fi name and password. The unit restarts and joins your Wi-Fi.
+- Still nothing after that: put your backup back (see [If something goes wrong](#if-something-goes-wrong)).
 
 ## Updating later
 
@@ -141,8 +169,9 @@ You don't need USB for updates. In the AxeAir web page:
 
    ![The AxeAir Update page after checking, showing the current and latest version](images/web-install/08-update-page.png)
 
-The update installs itself. If the new version doesn't come up properly, the unit goes back to the previous
-version by itself within 10 minutes.
+The update installs itself and runs on trial. It becomes permanent after 10 minutes with Wi-Fi and the web page up.
+If that hasn't happened 30 minutes after it starts, or it crashes 3 times, the unit goes back to the previous version
+by itself.
 
 ### Updating over USB instead
 
@@ -150,6 +179,25 @@ Only use this if the unit can't reach the internet. Download the new release's t
 (connect), step 2 (backup), step 4 (free slot), step 5 (write AxeAir), step 6 (start file), and step 7 (start up).
 The **Apps** page tells you which slot is active, and the new version goes into the other one. Your settings carry
 over. A USB update can't roll back by itself, so keep your backup.
+
+A USB update skips the checks the Update page makes. If the other slot still holds a Heatbit copy, it's replaced
+without asking (the Update page asks first). The `factory` slot keeps its Heatbit copy either way. Use the Update
+page when you can.
+
+## Coming back to AxeAir after Return to Heatbit firmware
+
+**Return to Heatbit firmware** (Settings, Danger Zone) leaves AxeAir in its slot. The Heatbit firmware has no local
+web page, so switching back takes USB:
+
+1. Connect as in step 1. Don't let the Heatbit firmware install any update before you do this (see the README's
+   warning about Heatbit cloud updates).
+2. Click **Apps**. Find the slot that shows the AxeAir version (it starts with `v`, for example `v2.15.4-air.6`).
+3. In **Flash Tools**, **Flash Firmware**, choose `otadata-select-ota0.bin` if AxeAir is in `ota_0`, or
+   `otadata-select-ota1.bin` if it's in `ota_1`. Set **Flash offset** to `0xf10000`, leave the erase box unchecked,
+   and check that the confirm box says `at 0xF10000?`.
+4. Disconnect and power-cycle the unit. It starts AxeAir with your settings.
+
+If **Apps** doesn't show an AxeAir version in either slot, install it again from step 4.
 
 ## If something goes wrong
 
@@ -165,5 +213,6 @@ Put your backup back:
 
 - Only write to the addresses in this guide: `0x710000` or `0xb10000` for AxeAir, `0xf10000` for the start file,
   and `0x0` only for restoring your own backup.
+- Never let the Heatbit firmware install a Heatbit update. It can lock the chip for good.
 - Never check **Erase entire flash before writing**.
 - Never click **Erase Entire Flash**.

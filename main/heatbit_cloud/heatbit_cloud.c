@@ -121,6 +121,7 @@ typedef enum { POOL_IDLE = 0, POOL_WAIT_STOP } pool_state_t;
 typedef struct {
     char status[48];
     char last_error[96];
+    int64_t last_error_us;
     char last_command[96];
     int64_t last_command_us;
     int config_http;
@@ -190,6 +191,8 @@ static void set_status(const char *status)
     st_unlock();
 }
 
+static int64_t now_us_for_status(void) { return esp_timer_get_time(); }
+
 static void set_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void set_error(const char *fmt, ...)
 {
@@ -200,6 +203,7 @@ static void set_error(const char *fmt, ...)
     va_end(ap);
     st_lock();
     snprintf(s_st.last_error, sizeof(s_st.last_error), "%s", buf);
+    s_st.last_error_us = now_us_for_status();
     st_unlock();
     ESP_LOGW(TAG, "%s", buf);
 }
@@ -918,7 +922,11 @@ static void handle_backend_message(const char *json, size_t len)
     hb_command_t cmd;
     cJSON *root = hb_command_parse(json, len, &cmd);
     if (root == NULL) {
-        ESP_LOGW(TAG, "WS RX: not a JSON object (%u bytes), ignored", (unsigned)len);
+        if (hb_ws_frame_is_heartbeat(json, len)) {
+            ESP_LOGD(TAG, "WS RX: heartbeat (%u bytes)", (unsigned)len);
+        } else {
+            ESP_LOGW(TAG, "WS RX: not a JSON object (%u bytes), ignored", (unsigned)len);
+        }
         return;
     }
 
@@ -1019,7 +1027,12 @@ static void ws_poll(int timeout_ms)
         return;
     case WS_TRANSPORT_OPCODES_CLOSE:
         if (r >= 2) {
-            set_error("WS closed by server (code %u)", (unsigned)(((uint8_t)ctrl[0] << 8) | (uint8_t)ctrl[1]));
+            unsigned code = ((unsigned)(uint8_t)ctrl[0] << 8) | (uint8_t)ctrl[1];
+            if (hb_ws_close_is_error(true, code)) {
+                set_error("WS closed by server (code %u)", code);
+            } else {
+                ESP_LOGI(TAG, "WS closed by server (normal close), reconnecting");
+            }
         } else {
             set_error("WS closed by server");
         }
@@ -1766,6 +1779,8 @@ void heatbit_cloud_add_json(cJSON *root)
     st_lock();
     cJSON_AddStringToObject(root, "heatbitStatus", s_st.status);
     cJSON_AddStringToObject(root, "heatbitLastError", s_st.last_error);
+    cJSON_AddNumberToObject(root, "heatbitLastErrorAgeS",
+                            s_st.last_error[0] && s_st.last_error_us ? (double)((t - s_st.last_error_us) / 1000000LL) : -1);
     cJSON_AddStringToObject(root, "heatbitLastCommand", s_st.last_command);
     cJSON_AddNumberToObject(root, "heatbitLastCommandAgeS", s_st.last_command_us ? (double)((t - s_st.last_command_us) / 1000000LL) : -1);
     cJSON_AddNumberToObject(root, "heatbitLastSyncAgeS", s_st.last_sync_us ? (double)((t - s_st.last_sync_us) / 1000000LL) : -1);

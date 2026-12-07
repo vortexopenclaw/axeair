@@ -144,7 +144,7 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
       case 'not found': return `The Heatbit firmware on the unit${src} doesn't have them. Enter them by hand (docs/heatbit-app-link.md).`;
       case 'no stock image': return 'There is no Heatbit firmware copy on the unit. Enter the settings by hand (docs/heatbit-app-link.md).';
       case 'scanned before': return 'The Heatbit firmware on the unit was checked before. Use Detect from stock firmware to look again.';
-      case 'not needed': return 'Endpoints set.';
+      case 'not needed': return 'Already saved on the unit. Turn on Link on the Air page to use the app.';
       case undefined: case '': return '';
       default: return `Couldn't look yet: ${state}.`;
     }

@@ -47,9 +47,9 @@ import { BitairInfo, airQuality, chipLocked, formatRoomTemp, frequencyLimitLabel
           </a>
         }
         <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm shrink-0">
-          <span><span class="text-secondary">CO₂</span> {{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span>
+          <span title="Estimated CO₂ (eCO₂), not a true CO₂ sensor"><span class="text-secondary">eCO₂</span> {{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span>
           <span><span class="text-secondary">TVOC</span> {{ (info.airTVOC ?? -1) >= 0 ? (info.airTVOC | number:'1.2-2') + ' mg/m³' : '--' }}</span>
-          <span data-testid="summary-room"><span class="text-secondary">Room</span> {{ roomTemp }}
+          <span data-testid="summary-room" title="Sensor inside the unit: it reads warmer and drier than the room"><span class="text-secondary">Sensor</span> {{ roomTemp }}
             · {{ (info.roomHumidity ?? -1) >= 0 ? (info.roomHumidity | number:'1.0-0') + ' %' : '--' }}</span>
         </div>
         <div class="flex-1 min-w-0 lg:max-w-md lg:ml-auto">

@@ -1,0 +1,19 @@
+[
+  ["v2.15.4", true],
+  ["v2.16.0", true],
+  ["v2.15.4-air.6", true],
+  ["v2.15.4-air.6-1-g8f6e4f3d", true],
+  ["v2.15.4-air.6-dirty", true],
+  ["v10.0.12-rc1", true],
+  ["v2.16", false],
+  ["2.16.0", false],
+  ["vx.1.2", false],
+  ["V2.15.4", false],
+  ["v", false],
+  ["", false],
+  ["v2.15.4.1", false],
+  ["v2.15.4+build", false],
+  ["v2.15.4a", false],
+  ["v2.15.4_air.6", false],
+  ["v2.15.4.1-air.1", false]
+]

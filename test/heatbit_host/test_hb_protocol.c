@@ -639,6 +639,25 @@ static void test_off_interplay(void)
 
 /* Endpoint changes over the API: only right after plugging the unit in (any
  * LAN client can PATCH /api/system). */
+static void test_ws_quiet_frames(void)
+{
+    /* short non-JSON frames are heartbeats, JSON and longer text are not */
+    CHECK(hb_ws_frame_is_heartbeat("abc", 3));
+    CHECK(hb_ws_frame_is_heartbeat("\r\n", 2));
+    CHECK(hb_ws_frame_is_heartbeat("", 0));
+    CHECK(hb_ws_frame_is_heartbeat(NULL, 0));
+    CHECK(!hb_ws_frame_is_heartbeat(NULL, 3));
+    CHECK(!hb_ws_frame_is_heartbeat("{}", 2));
+    CHECK(!hb_ws_frame_is_heartbeat("a{b", 3));
+    CHECK(!hb_ws_frame_is_heartbeat("hello", 5));
+    CHECK(!hb_ws_frame_is_heartbeat("{\"cmd\":1}", 9));
+    /* a normal close is not an error, other codes and a missing code are */
+    CHECK(!hb_ws_close_is_error(true, 1000));
+    CHECK(hb_ws_close_is_error(true, 1001));
+    CHECK(hb_ws_close_is_error(true, 1011));
+    CHECK(hb_ws_close_is_error(false, 1000));
+}
+
 static void test_endpoint_change_policy(void)
 {
     const int64_t MIN = 60LL * 1000 * 1000;
@@ -680,6 +699,7 @@ int main(int argc, char **argv)
     test_backoff_and_fan();
     test_off_interplay();
     test_endpoint_change_policy();
+    test_ws_quiet_frames();
     printf("hb_protocol host tests: %d checks, %d failures\n", s_checks, s_failures);
     return s_failures == 0 ? 0 : 1;
 }

@@ -42,7 +42,8 @@ On the device (`main/bitair/bitair_ota.c`), both ways run through the same image
 
 1. The slot policy (below) is checked before the slot is erased.
 2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted with `?returnToStock=1` on an
-   upload, and never from a release.
+   upload, and never from a release. That upload writes the Heatbit image to the inactive slot, selects it, and
+   restarts into the Heatbit firmware right away. There is no way to only store a Heatbit copy without booting it.
 3. While writing, the firmware computes the SHA-256 and looks for the marker. A browser upload can send
    `X-Image-SHA256`. A release install always compares against its `SHA256SUMS`. A mismatch stops the update.
    ESP-IDF's own image validation runs at the end.
@@ -69,8 +70,8 @@ recovery.
    confirm replacing it. Factory keeps a Heatbit copy, so **Return to Heatbit firmware** still works afterwards.
    Later updates don't ask again.
 4. The device restarts into the new version on trial. Keep it powered and on Wi-Fi for 10 minutes. The Update page
-   shows the trial and then **committed**. If the new version crashes or can't reach Wi-Fi, the device returns to the
-   previous version by itself (see [Trial and rollback](#trial-and-rollback)).
+   shows the trial and then **committed**. If it hasn't committed 30 minutes after it starts, or it crashes 3 times,
+   the device returns to the previous version by itself (see [Trial and rollback](#trial-and-rollback)).
 
 Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image downloads and is written. A browser
 upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after the confirmation in step 3. Scripts and tools
@@ -130,13 +131,18 @@ to Heatbit firmware keeps working. After that first update both OTA slots hold A
 comes up again. Factory, NVS, the bootloader, and the partition table are never written. `esp_ota_*` can't write
 factory, and the target must be an OTA slot that isn't running.
 
+The **Installed Firmware** table on the Update page labels each slot **AxeAir** or **Heatbit stock**. **Used** is how
+much of the slot the firmware fills. On a Bitair, slots with Heatbit stock firmware have no **Activate** button. They
+link to Settings > Danger Zone > **Return to Heatbit firmware** instead, so there's one way to boot Heatbit firmware
+and it always shows the warnings first. `POST /api/system/boot` still accepts a stock slot for scripts.
+
 `GET /api/bitair/ota` shows every slot (kind, version, verified), the next OTA target, and the policy result.
 `/api/system/info` carries a cached summary: `otaTarget`, `otaTargetHoldsStock`, `otaTargetVersion`,
 `otaStockFallback`, `otaPolicy`, `stockSlot`, `stockVersion`.
 
 ## Return to Heatbit firmware
 
-Settings > Danger zone > **Return to Heatbit firmware**, or `POST /api/bitair/return-to-stock` with
+Settings > Danger Zone > **Return to Heatbit firmware**, or `POST /api/bitair/return-to-stock` with
 `{"confirm":"return-to-stock"}`.
 
 1. The firmware verifies the app slots and picks a Heatbit image: an OTA slot first (the newer copy), else factory.

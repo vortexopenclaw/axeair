@@ -1083,3 +1083,18 @@ const char *hb_app_fan_mode(const char *m)
     }
     return "auto";
 }
+
+bool hb_ws_frame_is_heartbeat(const char *buf, size_t len)
+{
+    if (len == 0) return true;
+    if (buf == NULL || len > HB_WS_HEARTBEAT_MAX_LEN) return false;
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] == '{') return false;
+    }
+    return true;
+}
+
+bool hb_ws_close_is_error(bool have_code, unsigned code)
+{
+    return !(have_code && code == 1000);
+}

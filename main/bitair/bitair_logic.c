@@ -541,9 +541,10 @@ bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, ui
     float f = mhz;
     uint16_t v = mv;
     if (q != NULL && (!(mhz > 0.0f) || mhz > (float)q->frequency_mhz)) {
-        // Above Quiet (or garbage): the whole Quiet point, its voltage too.
+        // Above Quiet (or garbage): Quiet's frequency, and its voltage only
+        // when that is lower. Recovery never raises the voltage.
         f = (float)q->frequency_mhz;
-        v = q->core_voltage_mv;
+        if (v > q->core_voltage_mv) v = q->core_voltage_mv;
     }
     if (out_mhz) *out_mhz = f;
     if (out_mv) *out_mv = v;
@@ -886,6 +887,14 @@ uint8_t bitair_off_fan_floor(uint8_t reg, const bitair_off_t *s, bool *raised)
     bool r = s != NULL && s->phase == BITAIR_OFF_COOLDOWN && reg < BITAIR_FAN_REG_SILENT;
     if (raised) *raised = r;
     return r ? BITAIR_FAN_REG_SILENT : cap_reg(reg);
+}
+
+uint8_t bitair_trip_fan_floor(uint8_t reg, bool tripped, const bitair_off_t *off, bool *raised)
+{
+    bool stopped = off != NULL && off->phase == BITAIR_OFF_STOPPED;
+    bool r = tripped && !stopped && reg < BITAIR_FAN_REG_AUTO;
+    if (raised) *raised = r;
+    return r ? BITAIR_FAN_REG_AUTO : reg;
 }
 
 // ---------------------------------------------------------------------------

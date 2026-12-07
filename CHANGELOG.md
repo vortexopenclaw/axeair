@@ -38,3 +38,53 @@ the section moves under the release's tag. Released versions and their notes are
   fault only after 10 failures in a row, and clears the fault once a write works again.
 - Docs: readme.md, docs/overclock-presets.md (new error-rate table on fan Light), docs/power-safety.md and
   docs/patch-layout.md describe the new values.
+
+### Clearer pages (from the December audit)
+
+- Settings: on a Bitair the upstream fan controls (Automatic Fan Control, Minimum Fan Speed, manual fan speed) are
+  gone, because the purifier fan has its own modes on the Air page. The **Temp target setpoint** stays, and it can
+  now be changed even after an overheat event. A line under it points to the Air page, and a line above Save says what
+  Save covers.
+- Settings: the active preset is highlighted, Custom shows as its own highlighted tile, and a line says presets apply
+  right away. "Core Power Limit" is now **Power Limit (AxeOS)**, with a tooltip: it compares AxeOS power (core plus
+  5 W), and whichever of it and the input current limit is reached first applies.
+- Dashboard: the Power card on a Bitair shows **Input (est.)** and the measured core power, scaled to the input
+  limit, and **Input Voltage** shows the 15 V input with a 15 V marker instead of the 5 V rail. The ASIC temperature
+  marker sits at the step-down limit (67 °C) instead of the fan target. Off on the dashboard strip asks first, because
+  it pauses mining.
+- Air page: the temperature and humidity are labelled **Sensor temp** and **Sensor humidity** with a note that the
+  sensor sits inside the warm unit. CO₂ is labelled **eCO₂ (estimated)**. "Purifier requests" is now **Front panel
+  request**, with a visible explanation. On phones the six fan modes form a 3 by 2 grid, and the Power and Chip lock
+  cards show one value per row. Charts keep a minimum range and are lightly smoothed.
+- Pool page: a notice when the Heatbit app link manages the primary pool.
+- Update page: Heatbit stock slots are labelled and link to Return to Heatbit firmware (with its warnings) instead of
+  a plain Activate button. "Space" is now "Used". The release notes no longer repeat the title, and "this repository"
+  names the repository. The update safety card gives the real trial timing.
+- Heatbit app link: a normal close by the server (code 1000) isn't shown as an error, the last error shows its age,
+  and the backend's short heartbeat frames are logged at debug level instead of as warnings.
+- Browser tabs and the top bar say AxeAir. `/api/system/asic` and Swarm show the model as **Bitair** with its own
+  colour.
+- The log keeps more than 30 minutes: per-nonce ASIC result lines and full stratum messages are no longer logged at
+  info level on a Bitair.
+
+### Safety fixes
+
+- The power limiter's sustained cap now lowers the voltage along the measured curve, like the thermal step-down.
+- Overheat recovery never raises the voltage. A setting below Quiet's 1175 mV keeps its voltage.
+- After a sensor fallback, the hard trip checks every reading during the 30 s wait.
+- Clearing a trip that hasn't latched keeps the trip count, so repeated clears can't keep the latch from engaging.
+- After purifier Off has stopped mining and cooled down, a held power trip no longer keeps the fan at Medium.
+- A stalled client can't hold the web server in a POST to `/api/bitair/*` any more.
+- The browser's AxeAir version check now uses exactly the firmware's rule, with shared test cases.
+
+### Docs and repository
+
+- Rollback timing everywhere: permanent after 10 minutes with Wi-Fi and the web UI up, back to the previous version
+  if that hasn't happened in 30 minutes or after 3 crashes.
+- Browser install guide: an NVS check, the factory-slot path (`otadata-select-ota0.bin`, checked to equal the
+  `make_otadata.py` output), where the internal USB port is, help when the unit doesn't show up on Wi-Fi, coming back
+  to AxeAir after Return to Heatbit firmware, and a warning that a USB install replaces the Heatbit copy in that slot.
+- README: the source archive for `make_otadata.py`, `py` on Windows, esptool 4.x command names, Windows hash commands,
+  PORT examples, and one statement about how accurate the power estimate is.
+- New SECURITY.md for AxeAir with private vulnerability reporting, and the upstream form for inherited AxeOS code.
+- Removed the dead Discussions links and the issue template config (Issues are off).

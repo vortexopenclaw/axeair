@@ -593,6 +593,7 @@ private isIpAddress(value: string): boolean {
       if (data.boardVersion[0] == "4") return "Supra";
       if (data.boardVersion[0] == "6") return "Gamma";
       if (data.boardVersion[0] == "8") return "GammaTurbo";
+      if (data.boardVersion == "bitair") return "Bitair";
     }
     return 'Other';
   }
@@ -605,6 +606,7 @@ private isIpAddress(value: string): boolean {
       case 'UltraHex':   return 'orange';
       case 'Gamma':      return 'green';
       case 'GammaTurbo': return 'cyan';
+      case 'Bitair':     return 'teal';
       default:           return 'gray';
     }
   }

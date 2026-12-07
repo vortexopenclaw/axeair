@@ -57,6 +57,20 @@ describe('AirComponent', () => {
     expect(el.querySelector('[data-testid="purifier-off-status"]')).toBeNull();
   });
 
+  it('labels the sensor values as inside the unit and CO2 as an estimate', () => {
+    setup({ ...BITAIR, heatbitLink: 1, heatbitConfigured: 1, heatbitConnected: 1,
+            heatbitLastError: 'WS read error, reconnecting', heatbitLastErrorAgeS: 7200 });
+    http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="sensor-note"]')?.textContent).toContain('inside the unit');
+    expect(el.querySelector('[data-testid="co2-card"]')?.textContent).toContain('eCO₂ (estimated)');
+    expect(el.querySelector('[data-testid="front-panel-request"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="front-panel-note"]')?.textContent).toContain('Front panel request');
+    const err = el.querySelector('[data-testid="heatbit-last-error"]')?.textContent ?? '';
+    expect(err).toContain('Earlier error');
+    expect(err).toContain('2 h ago');
+  });
+
   it('shows the purifier Off pause on the Air page', () => {
     setup({ ...BITAIR, purifierFanMode: 'off', purifierOffState: 'cooldown', purifierOffPaused: 1, fanOverride: 'off-cooldown' });
     http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
@@ -176,4 +190,30 @@ describe('BitairSummaryComponent', () => {
     expect(el.querySelector('[data-testid="summary-room"]')?.textContent).toContain('70.7 °F');
     expect(el.querySelector('[data-testid="summary-room"]')?.textContent).not.toContain('°C');
   });
+
+  it('asks before Off on the dashboard strip, because Off pauses mining', () => {
+    TestBed.configureTestingModule({
+      imports: [BitairSummaryComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+    });
+    const fixture = TestBed.createComponent(BitairSummaryComponent);
+    const http = TestBed.inject(HttpTestingController);
+    fixture.componentInstance.info = { ...BITAIR } as any;
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    (el.querySelector('[data-testid="fan-mode-off"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="compact-off-confirm"]')?.textContent).toContain('Off pauses mining');
+    http.expectNone(() => true);
+    (el.querySelector('[data-testid="compact-off-yes"]') as HTMLButtonElement).click();
+    const req = http.expectOne(r => r.method === 'PATCH');
+    expect(req.request.body).toEqual({ purifierFanMode: 'off' });
+    req.flush({});
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="compact-off-confirm"]')).toBeNull();
+    // Light is sent at once.
+    (el.querySelector('[data-testid="fan-mode-silent"]') as HTMLButtonElement).click();
+    http.expectOne(r => r.method === 'PATCH' && r.body.purifierFanMode === 'silent').flush({});
+  });
+
 });

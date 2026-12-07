@@ -15,6 +15,7 @@ CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 $SAN"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$HERE/test_bitair_logic.c" -lm -o "$OUT"
 "$OUT"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
+   -DVERSION_VECTORS="\"$ROOT/main/http_server/axe-os/src/app/bitair/version-looks-ours.vectors.json\"" \
    "$ROOT/main/bitair/bitair_ota_logic.c" "$HERE/test_bitair_power_ota.c" -lm -o "${OUT}_power_ota"
 "${OUT}_power_ota"
 cc $CFLAGS -I"$ROOT/main/bitair" "$ROOT/main/bitair/bitair_lock_logic.c" "$HERE/test_bitair_lock.c" -o "${OUT}_lock"

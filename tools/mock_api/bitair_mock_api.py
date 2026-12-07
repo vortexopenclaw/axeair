@@ -80,7 +80,7 @@ def bitair_info(heatbit_on, configured):
         "heatbitWorkMode": "heater", "heatbitPower": 1, "heatbitIdentity": 1,
         "heatbitConfigured": 1 if configured else 0, "heatbitMqttConfigured": 1 if configured else 0,
         "heatbitConnected": 1 if heatbit_on else 0, "heatbitMqttConnected": 1 if heatbit_on else 0,
-        "heatbitStatus": "connected" if heatbit_on else "disabled", "heatbitLastError": "",
+        "heatbitStatus": "connected" if heatbit_on else "disabled", "heatbitLastError": "", "heatbitLastErrorAgeS": -1,
         "heatbitLastCommand": "fan_mode=auto -> ok" if heatbit_on else "",
         "heatbitLastCommandAgeS": 125 if heatbit_on else -1, "heatbitLastSyncAgeS": 12 if heatbit_on else -1,
         "heatbitConfigInfoHttp": 200 if heatbit_on else 0, "heatbitUpdateInfoHttp": 200 if heatbit_on else 0,
@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
                 info.update(power_fields(info))
             return self.send_json(info)
         if path == "/api/system/asic":
-            asic = {"ASICModel": "BM1370", "deviceModel": "Gamma", "swarmColor": "blue", "asicCount": 1, "hashDomains": 4}
+            asic = {"ASICModel": "BM1370", "deviceModel": "Bitair", "swarmColor": "teal", "asicCount": 1, "hashDomains": 4}
             if st.bitair:
                 # Bitair lists (bitair_logic.h BITAIR_FREQUENCY_OPTIONS / BITAIR_VOLTAGE_OPTIONS)
                 asic.update({"defaultFrequency": 600, "frequencyOptions": [400, 450, 500, 525, 550, 575, 600, 625, 650, 675],

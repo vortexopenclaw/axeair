@@ -28,6 +28,13 @@ interface IPoolDropdownOption {
   label: string;
 }
 
+// Bitair with the Heatbit app link on and "Use the pool chosen in the app"
+// ticked: the app's pool replaces the primary pool whenever they differ.
+export function appManagesPrimaryPool(info: unknown): boolean {
+  const i = info as { boardVersion?: string; heatbitLink?: number; heatbitPoolSync?: number } | null;
+  return !!i && i.boardVersion === 'bitair' && i.heatbitLink === 1 && i.heatbitPoolSync === 1;
+}
+
 @Component({
     selector: 'app-pool',
     templateUrl: './pool.component.html',
@@ -64,6 +71,8 @@ export class PoolComponent implements OnInit {
   ];
 
   public asicModel: string = '';
+  // Bitair: the Heatbit app link can own the primary pool (heatbitPoolSync).
+  public appManagesPool = false;
 
   @Input() uri = '';
 
@@ -80,6 +89,7 @@ export class PoolComponent implements OnInit {
       .pipe(first(), this.loadingService.lockUIUntilComplete())
       .subscribe(info => {
         this.asicModel = info.ASICModel || '';
+        this.appManagesPool = appManagesPrimaryPool(info);
 
         const poolsList = [...(info.pools || [])];
         

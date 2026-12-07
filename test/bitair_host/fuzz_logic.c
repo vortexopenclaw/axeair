@@ -579,7 +579,9 @@ static void test_ramp_and_recovery(void)
             CHECK(ch == (of != (float)f || ov != v), "change flag");
             CHECK(ov >= 1000 || ov == v, "recovery voltage below the regulator minimum");
             if (ov > v) raised_mv++;
-            if (f > 525) CHECK(of == 525.0f && ov == BITAIR_LIM_TRIP_MV, "above Quiet must give the Quiet point");
+            CHECK(ov <= v, "overheat recovery raised the voltage %d -> %u", v, ov);
+            if (f > 525) CHECK(of == 525.0f && ov == (v < BITAIR_LIM_TRIP_MV ? v : BITAIR_LIM_TRIP_MV),
+                               "above Quiet must give Quiet's frequency and at most its voltage");
         }
     }
     long power_up = 0, in_range_raised = 0;
@@ -599,9 +601,9 @@ static void test_ramp_and_recovery(void)
             }
         }
     }
-    printf("  NOTE overheat recovery over the accepted range (400-800 MHz, 1000-1400 mV): %ld settings get a HIGHER voltage "
-           "(header says \"never raises either value\"); in %ld of them the model core power rises, worst %d MHz / %d mV -> 525 / 1175: +%.0f %%\n",
-           in_range_raised, power_up, wf, wv, (worst_gain - 1.0f) * 100.0f);
+    CHECK(in_range_raised == 0, "overheat recovery raised the voltage for %ld settings", in_range_raised);
+    CHECK(power_up == 0, "overheat recovery raised the model core power for %ld settings (worst %d MHz / %d mV, +%.0f %%)",
+          power_up, wf, wv, (worst_gain - 1.0f) * 100.0f);
     (void)raised_mv;
     (void)total;
 

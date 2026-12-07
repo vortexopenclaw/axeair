@@ -41,10 +41,11 @@ builds refuse the update.
 | `NOTICE` | title line and the earlier working name |
 | `TRADEMARKS.md`, `CONTRIBUTING.md` | first sentence |
 | `MAINTAINING.md` | first release tag message, repository setup |
-| `docs/*.md` | updates.md, power-safety.md, naming.md |
+| `docs/*.md` | updates.md, power-safety.md, naming.md, chip-lock.md, web-install.md (search all docs for `AxeAir` before a rename) |
+| Web UI | browser tab title (`TITLE_PREFIX` in `app-routing.module.ts`, `index.html`) and the name next to the logo (`layout/app.topbar.component.html`) |
 | `.github/workflows/build.yml` | source archive name `axeair-<tag>-source.tar.gz`, release notes line |
 | `.github/workflows/upstream-sync.yml` | release tag message |
-| `.github/ISSUE_TEMPLATE/config.yml` | Discussions link (`vortexopenclaw/axeair`) |
+| `SECURITY.md` | project name and the private vulnerability reporting link (`vortexopenclaw/axeair`) |
 
 ## Deliberately unchanged
 

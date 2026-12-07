@@ -17,8 +17,10 @@ import { BitairApiService } from './bitair-api.service';
 import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weatherIcon, weatherText } from './open-meteo.service';
 import {
   AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
-  airQuality, celsiusTo, chipLockLabel, chipLocked, chipNvsLabel, formatRoomTemp, frequencyLimitLabel, isBitair, limiterAlert, limiterLabel, usAqiCategory
+  airQuality, ageLabel, celsiusTo, chartSpan, chipLockLabel, chipLocked, chipNvsLabel, formatRoomTemp, frequencyLimitLabel, isBitair,
+  limiterAlert, limiterLabel, smoothSeries, usAqiCategory
 } from './bitair.models';
+import { TooltipDirective } from '../directives/tooltip.directive';
 
 // US EPA breakpoints (2024) for the outdoor particulate bars.
 const PM25_SCALE: RatingScale = {
@@ -48,7 +50,7 @@ const HISTORY_REFRESH_MS = 2 * 60 * 1000;
   standalone: true,
   imports: [
     CommonModule, FormsModule, RouterModule, ProgressbarComponent, CheckboxComponent, AppChartComponent,
-    SegmentedComponent, RatingBarComponent, QualityPillComponent, PurifierControlComponent,
+    SegmentedComponent, RatingBarComponent, QualityPillComponent, PurifierControlComponent, TooltipDirective,
   ],
   templateUrl: './air.component.html',
   styles: [`
@@ -79,7 +81,7 @@ export class AirComponent implements OnInit, OnDestroy {
   public readonly tempUnits: SegmentOption[] = [{ value: 'c', label: '°C' }, { value: 'f', label: '°F' }];
   public readonly windUnits: SegmentOption[] = [{ value: 'kmh', label: 'km/h' }, { value: 'mph', label: 'mph' }];
   public readonly historyOptions: SegmentOption[] = [
-    { value: 'co2', label: 'CO₂' }, { value: 'tvoc', label: 'TVOC' }, { value: 'room', label: 'Room' }, { value: 'fan', label: 'Fan' },
+    { value: 'co2', label: 'eCO₂' }, { value: 'tvoc', label: 'TVOC' }, { value: 'room', label: 'Sensor' }, { value: 'fan', label: 'Fan' },
   ];
 
   public readonly QUALITY_COLOR = QUALITY_COLOR;
@@ -207,33 +209,46 @@ export class AirComponent implements OnInit, OnDestroy {
     const end = Date.now() - (h.lastAgeS ?? 0) * 1000;
     const labels = Array.from({ length: h.count }, (_, i) => end - (h.count - 1 - i) * h.intervalS * 1000);
     const unitF = this.latest?.unitTemp === 'f';
-    const line = (label: string, data: (number | null)[] | undefined, color: string, axis: 'y' | 'y2', fill: boolean) => ({
-      type: 'line', label, data: data ?? [], borderColor: color, backgroundColor: `color-mix(in srgb, ${color}, transparent 81%)`,
-      fill, tension: 0, pointRadius: 0, pointHoverRadius: 4, borderWidth: 1, yAxisID: axis, spanGaps: false,
+    // Light smoothing (3-point average, 6 min) so sensor noise doesn't look
+    // like swings. The fan series is shown as it is.
+    const line = (label: string, data: (number | null)[] | undefined, color: string, axis: 'y' | 'y2', fill: boolean, smooth = true) => ({
+      type: 'line', label, data: smooth ? smoothSeries(data ?? [], 3) : (data ?? []), borderColor: color,
+      backgroundColor: `color-mix(in srgb, ${color}, transparent 81%)`,
+      fill, tension: 0.3, pointRadius: 0, pointHoverRadius: 4, borderWidth: 1.5, yAxisID: axis, spanGaps: false,
     });
     let datasets: any[];
     let yTitle = '';
     let y2Title = '';
+    // Minimum axis spans: a stable reading stays a flat line, not a big swing.
+    let yRange: { min?: number; max?: number; suggestedMin?: number; suggestedMax?: number } = {};
+    let y2Range: { suggestedMin?: number; suggestedMax?: number } = {};
     switch (this.historySeries) {
       case 'tvoc':
         datasets = [line('TVOC (mg/m³)', h.tvoc, primary, 'y', true)];
         yTitle = 'mg/m³';
+        yRange = { min: 0, suggestedMax: 0.6 };
         break;
-      case 'room':
+      case 'room': {
+        const temps = (h.temp ?? []).map(v => celsiusTo(this.latest?.unitTemp, v));
         datasets = [
-          line(unitF ? 'Temperature (°F)' : 'Temperature (°C)', (h.temp ?? []).map(v => celsiusTo(this.latest?.unitTemp, v)), primary, 'y', false),
-          line('Humidity (%)', h.rh, secondary, 'y2', false),
+          line(unitF ? 'Sensor temp (°F)' : 'Sensor temp (°C)', temps, primary, 'y', false),
+          line('Sensor humidity (%)', h.rh, secondary, 'y2', false),
         ];
         yTitle = unitF ? '°F' : '°C';
         y2Title = '%';
+        yRange = chartSpan(temps, unitF ? 10 : 6);
+        y2Range = chartSpan(h.rh ?? [], 20);
         break;
+      }
       case 'fan':
-        datasets = [line('Fan (%)', h.fan, primary, 'y', true)];
+        datasets = [line('Fan (%)', h.fan, primary, 'y', true, false)];
         yTitle = '%';
+        yRange = { min: 0, max: 100 };
         break;
       default:
-        datasets = [line('CO₂ (ppm)', h.co2, primary, 'y', true)];
+        datasets = [line('eCO₂ (ppm)', h.co2, primary, 'y', true)];
         yTitle = 'ppm';
+        yRange = { suggestedMin: 400, suggestedMax: 1000 };
     }
     this.chartData = { labels, datasets };
     this.chartOptions = {
@@ -249,9 +264,9 @@ export class AirComponent implements OnInit, OnDestroy {
           ticks: { color: secondary, maxTicksLimit: 8 },
           grid: { color: border },
         },
-        y: { ticks: { color: primary }, grid: { color: border }, title: { display: !!yTitle, text: yTitle, color: secondary } },
+        y: { ...yRange, ticks: { color: primary }, grid: { color: border }, title: { display: !!yTitle, text: yTitle, color: secondary } },
         y2: {
-          display: !!y2Title, position: 'right', ticks: { color: secondary }, grid: { drawOnChartArea: false },
+          ...y2Range, display: !!y2Title, position: 'right', ticks: { color: secondary }, grid: { drawOnChartArea: false },
           title: { display: !!y2Title, text: y2Title, color: secondary },
         },
       },
@@ -259,6 +274,10 @@ export class AirComponent implements OnInit, OnDestroy {
   }
 
   // ---- Heatbit app ----
+  errorAge(s?: number): string {
+    return ageLabel(s);
+  }
+
   heatbitStatusLabel(info: BitairInfo): string {
     if (info.heatbitLink !== 1) return info.heatbitConfigured === 1 ? 'Off' : 'Not set up';
     if (info.heatbitConnected === 1) return 'Connected';

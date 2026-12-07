@@ -70,10 +70,10 @@ All upstream and Bitair safety rules stay on with every preset:
 - The fan never drops below Light while the ASIC is powered.
 - At 65 °C ASIC temperature the fan is forced to Turbo (released below 62 °C).
 - If the ASIC temperature is unknown while hashing, the fan is forced to Turbo.
-- Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts on the Quiet preset
-  (525 MHz / 1175 mV) instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip and,
-  after a second event, go below the regulator's 1.0 V minimum. If you were already at Quiet or lower, your setting
-  stays as it is.
+- Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts at Quiet's 525 MHz
+  with at most Quiet's 1175 mV, instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip
+  and, after a second event, go below the regulator's 1.0 V minimum. It never raises your voltage: a lower voltage is
+  kept, and the setting is then Custom. If you were already at 525 MHz or lower, your setting stays as it is.
 - Frequency and core voltage only accept 400 to 800 MHz and 1000 to 1400 mV on a Bitair. Anything else is refused.
   The manual dropdowns offer a smaller, tested list (see above).
 - The fan output stays capped at the hardware maximum (register 0x2F, about 75 % PWM).
@@ -83,7 +83,7 @@ All upstream and Bitair safety rules stay on with every preset:
 
 ## Automatic step-down
 
-With **Automatic step-down** on (default), the firmware lowers the frequency in small steps instead of dropping a
+With **Auto Step-down** on (default), the firmware lowers the frequency in small steps instead of dropping a
 whole preset. It works the same for presets and for manual (Custom) settings, and it never changes your saved
 setting: it is a runtime cap, like the input power limiter.
 
@@ -97,17 +97,18 @@ setting: it is a runtime cap, like the input power limiter.
 - **Floor.** It stops at 400 MHz. If the chip is still too hot there, the upstream overheat protection (chip 75 °C,
   regulator 105 °C) is the last resort, as before.
 - **Recover.** After 5 minutes with the chip below the limit minus 5 °C (62 °C by default), the regulator below
-  75 °C and core power more than 1 W under the core power limit, it goes back up 25 MHz, then again every 5 minutes,
+  75 °C and AxeOS power more than 1 W under the **Power Limit (AxeOS)**, it goes back up 25 MHz, then again every 5 minutes,
   until it reaches your setting. Between 62 and 67 °C it holds, so it does not bounce between two steps.
-- **Core power.** Core power above the **core power limit** (default 28 W, settable from 15 to 30 W) is handled by
-  the input power limiter, which also steps 25 MHz at a time (see [power-safety.md](power-safety.md)). The frequency
-  that runs is the lowest of both caps.
+- **AxeOS power.** Power above the **Power Limit (AxeOS)** (default 28 W, settable from 15 to 30 W) is handled by
+  the input power limiter, which also steps 25 MHz at a time (see [power-safety.md](power-safety.md)). This limit
+  compares AxeOS power, the measured core power plus 5 W, so 28 W means about 23 W of core power. The frequency that
+  runs is the lowest of both caps.
 
 The dashboard, the Air page and Settings show it as **Limited to 625 MHz (chip temp)**. A reboot clears the cap.
 Invalid temperature readings (for example while the ASIC is unpowered) are ignored. While mining is paused the cap is
 kept and the timers restart when mining resumes.
 
-**Chip temp limit** (`ocChipLimitC`) can only be lowered: 45 to 67 °C, default 67 °C. Lower it if you want the unit to
+**Chip Temp Limit** (`ocChipLimitC`) can only be lowered: 45 to 67 °C, default 67 °C. Lower it if you want the unit to
 run cooler or quieter at the cost of hashrate, or to test the step-down without real overheating.
 
 ## API
@@ -117,7 +118,7 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 | `ocPreset` | PATCH `/api/system`, info | selected preset: `quiet`, `stock`, `performance`, `max`, or `custom` |
 | `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec |
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
-| `ocPowerLimit` | PATCH, info | core power limit in W for the step-down (15 to 30) |
+| `ocPowerLimit` | PATCH, info | Power Limit (AxeOS) in W, compared with AxeOS power (measured core power plus 5 W), 15 to 30 |
 | `ocAutoStepDown` | PATCH, info | 1 = step-down on (default) |
 | `ocChipLimitC` | PATCH, info | chip temperature where the step-down starts, 45 to 67 °C (default 67, lower only) |
 | `ocChipRecoverC`, `ocVrLimitC` | info | recovery chip temperature (limit - 5 °C) and the regulator limit (80 °C) |
@@ -209,5 +210,4 @@ setup in [power-safety.md](power-safety.md#wall-power-measurements).
   48.0, 50.2 and 53.0 °C at the regulator. That is 3 to 7 °C cooler at the regulator than with the case open.
 - Up to air.6 Performance kept a Medium minimum fan, because at 650 MHz / 1200 mV on Light the temperatures were
   still rising after 3 minutes. The 10-minute runs above show they settle at 49 °C at the chip, so air.7 dropped it.
-- Two more readings (Max on Turbo again, and the idle draw with mining paused and the fan off) are being measured. See
-  the placeholder rows in [power-safety.md](power-safety.md#wall-power-measurements).
+- Max on Turbo measured again at 30.5 W. With mining paused and the fan off the whole unit drew 1.57 W.

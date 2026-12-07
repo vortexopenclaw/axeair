@@ -528,7 +528,9 @@ static void test_ramp_and_order(void)
     // Overheat recovery: Quiet, never upstream's -100 MHz / -100 mV.
     float f;
     uint16_t mv;
-    CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1175);
+    // never raises the voltage: a lower one is kept
+    CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1150);
+    CHECK(bitair_overheat_recovery_setting(650, 1100, &f, &mv) && f == 525.0f && mv == 1100);
     CHECK(bitair_overheat_recovery_setting(675, 1225, &f, &mv) && f == 525.0f && mv == 1175);
     CHECK(bitair_overheat_recovery_setting(600, 1200, &f, &mv) && f == 525.0f && mv == 1175);
     // a second event at Quiet changes nothing (upstream: 425 MHz / 1050 mV, then 950 mV)
@@ -1252,6 +1254,18 @@ static void test_off_pause_ownership(void)
     s.phase = BITAIR_OFF_STOPPED;
     CHECK(bitair_off_fan_floor(0, &s, &raised) == 0 && !raised);
     CHECK(bitair_off_fan_floor(0, NULL, &raised) == 0 && !raised);
+
+    // Power trip fan floor: Medium while a trip holds, except once Off has
+    // stopped mining and cooled down (the chip is off, Off means fan off).
+    bitair_off_init(&s);
+    CHECK(bitair_trip_fan_floor(0, true, &s, &raised) == BITAIR_FAN_REG_AUTO && raised);
+    CHECK(bitair_trip_fan_floor(BITAIR_FAN_REG_SILENT, true, NULL, &raised) == BITAIR_FAN_REG_AUTO && raised);
+    CHECK(bitair_trip_fan_floor(BITAIR_FAN_REG_MAX, true, &s, &raised) == BITAIR_FAN_REG_MAX && !raised);
+    CHECK(bitair_trip_fan_floor(0, false, &s, &raised) == 0 && !raised);
+    s.phase = BITAIR_OFF_COOLDOWN;
+    CHECK(bitair_trip_fan_floor(BITAIR_FAN_REG_SILENT, true, &s, &raised) == BITAIR_FAN_REG_AUTO && raised);
+    s.phase = BITAIR_OFF_STOPPED;
+    CHECK(bitair_trip_fan_floor(0, true, &s, &raised) == 0 && !raised);
 }
 
 int main(void)

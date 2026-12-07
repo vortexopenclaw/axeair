@@ -31,15 +31,18 @@
               <div class="text-secondary text-sm">{{ QUALITY_TEXT[q] }}</div>
             </div>
           </div>
-          <div class="flex gap-6 shrink-0">
-            <div>
-              <div class="text-secondary text-sm">Temperature</div>
-              <div class="text-xl font-medium">{{ roomTemp(info) }}</div>
+          <div class="shrink-0">
+            <div class="flex gap-6">
+              <div>
+                <div class="text-secondary text-sm">Sensor temp</div>
+                <div class="text-xl font-medium" data-testid="sensor-temp">{{ roomTemp(info) }}</div>
+              </div>
+              <div>
+                <div class="text-secondary text-sm">Sensor humidity</div>
+                <div class="text-xl font-medium">{{ (info.roomHumidity ?? -1) >= 0 ? (info.roomHumidity | number:'1.0-0') + ' %' : '--' }}</div>
+              </div>
             </div>
-            <div>
-              <div class="text-secondary text-sm">Humidity</div>
-              <div class="text-xl font-medium">{{ (info.roomHumidity ?? -1) >= 0 ? (info.roomHumidity | number:'1.0-0') + ' %' : '--' }}</div>
-            </div>
+            <div class="text-xs text-secondary mt-1" data-testid="sensor-note">Measured inside the unit, which warms the sensor. The room is usually cooler, with higher humidity.</div>
           </div>
         </div>
       </div>
@@ -47,7 +50,8 @@
       <!-- Pollutants -->
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-4">
         <div class="card" data-testid="co2-card">
-          <h6 class="flex justify-between mb-1">CO₂<span>{{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span></h6>
+          <h6 class="flex justify-between mb-1"><span appTooltip="The sensor estimates CO₂ from the gases it measures. It isn't a true CO₂ (NDIR) sensor."
+                tooltipPosition="top" [tooltipToggle]="true">eCO₂ (estimated) <i class="pi pi-info-circle text-xs text-secondary"></i></span><span>{{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span></h6>
           <app-rating-bar [scale]="CO2_SCALE" [value]="info.airCO2" />
           <div class="flex justify-between text-xs text-secondary mt-2"><span>600</span><span>1000</span><span>1500</span><span>ppm</span></div>
         </div>
@@ -135,13 +139,13 @@
             See <a routerLink="/settings" class="text-primary">Settings</a>.
           </div>
         }
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm">
-          <div class="flex justify-between gap-2"><span class="text-secondary">Input (est.)</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm" data-testid="air-power-grid">
+          <div class="flex justify-between gap-2"><span class="text-secondary">Input current (est.)</span>
             <span data-testid="air-input">{{ (info.inputCurrentEstimate ?? -1) >= 0 ? (info.inputCurrentEstimate | number:'1.2-2') + ' A' : '--' }}
               / {{ (info.inputCurrentLimit ?? 0) | number:'1.2-2' }} A</span></div>
-          <div class="flex justify-between gap-2"><span class="text-secondary">Input power (est.)</span>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Input (est.)</span>
             <span>{{ (info.inputPowerEstimate ?? -1) >= 0 ? (info.inputPowerEstimate | number:'1.1-1') + ' W' : '--' }}</span></div>
-          <div class="flex justify-between gap-2"><span class="text-secondary">Core</span>
+          <div class="flex justify-between gap-2"><span class="text-secondary">Core (measured)</span>
             <span>{{ (info.corePowerMeasured ?? -1) >= 0 ? (info.corePowerMeasured | number:'1.1-1') + ' W' : '--' }}</span></div>
           <div class="flex justify-between gap-2"><span class="text-secondary">Frequency</span>
             <span data-testid="air-frequency">{{ info.frequencyEffective ?? info.frequency }} MHz</span></div>
@@ -184,7 +188,10 @@
               <div class="md:col-span-3 text-yellow-500">Mining paused from the app ({{ info.heatbitPower === 0 ? 'unit off' : 'air purifier mode' }})</div>
             }
             @if (info.heatbitLastError) {
-              <div class="md:col-span-3 text-secondary">Last error: {{ info.heatbitLastError }}</div>
+              <div class="md:col-span-3" data-testid="heatbit-last-error"
+                   [ngClass]="info.heatbitConnected === 1 ? 'text-secondary' : 'text-yellow-500'">
+                {{ info.heatbitConnected === 1 ? 'Earlier error' : 'Last error' }}@if (errorAge(info.heatbitLastErrorAgeS)) { ({{ errorAge(info.heatbitLastErrorAgeS) }})}: {{ info.heatbitLastError }}
+              </div>
             }
             @if (info.heatbitRestartRequired === 1) {
               <div class="md:col-span-3 text-yellow-500">Restart to apply the pool from the app</div>
@@ -200,7 +207,7 @@
           <h4 class="font-medium m-0 mr-auto">Chip lock</h4>
           <span class="status-pill" data-testid="chip-lock-state" [ngClass]="chipLocked(info) ? 'bad' : info.chipLockState ? 'ok' : ''">{{ chipLockLabel(info) }}</span>
         </div>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm">
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1 text-sm" data-testid="chip-lock-grid">
           <div class="flex justify-between gap-2"><span class="text-secondary">Secure Boot</span>
             <span data-testid="chip-secure-boot">{{ info.chipSecureBoot === 1 ? 'On' : info.chipSecureBoot === 0 ? 'Off' : '--' }}</span></div>
           <div class="flex justify-between gap-2"><span class="text-secondary">Flash Encryption</span>

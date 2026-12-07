@@ -1,8 +1,13 @@
 # Air page
 
 Bitair only. The **Air** entry appears in the AxeOS menu when the board version is `bitair`. The dashboard also gets a
-compact strip above the regular widgets with the air status, CO₂, TVOC, room temperature and humidity, the four main
-fan modes, and a link to the Air page.
+compact strip above the regular widgets with the air status, eCO₂, TVOC, the sensor temperature and humidity, the
+four main fan modes, and a link to the Air page. Off on the strip asks once before it pauses mining.
+
+On a Bitair the dashboard's Power card shows **Input (est.)**, the estimated power from the 15 V input that the fuse
+limiter watches, with the measured core power below it. **Input Voltage** is the 15 V input (VBUS) with a 15 V marker.
+The ASIC temperature bar marks the Auto Step-down limit (67 °C unless you lowered it). Settings shows only the **Temp
+target setpoint** of the upstream fan controls, because the purifier fan is set on this page.
 
 ## Why a separate page
 
@@ -10,6 +15,8 @@ The AxeOS dashboard is a grid of mining widgets that users rearrange, and the la
 Putting the full purifier controls into that grid would mean a board-specific widget inside upstream's layout code,
 which conflicts with upstream changes and crowds the mining view. So the dashboard keeps one compact strip for the
 everyday action (fan mode), and the Air page holds the rest, like AxeOS's Pool, Network, and Settings pages.
+
+The page has two tabs at the top: **Indoor** (everything below, up to Outdoor) and **Outdoor**.
 
 ## Indoor
 
@@ -22,16 +29,26 @@ everyday action (fan mode), and the Air page holds the rest, like AxeOS's Pool, 
   | Fair | TVOC above 0.6 mg/m³ or CO₂ above 1000 ppm |
   | Moderate | everything else |
 
-- **CO₂, TVOC, and formaldehyde** with rating bars.
-- **Room temperature and humidity** from the AHT20 sensor. The temperature follows the °C/°F setting.
+- **eCO₂ (estimated), TVOC, and formaldehyde** with rating bars. The gas sensor (TPM300A) estimates CO₂ from the
+  gases it measures. It isn't a true CO₂ (NDIR) sensor, so it stays close to 400 ppm in most rooms.
+- **Sensor temp and Sensor humidity** from the AHT20. The sensor sits inside the unit, which warms it, so it reads
+  warmer than the room (about 6 °C, 11 °F, on our unit) and its humidity reads lower. There's no correction for this
+  yet. The temperature follows the °C/°F setting.
 - **Purifier**: fan mode (Off, Light, Medium, Turbo, Manual, Temp target), manual speed (0 to 75 %, the hardware
-  maximum), status tiles (fan output, the mode the purifier's own controls request, safety override, and VBUS
-  voltage), display LED brightness, and night mode (LED off). Off pauses mining, see [Off](#off).
+  maximum), status tiles (fan output, **Front panel request**, safety override, and VBUS voltage), display LED
+  brightness, and night mode (LED off). Off pauses mining, see [Off](#off). **Front panel request** is what the
+  purifier's own buttons last asked for. AxeAir follows a button press when it happens, so the fan mode can differ
+  from it after a change here or in the app. The Temp target setpoint is in Settings, next to the frequency and
+  voltage.
 - **HEPA filter** life estimate (below).
-- **Last 24 hours** charts: CO₂, TVOC, room temperature and humidity, and fan speed, as 2-minute averages kept in RAM.
-  They start empty after a restart.
-- **Heatbit app** section: link toggle, status, and last command. It stays collapsed while the link is off. See
-  [heatbit-app-link.md](heatbit-app-link.md).
+- **Last 24 hours** charts: eCO₂, TVOC, sensor temperature and humidity, and fan speed, as 2-minute averages kept in
+  RAM, lightly smoothed, with a minimum axis range so steady readings stay flat. They start empty after a restart.
+- **Power** card: the input current and power estimate against the limit, the measured core power, the frequency that
+  runs, and the limiter state. A step-down shows why. See [power-safety.md](power-safety.md).
+- **Heatbit app** section: **Link** toggle, status, last command, the app's pool, and the last error with its age. A
+  normal close by the server isn't shown as an error. **Link** can't be ticked until the unit has the Heatbit server
+  settings, found in its Heatbit firmware copy or entered in Settings. See [heatbit-app-link.md](heatbit-app-link.md).
+- **Chip lock** card: Secure Boot, Flash Encryption, NVS key, and settings storage, read at boot.
 
 ## Off
 
@@ -60,7 +77,8 @@ itself. A pause from POST `/api/system/pause`, or the app's fan-only work mode, 
 Off, mining stays paused even if another pause is released. Pick a fan mode to resume.
 
 Safety rules still win during and after the cooldown: overheat protection and the 65 °C rule run the fan at Turbo,
-and an input power trip keeps it at Medium or more.
+and an input power trip keeps it at Medium or more until the cooldown is done. After that the chip is off, so the fan
+stops even while a trip is still held.
 
 When the local fan mode leaves Off after the app turned the unit off, the app link sets its power flag back to on, so
 the app doesn't keep mining paused. The app sees Off from AxeOS or the purifier buttons as fan mode `off`.

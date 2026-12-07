@@ -1,4 +1,4 @@
-import { airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, frequencyLimitLabel, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
+import { ageLabel, bitairChipLimitC, bitairDashboardPower, chartSpan, smoothSeries, airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, frequencyLimitLabel, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
 
 describe('bitair.models', () => {
   it('rates indoor air with the stock firmware thresholds', () => {
@@ -78,5 +78,34 @@ describe('bitair.models', () => {
     expect(frequencyLimitLabel({ frequencyLimitMhz: 625, frequencyLimitReason: 'none' } as any)).toBe('');
     expect(frequencyLimitLabel({} as any)).toBe('');
     expect(frequencyLimitLabel(null)).toBe('');
+  });
+
+  it('smooths chart series without filling gaps', () => {
+    expect(smoothSeries([1, 2, 3, 4, 5], 3)).toEqual([1.5, 2, 3, 4, 4.5]);
+    expect(smoothSeries([1, null, 3], 3)).toEqual([1, null, 3]);
+    expect(smoothSeries([], 3)).toEqual([]);
+  });
+
+  it('keeps a minimum chart span', () => {
+    expect(chartSpan([410, 422], 10)).toEqual({});
+    expect(chartSpan([79, 81], 10)).toEqual({ suggestedMin: 75, suggestedMax: 85 });
+    expect(chartSpan([null, null], 10)).toEqual({});
+  });
+
+  it('formats ages', () => {
+    expect(ageLabel(30)).toBe('30 s ago');
+    expect(ageLabel(600)).toBe('10 min ago');
+    expect(ageLabel(7200)).toBe('2 h ago');
+    expect(ageLabel(-1)).toBe('');
+    expect(ageLabel(undefined)).toBe('');
+  });
+
+  it('builds the Bitair dashboard power numbers', () => {
+    const p = bitairDashboardPower({ inputPowerEstimate: 22, corePowerMeasured: 15.7, inputCurrentLimit: 2,
+                                     inputEstimateVbus: 15, inputVoltageVbus: 14.97 } as any);
+    expect(p).toEqual({ inputW: 22, coreW: 15.7, limitW: 30, vbus: 14.97 });
+    expect(bitairDashboardPower(null)).toEqual({ inputW: -1, coreW: -1, limitW: 30, vbus: -1 });
+    expect(bitairChipLimitC({ ocChipLimitC: 60 } as any)).toBe(60);
+    expect(bitairChipLimitC({} as any)).toBe(67);
   });
 });

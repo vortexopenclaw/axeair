@@ -3,7 +3,7 @@
 AxeAir is provided **as is**. There is no support and no roadmap.
 
 - Issues and pull requests may never be read, answered, reviewed, or merged.
-- Questions go to [Discussions](../../discussions) if they are enabled. Nobody is obliged to answer.
+- Issues and Discussions are turned off. Security reports go through [SECURITY.md](SECURITY.md).
 - **Forks are encouraged.** If you need a change, fork the repository and change it. The GPL-3.0 license lets you do
   that, as long as you keep the license and notices and publish your source with your binaries.
 

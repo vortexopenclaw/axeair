@@ -72,7 +72,7 @@
               Release Notes
             </a>
             <app-modal #releaseNotesModal [headline]="latestRelease.name">
-              <div [innerHTML]="simpleMarkdownParser(latestRelease.body)"></div>
+              <div [innerHTML]="simpleMarkdownParser(releaseNotes(latestRelease))"></div>
             </app-modal>
           }
         }
@@ -155,8 +155,9 @@
         } @else if (ti?.otaTrialState === 'not-booted') {
           <div class="text-red-500 mb-2">The update to {{ ti?.otaTrialVersion }} did not boot; the previous version kept running.</div>
         } @else {
-          <p class="text-sm m-0">After an update the new version runs on trial for 10 minutes and returns to the previous
-            version on its own if Wi-Fi or the web UI do not come up.</p>
+          <p class="text-sm m-0" data-testid="trial-rule">After an update the new version runs on trial. It becomes permanent
+            after 10 minutes with Wi-Fi and the web UI up. If that hasn't happened 30 minutes after it starts, or it crashes
+            3 times, the device returns to the previous version on its own.</p>
         }
         <p class="text-xs text-secondary mt-3 mb-0">Factory, NVS (settings), bootloader and partition table are never written.
           The web UI is part of esp-miner.bin, so there is no separate www.bin.</p>
@@ -230,6 +231,12 @@
 
 <div class="card mt-4">
   <h3 class="mb-4">Installed Firmware</h3>
+  @if (bitair) {
+    <p class="text-sm text-secondary mt-0 mb-3" data-testid="slots-help">
+      Each row is one firmware slot. Used is how much of the slot the firmware fills. Heatbit stock slots can only be
+      booted through Settings, Danger Zone, Return to Heatbit firmware, which explains the risks first.
+    </p>
+  }
 
   <div class="overflow-x-auto">
     <table class="w-full">
@@ -238,7 +245,9 @@
           <th class="text-secondary font-medium pb-2 text-left w-1/4">Partition</th>
           <th class="text-secondary font-medium pb-2 text-left w-1/4">Version</th>
           <th class="text-secondary font-medium pb-2 text-left w-1/4">Build time</th>
-          <th class="text-secondary font-medium pb-2 text-left w-1/4">Space</th>
+          <th class="text-secondary font-medium pb-2 text-left w-1/4">
+            <span title="How much of the slot the firmware image fills">Used</span>
+          </th>
           <th class="text-secondary font-medium pb-2 text-left">Actions</th>
         </tr>
       </thead>
@@ -250,6 +259,12 @@
               {{ partition.label }}
               @if (partition.isCurrent) {
                 <span class="ml-2 px-2 py-0.5 text-xs font-semibold rounded bg-blue-500/20 text-blue-400 border border-blue-500/30">Active</span>
+              }
+              @if (bitair) {
+                @switch (partitionKind(partition)) {
+                  @case ('axeair') { <span class="ml-2 text-xs text-secondary" [attr.data-testid]="'slot-kind-' + partition.label">AxeAir</span> }
+                  @case ('heatbit-stock') { <span class="ml-2 text-xs text-orange-500" [attr.data-testid]="'slot-kind-' + partition.label">Heatbit stock</span> }
+                }
               }
             </td>
             <td class="font-mono">
@@ -278,11 +293,17 @@
             <td class="text-left">
               <div class="flex gap-2 justify-start items-center">
                 @if (!partition.isCurrent && partition.version) {
-                  <button 
-                    (click)="switchPartition(partition.label)"
-                    class="btn btn-secondary py-1 px-3 text-sm">
-                    Activate
-                  </button>
+                  @if (bitair && partitionKind(partition) === 'heatbit-stock') {
+                    <!-- Booting Heatbit firmware has one path, with its warnings: Settings > Danger Zone. -->
+                    <a routerLink="/settings" class="text-sm text-primary whitespace-nowrap" [attr.data-testid]="'stock-route-' + partition.label"
+                       title="Booting Heatbit firmware goes through Settings, Danger Zone, which explains the risks first">Return to Heatbit firmware</a>
+                  } @else {
+                    <button
+                      (click)="switchPartition(partition.label)"
+                      class="btn btn-secondary py-1 px-3 text-sm">
+                      Activate
+                    </button>
+                  }
                 }
               </div>
             </td>

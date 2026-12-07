@@ -140,6 +140,12 @@ float bitair_limiter_effective_mhz(const bitair_limiter_t *l, float req_mhz)
 uint16_t bitair_limiter_effective_mv(const bitair_limiter_t *l, uint16_t req_mv)
 {
     uint16_t v = req_mv;
+    // The sustained cap lowers the voltage along the measured curve, the same
+    // way the thermal step-down does. Never above the setting.
+    if (l->cap_mhz > 0.0f && l->req_mhz > l->cap_mhz) {
+        uint16_t c = bitair_curve_mv(l->cap_mhz);
+        if (c < v) v = c;
+    }
     if (l->trip_active && v > BITAIR_LIM_TRIP_MV) v = BITAIR_LIM_TRIP_MV;
     if (l->sensor_fallback && v > BITAIR_LIM_FALLBACK_MV) v = BITAIR_LIM_FALLBACK_MV;
     return v;
@@ -284,17 +290,18 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         return ev;
     }
     l->bad_since_us = 0;
+    // Back from a sensor fallback: the cap stays for 30 s of good readings,
+    // but the hard trip below still watches every one of them.
+    bool fallback_window = false;
     if (l->sensor_fallback) {
         if (l->good_since_us == 0) l->good_since_us = now;
         if (now - l->good_since_us < BITAIR_LIM_SENSOR_GOOD_US) {
-            filter_push(l, input_a, in->core_power_w);
-            l->raw_a = input_a;
-            update_state(l);
-            return ev;
+            fallback_window = true;
+        } else {
+            l->sensor_fallback = false;
+            l->good_since_us = 0;
+            ev = emit(l, BITAIR_LIM_EV_SENSOR_OK, BITAIR_LIM_WHY_SENSOR, now);
         }
-        l->sensor_fallback = false;
-        l->good_since_us = 0;
-        ev = emit(l, BITAIR_LIM_EV_SENSOR_OK, BITAIR_LIM_WHY_SENSOR, now);
     }
 
     l->raw_a = input_a;
@@ -335,7 +342,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         l->trip_since_us = 0;
     }
 
-    if (l->trip_active) {
+    if (fallback_window || l->trip_active) {
         update_state(l);
         return ev;
     }
@@ -439,13 +446,16 @@ const char *bitair_caps_reason(const bitair_limiter_t *l, const bitair_thermal_t
 bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us)
 {
     if (!l->latched && !l->pause && !l->trip_active) return false;
+    bool was_latched = l->latched;
     l->latched = false;
     l->pause = false;
     l->trip_active = false;
     l->trip_until_us = 0;
     l->trip_since_us = 0;
     l->trip_at_us = 0;
-    memset(l->trip_times, 0, sizeof(l->trip_times));
+    // Clearing a latch starts the trip count over. Clearing an earlier stage
+    // keeps it, so repeated clears can't keep the latch from ever engaging.
+    if (was_latched) memset(l->trip_times, 0, sizeof(l->trip_times));
     l->running_since_us = 0;   // a fresh start-up grace
     filter_reset(l);
     emit(l, BITAIR_LIM_EV_CLEARED, BITAIR_LIM_WHY_NONE, now_us);
