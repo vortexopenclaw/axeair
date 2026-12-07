@@ -67,6 +67,16 @@ the section moves under the release's tag. Released versions and their notes are
 - The log keeps more than 30 minutes: per-nonce ASIC result lines and full stratum messages are no longer logged at
   info level on a Bitair.
 
+### Store a Heatbit stock copy without booting it
+
+- New `POST /api/system/OTA?storeStockCopy=1` (API only, needs `X-Image-SHA256`): writes a verified Heatbit stock image
+  to the inactive OTA slot and reads it back. It never changes the boot selection, never starts a trial, and never
+  restarts, so the running AxeAir keeps mining. It refuses AxeAir, upstream, and other images, AP mode, locked chips,
+  a running trial, and a missing inactive slot. Return to Heatbit firmware then has a newer copy than factory, and
+  the next AxeAir update asks once before replacing it. See docs/updates.md.
+- Host harness `test/bitair_host/ota_harness` runs the real update handler against fake flash and otadata and
+  counts every boot selection and restart.
+
 ### Safety fixes
 
 - The power limiter's sustained cap now lowers the voltage along the measured curve, like the thermal step-down.

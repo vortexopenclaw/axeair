@@ -41,9 +41,10 @@ a host that doesn't allow cross-origin reads, so the page leaves that to the dev
 On the device (`main/bitair/bitair_ota.c`), both ways run through the same image writer:
 
 1. The slot policy (below) is checked before the slot is erased.
-2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted with `?returnToStock=1` on an
-   upload, and never from a release. That upload writes the Heatbit image to the inactive slot, selects it, and
-   restarts into the Heatbit firmware right away. There is no way to only store a Heatbit copy without booting it.
+2. The first 512 bytes are checked like in the browser. A Heatbit image is only accepted on an upload with
+   `?returnToStock=1` or `?storeStockCopy=1`, and never from a release. `?returnToStock=1` writes the Heatbit image to
+   the inactive slot, selects it, and restarts into the Heatbit firmware right away. `?storeStockCopy=1` only stores
+   it (see [Store a Heatbit stock copy](#store-a-heatbit-stock-copy)).
 3. While writing, the firmware computes the SHA-256 and looks for the marker. A browser upload can send
    `X-Image-SHA256`. A release install always compares against its `SHA256SUMS`. A mismatch stops the update.
    ESP-IDF's own image validation runs at the end.
@@ -140,6 +141,38 @@ and it always shows the warnings first. `POST /api/system/boot` still accepts a 
 `/api/system/info` carries a cached summary: `otaTarget`, `otaTargetHoldsStock`, `otaTargetVersion`,
 `otaStockFallback`, `otaPolicy`, `stockSlot`, `stockVersion`.
 
+## Store a Heatbit stock copy
+
+After both OTA slots hold AxeAir builds, the only Heatbit copy left is the one in factory (often an older version).
+`POST /api/system/OTA?storeStockCopy=1` puts a Heatbit stock image back into the inactive OTA slot **without booting
+it**. It's API only, for example:
+
+```
+curl -X POST --data-binary @heatbit-stock.bin -H "X-Image-SHA256: <sha256 of the file>" \
+  "http://<miner>/api/system/OTA?storeStockCopy=1"
+```
+
+The firmware:
+
+1. Refuses right away in AP mode, on a chip that reports any lock (`chipLock*` in `/api/system/info`), while the
+   running AxeAir is still on trial (the inactive slot is its way back), without an `X-Image-SHA256` header, together
+   with `returnToStock=1`, or while another upload or install runs.
+2. Refuses when there's no inactive OTA slot (the next OTA slot would be the running one) or when otadata doesn't
+   point at the running slot (a restart would then boot whatever is in the inactive slot). The slot policy above
+   applies too: over a Heatbit copy it needs `replaceStock=1`, and it never overwrites the only one.
+3. Accepts only a Heatbit stock image (`bitair-miner`). AxeAir, upstream ESP-Miner, and any other image get a 400
+   before anything is erased.
+4. Streams the image into the inactive slot, then runs the same checks as any upload: SHA-256 against the header,
+   ESP-IDF's image validation (checksum and appended hash), and then reads the slot back from flash and hashes it
+   again. Any failure erases the first sector of the slot again.
+5. Changes nothing else: no otadata write, no trial record, no early-boot guard, no restart. The running AxeAir keeps
+   mining.
+
+The answer is JSON: `slot`, `version`, `sha256` (of the image read back from flash), `readBack`, and `restart`
+(always `false`). Afterwards `/api/system/info` shows `otaTargetHoldsStock: 1`, `stockSlot`, and `stockVersion`, and the
+Update page labels the slot **Heatbit stock**. The next AxeAir update then asks once before replacing that copy, like
+the first update after a USB install. **Return to Heatbit firmware** prefers this copy over factory.
+
 ## Return to Heatbit firmware
 
 Settings > Danger Zone > **Return to Heatbit firmware**, or `POST /api/bitair/return-to-stock` with
@@ -195,7 +228,7 @@ Slot verification reads the whole image, so the result is cached per slot and on
 |---|---|
 | Update page: `api.github.com/repos/bitaxeorg/esp-miner/releases` | `api.github.com/repos/<updateRepo>/releases` |
 | Update page: link to `esp-miner.bin` only | Install downloaded and verified by the device, manual verify with `SHA256SUMS` |
-| `POST /api/system/OTA`: any image to the next OTA slot | `bitair_ota_upload()`: image checks, slot policy, checksum, trial |
+| `POST /api/system/OTA`: any image to the next OTA slot | `bitair_ota_upload()`: image checks, slot policy, checksum, trial, `?storeStockCopy=1` |
 | `POST /api/system/OTAWWW` | 403, the web UI is embedded |
 | PATCH `useCustomWWW: 1` | refused on Bitair |
 | `POST /api/system/boot`: any slot with an app description | Bitair slot rules: verified Heatbit or AxeAir image only |
@@ -207,7 +240,9 @@ Slot verification reads the whole image, so the result is cached per slot and on
 - `main/bitair/bitair_ota_logic.c`: image parsing and classification, marker scan, slot policy, stock pick, trial
   state machine, and for the install on the device the tag check, URL building, redirect host check, `SHA256SUMS`
   parsing, and the download state machine (host tested in `test/bitair_host/test_bitair_power_ota.c`).
-- `main/bitair/bitair_ota.c`: the ESP-IDF side (image writer, upload, download task).
+- `main/bitair/bitair_ota.c`: the ESP-IDF side (image writer, upload, download task). `test/bitair_host/ota_harness`
+  compiles it against a fake flash, otadata, NVS, and HTTP request and counts every boot selection, trial record, and
+  restart (store-only must never make one).
 - `main/http_server/axe-os/src/app/bitair/update-checks.ts`: SHA-256, SHA256SUMS parsing, image checks (Angular tests).
 - `main/http_server/axe-os/src/app/components/update/`: the Update page, including the install flow and its progress
   polling (Angular tests).

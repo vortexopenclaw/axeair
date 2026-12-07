@@ -55,3 +55,13 @@ cc $CFLAGS -I"$ROOT/main/heatbit_cloud" -I"$ROOT/main/bitair" -I"$CJSON_DIR" -I"
    "$ROOT/test/heatbit_host/hb_crypto_openssl.c" "$HERE/fuzz_endpoints.c" "${OUT}_cjson.o" \
    -L"$OPENSSL_DIR/lib" -lcrypto -lm -o "${OUT}_fuzz_endpoints"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_fuzz_endpoints"
+
+# The real update handler and image writer (main/bitair/bitair_ota.c) against a
+# fake flash, otadata, NVS and HTTP request: counts every call that changes
+# what boots next (store-only must never make one).
+echo
+echo "== ota_harness: bitair_ota.c upload modes"
+cc -std=c11 -O1 $SAN -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+   -I"$HERE/ota_harness/stubs" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
+   "$HERE/ota_harness/harness.c" "$ROOT/main/bitair/bitair_ota_logic.c" "${OUT}_cjson.o" -o "${OUT}_ota_harness"
+ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"

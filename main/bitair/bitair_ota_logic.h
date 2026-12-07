@@ -94,6 +94,64 @@ typedef struct {
 int bitair_stock_pick(const bitair_slot_info_t *slots, int n);
 
 // ---------------------------------------------------------------------------
+// Upload modes of POST /api/system/OTA
+// ---------------------------------------------------------------------------
+typedef enum {
+    BITAIR_UPLOAD_INSTALL = 0,       // build of this firmware: trial, boot it, restart
+    BITAIR_UPLOAD_RETURN_TO_STOCK,   // ?returnToStock=1, Heatbit image: boot it, restart
+    BITAIR_UPLOAD_STORE_STOCK,       // ?storeStockCopy=1, Heatbit image: write only
+} bitair_upload_mode_t;
+
+// Query flags to a mode. Both flags together is no valid mode (false).
+bool bitair_upload_mode_from_flags(bool return_to_stock, bool store_stock, bitair_upload_mode_t *out);
+const char *bitair_upload_mode_name(bitair_upload_mode_t m);
+
+// Checks before anything is read from the request body or erased.
+typedef struct {
+    bitair_upload_mode_t mode;
+    bool ap_mode;                // Wi-Fi in AP or AP+STA mode
+    bool secure_boot_blocks;     // bitair_lock_blocks_ota(): Secure Boot is on
+    bool chip_locked;            // any chip lock (Secure Boot, Flash Encryption, NVS key)
+    bool has_sha;                // X-Image-SHA256 was sent and parsed
+    bool trial_running;          // the running build is still on trial (or the early guard is armed)
+} bitair_upload_pre_t;
+
+typedef enum {
+    BITAIR_PRE_OK = 0,
+    BITAIR_PRE_AP_MODE,
+    BITAIR_PRE_SECURE_BOOT,      // AxeAir image on a Secure Boot chip
+    BITAIR_PRE_CHIP_LOCKED,      // store-only on any locked chip
+    BITAIR_PRE_NEEDS_SHA,        // store-only needs X-Image-SHA256
+    BITAIR_PRE_TRIAL_RUNNING,    // store-only would replace the rollback copy of a build on trial
+} bitair_pre_t;
+
+bitair_pre_t bitair_upload_precheck(const bitair_upload_pre_t *in);
+
+// The image head (bitair_img_parse) against the mode, before the slot is erased.
+typedef enum {
+    BITAIR_HEAD_OK = 0,
+    BITAIR_HEAD_INVALID,             // not an ESP32-S3 app image
+    BITAIR_HEAD_STOCK_NEEDS_MODE,    // Heatbit image without returnToStock/storeStockCopy
+    BITAIR_HEAD_MODE_NEEDS_STOCK,    // returnToStock/storeStockCopy with a non-Heatbit image
+    BITAIR_HEAD_NOT_OURS,            // neither Heatbit nor a build of this firmware
+} bitair_head_t;
+
+bitair_head_t bitair_upload_head_check(bitair_upload_mode_t mode, const bitair_img_desc_t *d);
+
+// What happens after the image is written and verified. Store-only does none
+// of it: otadata, the trial record, the early-boot guard and the running
+// firmware stay exactly as they were. It reads the slot back instead.
+typedef struct {
+    bool save_trial;      // write the NVS trial record
+    bool select_boot;     // esp_ota_set_boot_partition (otadata)
+    bool arm_early;       // RTC early-boot guard
+    bool restart;         // esp_restart after answering
+    bool read_back;       // hash the written slot from flash and compare
+} bitair_upload_finish_t;
+
+void bitair_upload_finish_plan(bitair_upload_mode_t mode, bitair_upload_finish_t *out);
+
+// ---------------------------------------------------------------------------
 // Software trial (the Heatbit bootloader stays, so no bootloader rollback)
 // ---------------------------------------------------------------------------
 #define BITAIR_TRIAL_HEALTHY_HOLD_US  (10LL * 60 * 1000 * 1000)  // Wi-Fi and web server up this long

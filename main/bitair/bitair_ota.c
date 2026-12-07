@@ -613,12 +613,16 @@ bool bitair_ota_busy(void)
 // ESP-IDF validation, the checksum compare, and only then the trial record,
 // the boot selection and the early-boot guard. On any failure after the erase
 // the first sector is erased again.
+//
+// Store-only (BITAIR_UPLOAD_STORE_STOCK) stops after the checks and a read-back
+// of the slot: no trial record, no otadata write, no early-boot guard, no
+// restart (bitair_upload_finish_plan). The running firmware keeps running.
 // ---------------------------------------------------------------------------
 typedef int (*img_read_fn)(void *ctx, uint8_t *buf, size_t want);   // >0 bytes, <=0 error
 
 typedef struct {
     // in
-    bool return_to_stock;
+    bitair_upload_mode_t mode;
     bool replace_stock;
     bool check_sha;
     uint8_t want_sha[32];
@@ -629,8 +633,11 @@ typedef struct {
     // out
     const char *status;           // HTTP status of a refusal
     char msg[160];
-    bool stock;                   // a Heatbit image was installed
+    bool stock;                   // a Heatbit image was written
+    bool restart;                 // the caller must restart (the boot slot changed)
     char version[33];
+    char slot[17];                // slot written
+    uint8_t sha[32];              // SHA-256 of the image (store-only: read back from flash)
 } img_job_t;
 
 static esp_err_t job_fail(img_job_t *j, GlobalState *gs, const char *status, const char *msg)
@@ -656,8 +663,29 @@ static bool parse_sha(const char *hex, uint8_t out[32])
     return true;
 }
 
-// The caller set is_firmware_update. It is cleared on every failure; on
-// success the caller restarts.
+// SHA-256 of the first len bytes of a slot, read back from flash.
+static bool slot_sha256(const esp_partition_t *p, size_t len, uint8_t *buf, uint8_t out[32])
+{
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) return false;
+    bool ok = true;
+    for (size_t off = 0; off < len && ok; off += RX_BUF_LEN) {
+        size_t n = len - off < RX_BUF_LEN ? len - off : RX_BUF_LEN;
+        ok = esp_partition_read(p, off, buf, n) == ESP_OK && psa_hash_update(&op, buf, n) == PSA_SUCCESS;
+        if ((off / RX_BUF_LEN) % 16 == 15) vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    size_t got = 0;
+    if (ok) {
+        ok = psa_hash_finish(&op, out, 32, &got) == PSA_SUCCESS && got == 32;
+    } else {
+        psa_hash_abort(&op);
+    }
+    return ok;
+}
+
+// The caller set is_firmware_update. It is cleared on every failure. On
+// success j->restart says whether the caller restarts (install, return to
+// stock) or not (store-only, which also clears is_firmware_update).
 static esp_err_t write_image(img_job_t *j, GlobalState *gs)
 {
     snprintf(gs->SYSTEM_MODULE.firmware_update_filename, 20, "esp-miner.bin");
@@ -677,6 +705,9 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     bitair_slot_decision_t dec = policy_for(sl, j->replace_stock);
     char running_label[17] = {0};
     if (sl->running) strlcpy(running_label, sl->running->label, sizeof(running_label));
+    // Store-only must leave the next boot on the running slot: if otadata
+    // already points elsewhere, a restart would boot whatever is written.
+    bool boot_is_running = sl->running != NULL && esp_ota_get_boot_partition() == sl->running;
     free(sl);
     esp_err_t res = ESP_FAIL;
     esp_ota_handle_t h = 0;
@@ -686,7 +717,14 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     bool erase_started = false;   // the target slot no longer holds its old image
 
     if (dec == BITAIR_SLOT_REFUSE_TARGET || target == NULL) {
-        res = job_fail(j, gs, "500 Internal Server Error", "No inactive OTA slot to write");
+        // Also the case when the next OTA slot is the running one.
+        res = job_fail(j, gs, j->mode == BITAIR_UPLOAD_STORE_STOCK ? "409 Conflict" : "500 Internal Server Error",
+                       "No inactive OTA slot to write");
+        goto out;
+    }
+    if (j->mode == BITAIR_UPLOAD_STORE_STOCK && !boot_is_running) {
+        res = job_fail(j, gs, "409 Conflict",
+                       "The next boot is not set to the running slot. Restart first, then store the stock copy");
         goto out;
     }
     if (dec == BITAIR_SLOT_REFUSE_ONLY_STOCK) {
@@ -717,32 +755,37 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     }
     bitair_img_desc_t desc;
     bitair_img_parse(buf, have, &desc);
-    if (!desc.header_ok) {
-        res = job_fail(j, gs, "400 Bad Request", "Not an ESP32-S3 app image");
-        goto out;
+    switch (bitair_upload_head_check(j->mode, &desc)) {
+        case BITAIR_HEAD_OK:
+            break;
+        case BITAIR_HEAD_INVALID:
+            res = job_fail(j, gs, "400 Bad Request", "Not an ESP32-S3 app image");
+            goto out;
+        case BITAIR_HEAD_STOCK_NEEDS_MODE:
+            res = job_fail(j, gs, "400 Bad Request",
+                           "This is the Heatbit stock firmware. Use Settings > Return to Heatbit firmware instead");
+            goto out;
+        case BITAIR_HEAD_MODE_NEEDS_STOCK:
+            res = job_fail(j, gs, "400 Bad Request",
+                           j->mode == BITAIR_UPLOAD_STORE_STOCK ? "storeStockCopy needs a Heatbit stock image"
+                                                                : "returnToStock needs a Heatbit stock image");
+            goto out;
+        case BITAIR_HEAD_NOT_OURS:
+        default:
+            res = job_fail(j, gs, "400 Bad Request", "Not a build of this firmware (app description does not match)");
+            goto out;
     }
     bool stock = strcmp(desc.project, BITAIR_STOCK_PROJECT) == 0;
-    if (stock && !j->return_to_stock) {
-        res = job_fail(j, gs, "400 Bad Request",
-                       "This is the Heatbit stock firmware. Use Settings > Return to Heatbit firmware instead");
-        goto out;
-    }
-    if (!stock && j->return_to_stock) {
-        res = job_fail(j, gs, "400 Bad Request", "returnToStock needs a Heatbit stock image");
-        goto out;
-    }
-    if (!stock && (strcmp(desc.project, BITAIR_OUR_PROJECT) != 0 || !bitair_img_version_looks_ours(desc.version))) {
-        res = job_fail(j, gs, "400 Bad Request", "Not a build of this firmware (app description does not match)");
-        goto out;
-    }
-    ESP_LOGW(TAG, "Update: %s %s -> %s (%d bytes)%s", desc.project, desc.version, target->label, total,
-             j->replace_stock ? ", replacing the stock copy (confirmed)" : "");
+    bitair_upload_finish_t fin;
+    bitair_upload_finish_plan(j->mode, &fin);
+    ESP_LOGW(TAG, "Update (%s): %s %s -> %s (%d bytes)%s", bitair_upload_mode_name(j->mode), desc.project,
+             desc.version, target->label, total, j->replace_stock ? ", replacing the stock copy (confirmed)" : "");
 
     bitair_marker_scan_t marker;
     bitair_marker_init(&marker);
     if (psa_crypto_init() == PSA_SUCCESS && psa_hash_setup(&hash, PSA_ALG_SHA_256) == PSA_SUCCESS) {
         hashing = true;
-    } else if (j->check_sha) {
+    } else if (j->check_sha || fin.read_back) {
         res = job_fail(j, gs, "500 Internal Server Error", "SHA-256 unavailable");
         goto out;
     }
@@ -793,16 +836,45 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
                        "Not a Bitair build of this firmware (marker missing). Upstream ESP-Miner does not drive the purifier");
         goto out;
     }
-    if (j->check_sha) {
-        uint8_t got[32];
+    if (hashing) {
         size_t got_len = 0;
-        bool ok = psa_hash_finish(&hash, got, sizeof(got), &got_len) == PSA_SUCCESS && got_len == 32 &&
-                  memcmp(got, j->want_sha, 32) == 0;
+        bool ok = psa_hash_finish(&hash, j->sha, sizeof(j->sha), &got_len) == PSA_SUCCESS && got_len == 32;
         hashing = false;
-        if (!ok) {
+        if (!ok && (j->check_sha || fin.read_back)) {
+            res = job_fail(j, gs, "500 Internal Server Error", "SHA-256 unavailable");
+            goto out;
+        }
+        if (j->check_sha && memcmp(j->sha, j->want_sha, 32) != 0) {
             res = job_fail(j, gs, "400 Bad Request", "SHA-256 does not match the release checksum");
             goto out;
         }
+    }
+    j->stock = stock;
+    strlcpy(j->version, desc.version, sizeof(j->version));
+    strlcpy(j->slot, target->label, sizeof(j->slot));
+
+    if (fin.read_back) {
+        // Read the slot back from flash: it must hash to what was received.
+        uint8_t back[32];
+        if (!slot_sha256(target, (size_t)total, buf, back) || memcmp(back, j->sha, 32) != 0) {
+            res = job_fail(j, gs, "500 Internal Server Error", "Read-back of the written slot does not match");
+            goto out;
+        }
+    }
+    if (!fin.select_boot) {
+        // Store-only: otadata, the trial record and the early-boot guard are
+        // not touched, and nothing restarts.
+        free(buf);
+        buf = NULL;
+        bitair_ota_refresh_slots();
+        snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Stored");
+        update_lock();
+        gs->SYSTEM_MODULE.is_firmware_update = false;
+        update_unlock();
+        j->restart = false;
+        ESP_LOGW(TAG, "Stored %s %s in %s without selecting it, %s keeps running", desc.project, desc.version,
+                 target->label, running_label);
+        return ESP_OK;
     }
 
     bitair_trial_rec_t rec = {0};
@@ -814,7 +886,7 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     } else {
         rec.state = BITAIR_TRIAL_NONE;
     }
-    trial_save(&rec);
+    if (fin.save_trial) trial_save(&rec);
 
     if (set_boot_locked(target) != ESP_OK) {
         bitair_trial_rec_t none = {0};
@@ -822,7 +894,7 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
         res = job_fail(j, gs, "500 Internal Server Error", "Validation / Activation Error");
         goto out;
     }
-    if (!stock) {
+    if (fin.arm_early) {
         // Early-boot guard for the new build (survives the restart).
         bitair_early_arm(&s_early, running_label, target->label);
     } else {
@@ -830,8 +902,7 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     }
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Rebooting...");
     SYSTEM_reset_custom_www();
-    j->stock = stock;
-    strlcpy(j->version, desc.version, sizeof(j->version));
+    j->restart = fin.restart;
     ESP_LOGW(TAG, "Update written to %s, restarting", target->label);
     free(buf);
     return ESP_OK;
@@ -881,22 +952,42 @@ static bool ap_mode(void)
 
 #define SECURE_BOOT_REFUSAL "Secure Boot is on in this chip's eFuses, so an unsigned AxeAir image would not start. Not installed"
 
+static bool trial_running(void)
+{
+    return s_trial_active || s_trial.state == BITAIR_TRIAL_PENDING || bitair_early_armed(&s_early);
+}
+
+static void hex32(const uint8_t in[32], char out[65])
+{
+    static const char d[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[2 * i] = d[in[i] >> 4];
+        out[2 * i + 1] = d[in[i] & 15];
+    }
+    out[64] = '\0';
+}
+
+// POST /api/system/OTA
+//   (no flag)          build of this firmware: trial, boot it, restart
+//   ?returnToStock=1   Heatbit image: boot it, restart
+//   ?storeStockCopy=1  Heatbit image, X-Image-SHA256 required: write it to the
+//                      inactive slot and read it back. otadata, the trial and
+//                      the running firmware stay as they are. No restart.
 esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
 {
-    if (ap_mode()) return fail(req, "500 Internal Server Error", "Not allowed in AP mode");
-
     img_job_t *j = calloc(1, sizeof(img_job_t));
     if (j == NULL) return fail(req, "500 Internal Server Error", "Out of memory");
+    bool to_stock = false, store = false;
     char query[96];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
         char v[8];
-        j->return_to_stock = httpd_query_key_value(query, "returnToStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
+        to_stock = httpd_query_key_value(query, "returnToStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
+        store = httpd_query_key_value(query, "storeStockCopy", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
         j->replace_stock = httpd_query_key_value(query, "replaceStock", v, sizeof(v)) == ESP_OK && strcmp(v, "1") == 0;
     }
     esp_err_t res = ESP_FAIL;
-    if (bitair_lock_blocks_ota() && !j->return_to_stock) {
-        // The bootloader only starts signed images behind Secure Boot.
-        res = fail(req, "409 Conflict", SECURE_BOOT_REFUSAL);
+    if (!bitair_upload_mode_from_flags(to_stock, store, &j->mode)) {
+        res = fail(req, "400 Bad Request", "returnToStock and storeStockCopy can't be combined");
         goto done;
     }
     char hex[72];
@@ -906,6 +997,36 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
             goto done;
         }
         j->check_sha = true;
+    }
+    const bitair_lock_t *lk = bitair_lock_get();
+    bitair_upload_pre_t pre = {
+        .mode = j->mode,
+        .ap_mode = ap_mode(),
+        .secure_boot_blocks = bitair_lock_blocks_ota(),
+        .chip_locked = lk == NULL || lk->state != BITAIR_LOCK_UNLOCKED,
+        .has_sha = j->check_sha,
+        .trial_running = trial_running(),
+    };
+    switch (bitair_upload_precheck(&pre)) {
+        case BITAIR_PRE_OK:
+            break;
+        case BITAIR_PRE_AP_MODE:
+            res = fail(req, "500 Internal Server Error", "Not allowed in AP mode");
+            goto done;
+        case BITAIR_PRE_SECURE_BOOT:
+            // The bootloader only starts signed images behind Secure Boot.
+            res = fail(req, "409 Conflict", SECURE_BOOT_REFUSAL);
+            goto done;
+        case BITAIR_PRE_CHIP_LOCKED:
+            res = fail(req, "409 Conflict", "The chip reports a lock (see chipLock in /api/system/info). Not stored");
+            goto done;
+        case BITAIR_PRE_TRIAL_RUNNING:
+            res = fail(req, "409 Conflict",
+                       "The running version is still on trial and the inactive slot is its way back. Wait until it has committed");
+            goto done;
+        case BITAIR_PRE_NEEDS_SHA:
+            res = fail(req, "400 Bad Request", "storeStockCopy needs the X-Image-SHA256 header");
+            goto done;
     }
     if (!claim_upload(gs)) {
         res = fail(req, "409 Conflict", "Another update is running. Wait until it has finished");
@@ -919,6 +1040,27 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
         goto done;
     }
     set_cors_headers(req);
+    if (!j->restart) {
+        // Store-only: answer with what was stored, keep running.
+        char sha[65];
+        hex32(j->sha, sha);
+        cJSON *o = cJSON_CreateObject();
+        if (o != NULL) {
+            cJSON_AddStringToObject(o, "message", "Heatbit stock copy stored. Nothing else changed, no restart");
+            cJSON_AddStringToObject(o, "slot", j->slot);
+            cJSON_AddStringToObject(o, "version", j->version);
+            cJSON_AddStringToObject(o, "sha256", sha);
+            cJSON_AddBoolToObject(o, "readBack", true);
+            cJSON_AddBoolToObject(o, "restart", false);
+        }
+        char *txt = o != NULL ? cJSON_PrintUnformatted(o) : NULL;
+        cJSON_Delete(o);
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, txt != NULL ? txt : "{}");
+        free(txt);
+        free(j);
+        return ESP_OK;
+    }
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, j->stock ? "Heatbit firmware installed, rebooting now!\n"
                                      : "Firmware update complete, rebooting now! The new version runs on trial.\n");

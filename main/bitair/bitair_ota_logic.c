@@ -130,6 +130,73 @@ const char *bitair_slot_decision_name(bitair_slot_decision_t d)
     return "bad-target";
 }
 
+bool bitair_upload_mode_from_flags(bool return_to_stock, bool store_stock, bitair_upload_mode_t *out)
+{
+    bitair_upload_mode_t m = BITAIR_UPLOAD_INSTALL;
+    if (return_to_stock && store_stock) return false;
+    if (return_to_stock) m = BITAIR_UPLOAD_RETURN_TO_STOCK;
+    if (store_stock) m = BITAIR_UPLOAD_STORE_STOCK;
+    if (out) *out = m;
+    return true;
+}
+
+const char *bitair_upload_mode_name(bitair_upload_mode_t m)
+{
+    switch (m) {
+        case BITAIR_UPLOAD_INSTALL:         return "install";
+        case BITAIR_UPLOAD_RETURN_TO_STOCK: return "return-to-stock";
+        case BITAIR_UPLOAD_STORE_STOCK:     return "store-stock-copy";
+    }
+    return "install";
+}
+
+bitair_pre_t bitair_upload_precheck(const bitair_upload_pre_t *in)
+{
+    if (in == NULL || in->ap_mode) return BITAIR_PRE_AP_MODE;
+    switch (in->mode) {
+        case BITAIR_UPLOAD_INSTALL:
+            return in->secure_boot_blocks ? BITAIR_PRE_SECURE_BOOT : BITAIR_PRE_OK;
+        case BITAIR_UPLOAD_RETURN_TO_STOCK:
+            return BITAIR_PRE_OK;
+        case BITAIR_UPLOAD_STORE_STOCK:
+            if (in->chip_locked || in->secure_boot_blocks) return BITAIR_PRE_CHIP_LOCKED;
+            if (in->trial_running) return BITAIR_PRE_TRIAL_RUNNING;
+            if (!in->has_sha) return BITAIR_PRE_NEEDS_SHA;
+            return BITAIR_PRE_OK;
+    }
+    return BITAIR_PRE_AP_MODE;
+}
+
+bitair_head_t bitair_upload_head_check(bitair_upload_mode_t mode, const bitair_img_desc_t *d)
+{
+    if (d == NULL || !d->header_ok) return BITAIR_HEAD_INVALID;
+    bool stock = strcmp(d->project, BITAIR_STOCK_PROJECT) == 0;
+    bool wants_stock = mode == BITAIR_UPLOAD_RETURN_TO_STOCK || mode == BITAIR_UPLOAD_STORE_STOCK;
+    if (stock && !wants_stock) return BITAIR_HEAD_STOCK_NEEDS_MODE;
+    if (!stock && wants_stock) return BITAIR_HEAD_MODE_NEEDS_STOCK;
+    if (!stock && (strcmp(d->project, BITAIR_OUR_PROJECT) != 0 || !bitair_img_version_looks_ours(d->version))) {
+        return BITAIR_HEAD_NOT_OURS;
+    }
+    return BITAIR_HEAD_OK;
+}
+
+void bitair_upload_finish_plan(bitair_upload_mode_t mode, bitair_upload_finish_t *out)
+{
+    bitair_upload_finish_t f = {0};
+    switch (mode) {
+        case BITAIR_UPLOAD_INSTALL:
+            f.save_trial = f.select_boot = f.arm_early = f.restart = true;
+            break;
+        case BITAIR_UPLOAD_RETURN_TO_STOCK:
+            f.save_trial = f.select_boot = f.restart = true;   // trial record cleared
+            break;
+        case BITAIR_UPLOAD_STORE_STOCK:
+            f.read_back = true;
+            break;
+    }
+    if (out) *out = f;
+}
+
 int bitair_stock_pick(const bitair_slot_info_t *slots, int n)
 {
     int factory = -1;

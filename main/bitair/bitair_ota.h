@@ -4,7 +4,8 @@
 // Firmware updates on Bitair boards (docs/updates.md):
 //  - POST /api/system/OTA: only images of this firmware, written to the
 //    inactive OTA slot under the stock-copy policy of bitair_ota_logic.h;
-//    Heatbit images only with ?returnToStock=1.
+//    Heatbit images only with ?returnToStock=1 (boots it) or ?storeStockCopy=1
+//    (stores it in the inactive slot, no otadata change, no restart).
 //  - software trial after an update (the Heatbit bootloader has no rollback)
 //  - POST /api/bitair/ota/github: the same install, downloaded by the device
 //    from a release of the update repository
