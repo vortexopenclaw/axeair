@@ -72,7 +72,7 @@ ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"
 echo
 echo "== nvs_harness: nvs_config.c settings cache"
 cc -std=c11 -O1 $SAN -Wall -Wextra -Werror \
-   -I"$HERE/nvs_harness/stubs" -I"$ROOT/main" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
+   -D_DEFAULT_SOURCE -I"$HERE/nvs_harness/stubs" -I"$ROOT/main" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
    "$HERE/nvs_harness/harness.c" "${OUT}_cjson.o" -lm -o "${OUT}_nvs_harness"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_nvs_harness"
 
