@@ -46,7 +46,9 @@ import { BitairInfo, airQuality, chipLocked, formatRoomTemp, frequencyLimitLabel
             <i class="pi pi-arrow-down"></i><span>{{ limitLabel }}</span>
           </a>
         }
-        <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm shrink-0">
+        <!-- One line at every width: no wrapping, text that scales with a phone's width (see .air-stats), and
+             fixed-width digits so changing values don't shift the row. -->
+        <div class="flex flex-nowrap items-baseline justify-between lg:justify-start gap-x-2 sm:gap-x-3 lg:gap-x-5 air-stats sm:text-sm whitespace-nowrap tabular-nums min-w-0 shrink-0" data-testid="summary-air-stats">
           <span title="Estimated CO₂ (eCO₂), not a true CO₂ sensor"><span class="text-secondary">eCO₂</span> {{ (info.airCO2 ?? -1) >= 0 ? info.airCO2 + ' ppm' : '--' }}</span>
           <span><span class="text-secondary">TVOC</span> {{ (info.airTVOC ?? -1) >= 0 ? (info.airTVOC | number:'1.2-2') + ' mg/m³' : '--' }}</span>
           <span data-testid="summary-room" title="Sensor inside the unit: it reads warmer and drier than the room"><span class="text-secondary">Sensor</span> {{ roomTemp }}
@@ -61,7 +63,12 @@ import { BitairInfo, airQuality, chipLocked, formatRoomTemp, frequencyLimitLabel
       </div>
     </div>
   `,
-  styles: [`.power-alert { border: 1px solid color-mix(in srgb, #ef4444 50%, transparent); }`],
+  styles: [`.power-alert { border: 1px solid color-mix(in srgb, #ef4444 50%, transparent); }`,
+    // Below the sm breakpoint the row spans the card (viewport minus about 72 px of padding) and the widest
+    // values ("eCO2 1999 ppm", "TVOC 9.99 mg/m³", "Sensor 104.5 °F · 100 %") take about 25.2 em plus two gaps.
+    `.air-stats { display: flex; flex-wrap: nowrap; white-space: nowrap; font-variant-numeric: tabular-nums;
+      font-size: clamp(8px, calc((100vw - 88px) / 25.5), 0.875rem); }`,
+    `@media (min-width: 640px) { .air-stats { font-size: 0.875rem; } }`],
 })
 export class BitairSummaryComponent {
   @Input() info!: BitairInfo;

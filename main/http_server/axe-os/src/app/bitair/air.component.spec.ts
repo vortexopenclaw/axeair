@@ -191,6 +191,25 @@ describe('BitairSummaryComponent', () => {
     expect(el.querySelector('[data-testid="summary-room"]')?.textContent).not.toContain('°C');
   });
 
+  it('keeps the air stats on one line in a phone-width card, even with the widest values', () => {
+    TestBed.configureTestingModule({
+      imports: [BitairSummaryComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+    });
+    const fixture = TestBed.createComponent(BitairSummaryComponent);
+    fixture.componentInstance.info = { ...BITAIR, airCO2: 1999, airTVOC: 9.99, roomTemp: 40.3, roomHumidity: 100, unitTemp: 'f' } as any;
+    const host: HTMLElement = fixture.nativeElement;
+    host.style.display = 'block';
+    host.style.width = '248px';   // the row's width on a 320 px phone
+    document.body.appendChild(host);
+    fixture.detectChanges();
+    const row = host.querySelector('[data-testid="summary-air-stats"]') as HTMLElement;
+    const tops = new Set(Array.from(row.children).map(c => Math.round(c.getBoundingClientRect().top)));
+    expect(row.children.length).toBe(3);
+    expect(tops.size).withContext('stats wrapped onto more than one line').toBe(1);
+    host.remove();
+  });
+
   it('asks before Off on the dashboard strip, because Off pauses mining', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
