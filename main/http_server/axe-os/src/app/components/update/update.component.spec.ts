@@ -22,7 +22,8 @@ describe('UpdateComponent', () => {
     TestBed.configureTestingModule({
       declarations: [UpdateComponent, ModalComponent],
       imports: [CheckboxComponent, ProgressbarComponent, FormsModule],
-      providers: [provideHttpClient(), provideToastr()]
+      // Testing backend: a real HttpClient sends requests from the test browser to the generated API root.
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()]
     });
     fixture = TestBed.createComponent(UpdateComponent);
     component = fixture.componentInstance;
