@@ -306,7 +306,8 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv);
 // voltage first otherwise.
 bool bitair_preset_freq_first(float current_mhz, float new_mhz);
 // Preset migration schema. presets_boot stores it in NVS (oc_preset_mig)
-// after the boot step, so the migration of old preset values runs once per
+// once the boot step ran on a build that stays installed (no update trial, or
+// the trial committed), so the migration of old preset values runs once per
 // firmware that raises it, not at every boot. Raise it when the preset table
 // changes, and add the old values to the legacy table with the new number.
 #define BITAIR_PRESET_MIGRATION_SCHEMA 1
@@ -326,7 +327,8 @@ int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv, ui
 //  - a stored preset id with other values (a hand edit or an overheat
 //    recovery that a restart interrupted before the id was rewritten):
 //    stored as Custom, the values stay. A boot never raises a setting,
-//  - a stored Custom stays Custom, even when its values equal a preset,
+//  - apart from the two old pairs above, a stored Custom stays Custom, even
+//    when its values equal a preset,
 //  - an unset or unknown id with the user's own values is stored as Custom,
 //    and the values stay as they are (air.6 showed these as Custom).
 // stored_id is NULL when the oc_preset key is missing. core_settings_stored:
@@ -340,6 +342,32 @@ typedef enum {
 } bitair_preset_boot_t;
 bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, uint16_t done_schema,
                                                 float frequency_mhz, uint16_t core_voltage_mv, int *out_idx);
+
+// Firmware lineage for the migration marker (findings FX-3). prev_fp: the
+// firmware fingerprint the previous boot left in last_fw_fp (every build since
+// air.1 writes it when it changes). current_fp: this build's. seen_fp: the
+// fingerprint that a build keeping oc_preset_mig last recorded (oc_preset_fw),
+// NULL when missing. True when a build that doesn't know the marker (air.6 or
+// older, after a rollback or a downgrade) ran in between: it may have stored an
+// old preset pair again, so the marker no longer holds and the migration has to
+// run again. Missing or empty values never count as such a build.
+bool bitair_fw_foreign_between(const char *prev_fp, const char *current_fp, const char *seen_fp);
+
+// When presets_boot stores BITAIR_PRESET_MIGRATION_SCHEMA. done_schema is the
+// schema the boot step used (0 after a foreign build, see above).
+//  - NONE: already stored,
+//  - NOW: this build stays (no update trial running): store it at boot. A new
+//    install from USB or the browser migrates exactly once this way,
+//  - ON_COMMIT: an update trial is running. Store it when the trial commits.
+//    A rollback leaves it unset, so the next update migrates again. Boots
+//    before the commit run the migration again, which only moves the two old
+//    pairs and is a no-op once they moved.
+typedef enum {
+    BITAIR_PRESET_SCHEMA_NONE = 0,
+    BITAIR_PRESET_SCHEMA_NOW,
+    BITAIR_PRESET_SCHEMA_ON_COMMIT,
+} bitair_preset_schema_when_t;
+bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool trial_pending);
 
 // One pass of the runtime preset check (bitair.c presets_poll).
 //  id_stored: the oc_preset key exists in NVS. While it doesn't, the cached

@@ -126,6 +126,8 @@ typedef enum {
     NVS_CONFIG_OC_CHIP_LIMIT,
     // Bitair: preset migration schema done on this unit (bitair_logic.h)
     NVS_CONFIG_OC_PRESET_SCHEMA,
+    // Bitair: last firmware that kept the migration schema (bitair_fw_foreign_between)
+    NVS_CONFIG_OC_PRESET_FW,
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

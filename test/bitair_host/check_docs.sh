@@ -10,7 +10,9 @@
 #  3. The browser install guide makes the NVS key a stop-or-continue decision
 #     before anything is written.
 #  4. The preset migration docs match bitair_preset_boot_resolve: once per
-#     update, only the released old pairs, Custom stays Custom.
+#     update, only the released old pairs (which take the new preset's name,
+#     also from Custom), every other Custom setting stays Custom, and the
+#     marker is stored once the update is permanent.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -72,7 +74,19 @@ check "overclock-presets.md: migration runs once" has "$P" "The old preset value
 check "overclock-presets.md: names the NVS marker" has "$P" "oc_preset_mig"
 check "overclock-presets.md: no per-boot migration" lacks "$P" "AxeAir checks them once at every boot"
 check "overclock-presets.md: pre-release points are not migrated" lacks "$P" "become that preset with today's values"
-check "overclock-presets.md: Custom stays Custom" has "$P" "Custom stays Custom"
+# Findings FX-1: the two old pairs take the preset's name even from Custom,
+# so no doc may say an unqualified "Custom stays Custom".
+for d in "$P" "$ROOT/readme.md" "$ROOT/CHANGELOG.md"; do
+    n=${d#"$ROOT/"}
+    check "$n: old pairs take the new preset's name" has "$d" "take the new preset's name"
+    check "$n: also when saved as Custom" has "$d" "saved as Custom"
+    check "$n: every other Custom setting stays Custom" has "$d" "Every other Custom setting stays Custom"
+    check "$n: no unqualified Custom stays Custom" lacks "$d" "Custom stays Custom"
+done
+# Findings FX-3: the marker waits for the update trial, rollbacks migrate again.
+check "overclock-presets.md: marker once the update is permanent" has "$P" "once the update is permanent: when the update"
+check "overclock-presets.md: rollback or downgrade migrates again" has "$P" "The next update then moves the two old pairs again."
+check "CHANGELOG.md: marker once the update is permanent" has "$ROOT/CHANGELOG.md" "once the update is permanent"
 check "overclock-presets.md: manual beyond-spec pairs need the ack" has "$P" "unless the request also has \`\"ocBeyondSpecAck\":1\`. Saving"
 check "readme.md: migration once, on the first boot" has "$ROOT/readme.md" "Once, on the first"
 check "readme.md: manual beyond-spec pairs ask too" has "$ROOT/readme.md" "So does a manual setting beyond the spec"

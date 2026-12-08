@@ -174,6 +174,9 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_OC_CHIP_LIMIT]                         = {.nvs_key_name = "oc_chip_lim",     .type = TYPE_U16,   .default_value = {.u16 = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},              .rest_name = "ocChipLimitC",                       .min = BITAIR_OC_CHIP_LIMIT_MIN_C, .max = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},
     // Preset migration schema done on this unit (internal, not in the API). The old preset values move once per schema.
     [NVS_CONFIG_OC_PRESET_SCHEMA]                      = {.nvs_key_name = "oc_preset_mig",   .type = TYPE_U16,   .default_value = {.u16 = 0}},
+    // Firmware fingerprint (as last_fw_fp) of the last build that kept oc_preset_mig (internal, not in the API).
+    // A different last_fw_fp at boot means an older build ran in between, so the migration runs again.
+    [NVS_CONFIG_OC_PRESET_FW]                          = {.nvs_key_name = "oc_preset_fw",    .type = TYPE_STR,   .default_value = {.str = ""}},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)

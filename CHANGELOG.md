@@ -21,12 +21,18 @@ the section moves under the release's tag. Released versions and their notes are
 ### Stock is the default, and existing units get the fix
 
 - A new install starts on Stock.
-- Once, on the first boot after the update, the old preset values move: 525 MHz at 1150 mV becomes Quiet (1175 mV),
-  and 600 MHz at 1150 mV (old Stock and Heatbit's factory setting) becomes Stock (1200 mV), whether they were saved as
-  a preset or as Custom. The unit stores that the migration is done (`oc_preset_mig`), so later boots never change
-  the setting, and 525/1150 or 600/1150 picked by hand afterwards stays.
-- Nothing else is migrated. Values that only test builds used as presets (525/1100, 625/1175, 700/1250) are a user's
-  own setting on a released unit and stay as they are. Custom stays Custom, also when it equals a preset.
+- Once, on the first boot after the update, the two old preset pairs move to the new preset and
+  take the new preset's name: 525 MHz at 1150 mV becomes Quiet (525 MHz, 1175 mV), and 600 MHz at 1150 mV (old Stock
+  and Heatbit's factory setting) becomes Stock (600 MHz, 1200 mV). This also happens when the unit had them
+  saved as Custom, because air.6 could show an old Stock or Quiet setting as Custom, and 1150 mV hashes badly at
+  both speeds.
+- Every other Custom setting stays Custom and keeps its values, also when it equals a preset. Values that only test
+  builds used as presets (525/1100, 625/1175, 700/1250) are a user's own setting on a released unit and stay as
+  they are.
+- The unit stores that the migration is done (`oc_preset_mig`) once the update is permanent: when the update trial
+  passes, or on the first boot of an install without a trial. From then on boots never change the setting, and
+  525/1150 or 600/1150 picked by hand afterwards stays. After a rollback or a downgrade to air.6 or older, the next
+  update moves the two old pairs again.
 - A unit saved on a preset whose values were changed just before a restart (by hand, or by overheat recovery) keeps
   those values as Custom at boot. A boot never raises the frequency or voltage.
 - The preset id is now really saved when it equals the default (`stock`). Before, the write was skipped, the key

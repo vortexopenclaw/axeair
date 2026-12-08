@@ -35,6 +35,10 @@ void bitair_ota_boot_check(void);
 // Bitair task, once per second: commits or rolls back a running trial.
 void bitair_ota_trial_poll(void);
 
+// This boot runs an update trial that hasn't committed yet. False on a boot
+// without a trial, and once the trial committed (a rollback restarts).
+bool bitair_ota_trial_pending(void);
+
 // The web server is up (healthy criterion of the trial).
 void bitair_ota_set_http_up(void);
 

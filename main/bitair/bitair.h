@@ -18,6 +18,11 @@ typedef struct GlobalState GlobalState;
 
 esp_err_t bitair_init(GlobalState * GLOBAL_STATE);
 
+// Every board, right after SYSTEM_check_firmware_migration: notes whether an
+// older firmware ran since the last build that kept the preset migration
+// marker (bitair_fw_foreign_between), and if so clears the marker.
+void bitair_fw_lineage_check(void);
+
 // Called by the fan controller task every poll on Bitair boards instead of the
 // generic AxeOS fan logic. Writes the EMC2101 register (hard-capped at 0x2F).
 void bitair_fan_update(GlobalState * GLOBAL_STATE);

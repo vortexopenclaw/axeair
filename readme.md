@@ -203,10 +203,11 @@ matches the estimate or sits slightly below it ([measurements](docs/power-safety
 
 Stock runs at the same speed as Heatbit's firmware, 600 MHz, with 50 mV more voltage. Heatbit's 1150 mV gave about
 13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. A new install starts on Stock. Once, on the first
-boot after updating to this version, the old preset values move to the new ones: 525 MHz at 1150 mV becomes Quiet
-(1175 mV) and 600 MHz at 1150 mV, Heatbit's own setting, becomes Stock (1200 mV), whether they were saved as a preset
-or as Custom. Every other frequency and voltage stays exactly as it is, and Custom stays Custom, even when it equals a
-preset. Later boots change nothing.
+boot after updating to this version, the two old preset pairs move to the new preset and take the new preset's name:
+525 MHz at 1150 mV becomes Quiet (1175 mV) and 600 MHz at 1150 mV, Heatbit's own setting, becomes Stock (1200 mV).
+This also happens when they were saved as Custom. Every other Custom setting stays Custom, and every other frequency
+and voltage stays exactly as it is, even when it equals a preset. Once the update is permanent, later boots change
+nothing.
 
 Every preset is estimated at 1.8 A input or less and runs fine with the fan on Light. Max is above the stock spec
 and asks for a confirmation first. So does a manual setting beyond the spec, for example 675 MHz at 1225 or 1250 mV,

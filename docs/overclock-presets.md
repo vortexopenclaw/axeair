@@ -2,7 +2,9 @@
 
 Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency and the core voltage.
 Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
-Changing them by hand switches the preset to **Custom**, and Custom stays Custom, even when the values equal a preset.
+Changing them by hand switches the preset to **Custom**, and the setting then stays Custom, even when the values equal
+a preset. The one exception is the one-time update step for the two old preset pairs (see Updating from an older
+version).
 Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
@@ -41,18 +43,26 @@ raises the fan any more.
 
 ### Updating from an older version
 
-The old preset values move once, on the first boot after the update, before mining starts. The unit then stores that
-the migration is done (NVS key `oc_preset_mig`), so later boots never change the setting again:
+The old preset values move once, on the first boot after the update, before mining starts:
 
-- Old Quiet 525 MHz / 1150 mV becomes Quiet 525 / 1175 mV, and old Stock 600 / 1150 mV, which is also Heatbit's
-  factory setting, becomes Stock 600 / 1200 mV. Both hash badly on this chip, so this happens whether the unit saved
-  them as a preset or as Custom.
+- The two old preset pairs move to the new preset and take the new preset's name. Old Quiet 525 MHz / 1150 mV
+  becomes Quiet 525 / 1175 mV, and old Stock 600 / 1150 mV, which is also Heatbit's factory setting, becomes Stock
+  600 / 1200 mV. This also happens when the unit had them saved as Custom: air.6 could show an old Stock or Quiet
+  setting as Custom, and both pairs hash badly on this chip.
+- Every other Custom setting stays Custom and keeps its values, even when they equal a preset. That includes values
+  that only test builds used as presets (525/1100, 625/1175, 700/1250).
 - A new install starts on Stock.
-- Nothing else is migrated. Any other custom frequency and voltage stay exactly as they are, including values that
-  only test builds used as presets (525/1100, 625/1175, 700/1250), and Custom stays Custom even when it equals a
-  preset.
 - A unit saved on Performance or Max keeps it: their values didn't change.
-- After the migration, 525/1150 or 600/1150 picked by hand stays as it is.
+
+The unit stores that the migration is done (NVS key `oc_preset_mig`) once the update is permanent: when the update
+trial passes, or right away on an install without a trial (USB or browser). Boots during the trial run the step
+again, which changes nothing once the two pairs have moved. After that, later boots never change the setting, and
+525/1150 or 600/1150 picked by hand stays as it is.
+
+If the trial rolls back, or the unit is downgraded to air.6 or older later, the older firmware may store an old pair
+again (its own Quiet and Stock, or its overheat recovery). The next update then moves the two old pairs again. A
+rollback never stored the marker, and a downgrade is noticed from the firmware fingerprint that every version keeps
+in NVS (`last_fw_fp`, compared with `oc_preset_fw`).
 
 At every boot a unit saved on a preset whose frequency or voltage no longer match it (changed by hand, or by overheat
 recovery, just before a restart) keeps those values as Custom. A boot never raises the frequency or voltage.

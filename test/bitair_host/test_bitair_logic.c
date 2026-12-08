@@ -543,7 +543,8 @@ static void test_ramp_and_order(void)
 
 // Boot-time preset migration (bitair_preset_boot_resolve). The boot helper in
 // bitair.c applies the returned action: APPLY writes the table values and id,
-// and every boot stores BITAIR_PRESET_MIGRATION_SCHEMA afterwards.
+// and BITAIR_PRESET_MIGRATION_SCHEMA is stored afterwards (at boot, or when
+// the update trial commits, see test_preset_migration_lineage).
 #define MIG_NONE 0                                 // no migration stored yet (air.6, or a new install)
 #define MIG_DONE BITAIR_PRESET_MIGRATION_SCHEMA    // migrated on an earlier boot
 typedef struct { const char *id; uint16_t mhz; uint16_t mv; } boot_out_t;
@@ -1448,6 +1449,216 @@ static void test_off_pause_ownership(void)
     CHECK(bitair_trip_fan_floor(0, true, &s, &raised) == 0 && !raised);
 }
 
+// Findings FX-3: the migration marker across rollbacks and downgrades. A unit
+// model of NVS that mirrors SYSTEM_check_firmware_migration (last_fw_fp),
+// bitair_fw_lineage_check, presets_boot and presets_mig_commit_poll.
+typedef struct {
+    char id[16];
+    bool id_set;
+    bool core_set;
+    uint16_t mhz, mv;
+    uint16_t schema;       // oc_preset_mig, 0 when missing
+    char last_fp[32];      // last_fw_fp, "" when missing
+    char seen_fp[32];      // oc_preset_fw
+    bool seen_set;
+    bool on_commit;        // RAM of the running build
+} unit_t;
+
+static void unit_set(unit_t *u, const char *id, uint16_t mhz, uint16_t mv)
+{
+    u->id_set = id != NULL;
+    snprintf(u->id, sizeof(u->id), "%s", id ? id : "");
+    u->core_set = true;
+    u->mhz = mhz;
+    u->mv = mv;
+}
+
+#define UNIT_IS(u, ID, F, V) CHECK(strcmp((u).id, ID) == 0 && (u).mhz == (F) && (u).mv == (V))
+
+// A boot of a build that keeps the marker (this one or later), fingerprint fp.
+static void unit_boot(unit_t *u, const char *fp, bool trial)
+{
+    char prev[32];
+    snprintf(prev, sizeof(prev), "%s", u->last_fp);
+    if (strcmp(u->last_fp, fp) != 0) snprintf(u->last_fp, sizeof(u->last_fp), "%s", fp);
+    bool foreign = bitair_fw_foreign_between(prev, fp, u->seen_set ? u->seen_fp : NULL);
+    if (foreign) u->schema = 0;
+    if (!u->seen_set || strcmp(u->seen_fp, fp) != 0) {
+        snprintf(u->seen_fp, sizeof(u->seen_fp), "%s", fp);
+        u->seen_set = true;
+    }
+    uint16_t schema = foreign ? 0 : u->schema;
+    int idx = -9;
+    bitair_preset_boot_t act =
+        bitair_preset_boot_resolve(u->id_set ? u->id : NULL, u->core_set, schema, (float)u->mhz, u->mv, &idx);
+    const bitair_preset_t *p = bitair_preset_get(idx);
+    switch (act) {
+        case BITAIR_PRESET_BOOT_APPLY:
+            CHECK(p != NULL);
+            if (p) unit_set(u, p->id, p->frequency_mhz, p->core_voltage_mv);
+            break;
+        case BITAIR_PRESET_BOOT_SET_ID:
+            CHECK(p != NULL);
+            if (p) unit_set(u, p->id, u->mhz, u->mv);
+            break;
+        case BITAIR_PRESET_BOOT_SET_CUSTOM:
+            unit_set(u, "custom", u->mhz, u->mv);
+            break;
+        case BITAIR_PRESET_BOOT_KEEP:
+        default:
+            break;
+    }
+    u->on_commit = false;
+    switch (bitair_preset_schema_when(schema, trial)) {
+        case BITAIR_PRESET_SCHEMA_NOW: u->schema = BITAIR_PRESET_MIGRATION_SCHEMA; break;
+        case BITAIR_PRESET_SCHEMA_ON_COMMIT: u->on_commit = true; break;
+        case BITAIR_PRESET_SCHEMA_NONE:
+        default: break;
+    }
+}
+
+static void unit_commit(unit_t *u)
+{
+    if (u->on_commit) u->schema = BITAIR_PRESET_MIGRATION_SCHEMA;
+    u->on_commit = false;
+}
+
+// A boot of air.6 or older: writes last_fw_fp, knows nothing about the marker.
+static void unit_boot_old(unit_t *u, const char *fp)
+{
+    snprintf(u->last_fp, sizeof(u->last_fp), "%s", fp);
+    u->on_commit = false;
+}
+
+static unit_t unit_on_air6(const char *id, uint16_t mhz, uint16_t mv)
+{
+    unit_t u;
+    memset(&u, 0, sizeof(u));
+    unit_set(&u, id, mhz, mv);
+    unit_boot_old(&u, "air6");
+    return u;
+}
+
+static void test_preset_migration_lineage(void)
+{
+    // Pure rules.
+    CHECK(!bitair_fw_foreign_between(NULL, "air7", "air7"));
+    CHECK(!bitair_fw_foreign_between("", "air7", "air7"));        // custom www reset clears last_fw_fp
+    CHECK(!bitair_fw_foreign_between("air6", "air7", NULL));      // first marker-aware build
+    CHECK(!bitair_fw_foreign_between("air6", "air7", ""));
+    CHECK(!bitair_fw_foreign_between("air7", "air7", "air7"));    // plain restart
+    CHECK(!bitair_fw_foreign_between("air7", "air7", "old"));     // same build again (lost oc_preset_fw write)
+    CHECK(!bitair_fw_foreign_between("air7", "air8", "air7"));    // update between marker-aware builds
+    CHECK(bitair_fw_foreign_between("air6", "air7", "air7"));     // air.6 ran in between
+    CHECK(bitair_fw_foreign_between("air6", "air8", "air7"));
+    CHECK(bitair_preset_schema_when(0, false) == BITAIR_PRESET_SCHEMA_NOW);
+    CHECK(bitair_preset_schema_when(0, true) == BITAIR_PRESET_SCHEMA_ON_COMMIT);
+    CHECK(bitair_preset_schema_when(BITAIR_PRESET_MIGRATION_SCHEMA, false) == BITAIR_PRESET_SCHEMA_NONE);
+    CHECK(bitair_preset_schema_when(BITAIR_PRESET_MIGRATION_SCHEMA, true) == BITAIR_PRESET_SCHEMA_NONE);
+    CHECK(bitair_preset_schema_when(0xFFFF, true) == BITAIR_PRESET_SCHEMA_NONE);
+
+    // 1. Trial rollback. air.6 Stock 600/1150 updates, the trial migrates it,
+    // then rolls back. air.6's overheat recovery stores Quiet 525/1150 with
+    // the id quiet. The next update migrates that too.
+    unit_t u = unit_on_air6("stock", 600, 1150);
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == 0 && u.on_commit);
+    unit_boot(&u, "air7", true);                    // a restart inside the trial: no change
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == 0);
+    unit_boot_old(&u, "air6");                      // rollback
+    unit_set(&u, "quiet", 525, 1150);               // air.6 overheat recovery
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "quiet", 525, 1175);
+    unit_commit(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "quiet", 525, 1175);
+    // After the commit a hand-picked old pair stays, restart after restart.
+    unit_set(&u, "custom", 600, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 600, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 600, 1150);
+    // ... and across an update to a later build (trial and commit).
+    unit_boot(&u, "air8", true);
+    UNIT_IS(u, "custom", 600, 1150);
+    unit_commit(&u);
+    unit_boot(&u, "air8", false);
+    UNIT_IS(u, "custom", 600, 1150);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+
+    // 2. Rollback without anything stored in between: air.6 relabels Stock
+    // 600/1200 to custom (values kept). The user picks Stock on air.6 again
+    // (600/1150) and updates: it moves.
+    u = unit_on_air6("stock", 600, 1150);
+    unit_boot(&u, "air7", true);
+    unit_boot_old(&u, "air6");
+    unit_set(&u, "custom", 600, 1200);
+    unit_set(&u, "stock", 600, 1150);
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    unit_commit(&u);
+
+    // 3. Downgrade after the commit, then an update again.
+    u = unit_on_air6("quiet", 525, 1150);
+    unit_boot(&u, "air7", true);
+    unit_commit(&u);
+    UNIT_IS(u, "quiet", 525, 1175);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_boot_old(&u, "air6");                      // manual downgrade
+    unit_set(&u, "stock", 600, 1150);               // picked on air.6
+    unit_boot(&u, "air7", true);                    // the same build again
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == 0);                           // a restart before the commit still migrates
+    // Until the commit every boot runs the migration again. It only moves the
+    // two old pairs, so values that moved already stay as they are.
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    unit_commit(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_set(&u, "custom", 525, 1150);              // now a hand pick: stays
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 525, 1150);
+    // Downgrade, then a later build installed over USB (no trial).
+    unit_boot_old(&u, "air6");
+    unit_boot(&u, "air8", false);
+    UNIT_IS(u, "quiet", 525, 1175);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+
+    // 4. New install over USB or the browser (no trial, nothing stored):
+    // Stock, and the migration is stored at once. Later hand picks stay.
+    memset(&u, 0, sizeof(u));
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA && !u.on_commit);
+    unit_set(&u, "custom", 525, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 525, 1150);
+    // Heatbit stock firmware first (600/1150, no last_fw_fp), installed over USB.
+    memset(&u, 0, sizeof(u));
+    unit_set(&u, NULL, 600, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+
+    // 5. Update from air.6 that commits: the migration runs exactly once.
+    u = unit_on_air6("custom", 610, 1210);
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "custom", 610, 1210);
+    unit_commit(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_set(&u, "custom", 600, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 600, 1150);
+
+    // 6. A cleared last_fw_fp (custom web UI reset) is not a downgrade.
+    u.last_fp[0] = '\0';
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 600, 1150);
+}
+
 int main(void)
 {
     test_mode_names();
@@ -1463,6 +1674,7 @@ int main(void)
     test_led();
     test_presets();
     test_preset_boot_migration();
+    test_preset_migration_lineage();
     test_preset_poll();
     test_beyond_spec_pairs();
     test_bitair_asic_options();

@@ -165,6 +165,15 @@ static void parse_pool_config_json(const char *json_str, PoolConfig *cfg, int in
     cJSON_Delete(root);
 }
 
+static char s_prev_fw_fp[80];
+static char s_current_fw_fp[80];
+
+void SYSTEM_firmware_fingerprints(const char **previous, const char **current)
+{
+    if (previous) *previous = s_prev_fw_fp;
+    if (current) *current = s_current_fw_fp;
+}
+
 void SYSTEM_check_firmware_migration(void)
 {
     const esp_app_desc_t *app_desc = esp_app_get_description();
@@ -172,6 +181,8 @@ void SYSTEM_check_firmware_migration(void)
     snprintf(current_fp, sizeof(current_fp), "%s_%s_%s", app_desc->version, app_desc->date, app_desc->time);
 
     char *last_fw_fp = nvs_config_get_string(NVS_CONFIG_LAST_FW_FINGERPRINT);
+    snprintf(s_prev_fw_fp, sizeof(s_prev_fw_fp), "%s", last_fw_fp ? last_fw_fp : "");
+    snprintf(s_current_fw_fp, sizeof(s_current_fw_fp), "%s", current_fp);
     if (!last_fw_fp || strcmp(last_fw_fp, current_fp) != 0) {
         if (nvs_config_get_bool(NVS_CONFIG_USE_CUSTOM_WWW)) {
             ESP_LOGI(TAG, "Firmware build changed (%s -> %s). Resetting custom WWW to default (false).⁠​‌‌​​​‌​​‌‌​‌​​‌​‌‌‌​‌​​​‌‌​​​​‌​‌‌‌‌​​​​‌‌​​‌​‌⁠",

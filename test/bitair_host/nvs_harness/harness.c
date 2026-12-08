@@ -293,6 +293,19 @@ static void test_migration_schema_key(void)
     CHECK(nvs_config_get_u16(NVS_CONFIG_OC_PRESET_SCHEMA) == 1);
     CHECK(settings[NVS_CONFIG_OC_PRESET_SCHEMA].rest_name == NULL);   // internal, not in the API
     CHECK(strlen(settings[NVS_CONFIG_OC_PRESET_SCHEMA].nvs_key_name) < NVS_KEY_NAME_MAX_SIZE);
+    // Findings FX-3: the firmware that last kept the marker, internal too.
+    CHECK(!nvs_config_has_key(NVS_CONFIG_OC_PRESET_FW));
+    nvs_config_set_string(NVS_CONFIG_OC_PRESET_FW, "v2.15.4-air.7_Dec  7 2026_12:00:00");
+    drain();
+    boot();
+    CHECK(nvs_config_has_key(NVS_CONFIG_OC_PRESET_FW));
+    char *fw = nvs_config_get_string(NVS_CONFIG_OC_PRESET_FW);
+    CHECK(fw != NULL && strcmp(fw, "v2.15.4-air.7_Dec  7 2026_12:00:00") == 0);
+    free(fw);
+    CHECK(settings[NVS_CONFIG_OC_PRESET_FW].rest_name == NULL);
+    CHECK(settings[NVS_CONFIG_OC_PRESET_FW].type == TYPE_STR);
+    CHECK(strlen(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name) < NVS_KEY_NAME_MAX_SIZE);
+    CHECK(strcmp(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name, settings[NVS_CONFIG_LAST_FW_FINGERPRINT].nvs_key_name) != 0);
 }
 
 int main(void)

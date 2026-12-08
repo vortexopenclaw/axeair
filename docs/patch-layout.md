@@ -29,8 +29,9 @@ upstream's issue templates, because Issues are off.
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
 | `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch, MQTT, reported version) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
-| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig`), one-time import of the stock Wi-Fi settings, and a string write of a missing key's default value that really stores the key |
-| `main/main.c` | update trial check right after NVS init; start the Bitair task and the Heatbit app link on Bitair boards |
+| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, and a string write of a missing key's default value that really stores the key |
+| `main/main.c` | update trial check right after NVS init; `bitair_fw_lineage_check()` right after the firmware fingerprint check; start the Bitair task and the Heatbit app link on Bitair boards |
+| `main/system.c`, `main/system.h` | `SYSTEM_firmware_fingerprints()`: the previous and the current firmware fingerprint, for the preset migration marker |
 | `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
 | `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check) |
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
@@ -112,7 +113,8 @@ All in namespace `main`: `pfan_mode`, `pfan_manual`, `led_bright`, `night_mode`,
 `hb_mqtt`, `hb_rep_ver`, `hb_work_mode`, `hb_power`, `hb_api_url`, `hb_metrics_p`, `hb_config_p`, `hb_ws_url`,
 `hb_mqtt_host`, `hb_mqtt_port`, `hb_topic_tel`, `hb_topic_cmd`, `flt_life_h`, `flt_used_h`, `oc_preset`,
 `oc_pwr_limit`, `oc_stepdown`, `oc_chip_lim`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, `update_repo`,
-`in_cur_lim_ma`, and `hb_migrated` (one-time import marker). Namespace `bitair_ota`, key `trial`: the update trial
+`in_cur_lim_ma`, `oc_preset_mig` and `oc_preset_fw` (preset migration marker, see
+[overclock-presets.md](overclock-presets.md)), and `hb_migrated` (one-time import marker). Namespace `bitair_ota`, key `trial`: the update trial
 record (written synchronously). The stock firmware's namespaces (`device`, `device_state`, and others) are read, never written.
 
 AxeAir finds the board from Heatbit's own keys in namespace `main` (`boardversion` `bitair`, `asicfrequency`,

@@ -443,6 +443,11 @@ void bitair_ota_boot_check(void)
     s_trial = r;
 }
 
+bool bitair_ota_trial_pending(void)
+{
+    return s_trial_active;
+}
+
 void bitair_ota_set_http_up(void)
 {
     s_http_up = true;

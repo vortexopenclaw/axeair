@@ -534,7 +534,8 @@ bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core
         out = match == idx ? idx : BITAIR_PRESET_CUSTOM;
         act = match == idx ? BITAIR_PRESET_BOOT_KEEP : BITAIR_PRESET_BOOT_SET_CUSTOM;
     } else if (idx == BITAIR_PRESET_CUSTOM) {
-        // Custom stays Custom, also when the values equal a preset.
+        // Apart from the two old pairs above, Custom stays Custom, also
+        // when the values equal a preset.
         out = BITAIR_PRESET_CUSTOM;
         act = BITAIR_PRESET_BOOT_KEEP;
     } else {
@@ -544,6 +545,20 @@ bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core
     }
     if (out_idx) *out_idx = out;
     return act;
+}
+
+bool bitair_fw_foreign_between(const char *prev_fp, const char *current_fp, const char *seen_fp)
+{
+    if (prev_fp == NULL || prev_fp[0] == '\0') return false;   // nothing recorded (new install, custom www reset)
+    if (seen_fp == NULL || seen_fp[0] == '\0') return false;   // no marker-aware build ran before
+    if (current_fp != NULL && strcmp(prev_fp, current_fp) == 0) return false;   // same build again
+    return strcmp(prev_fp, seen_fp) != 0;
+}
+
+bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool trial_pending)
+{
+    if (done_schema >= BITAIR_PRESET_MIGRATION_SCHEMA) return BITAIR_PRESET_SCHEMA_NONE;
+    return trial_pending ? BITAIR_PRESET_SCHEMA_ON_COMMIT : BITAIR_PRESET_SCHEMA_NOW;
 }
 
 void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,

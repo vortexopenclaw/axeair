@@ -122,6 +122,8 @@ void app_main(void)
 
     // Check firmware version migration (resets useCustomWWW on update/downgrade)
     SYSTEM_check_firmware_migration();
+    // Bitair preset migration: did an older firmware run in between?
+    bitair_fw_lineage_check();
 
     // Bitair software update trial: count crash resets, roll back a crash loop
     bitair_ota_boot_check();

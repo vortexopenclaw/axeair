@@ -295,6 +295,14 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     return Math.abs(f - this.savedFrequency) >= 0.5 || v !== this.savedVoltage;
   }
 
+  // The firmware now holds this pair (a preset tile on Settings saved it):
+  // the beyond-spec check compares against it, like the firmware does.
+  public markSaved(frequency: number, coreVoltage: number): void {
+    this.savedFrequency = Number(frequency);
+    this.savedVoltage = Number(coreVoltage);
+    this.pendingBeyondSpec = false;
+  }
+
   // Link to the Air page of the unit this form edits (Swarm opens it for another unit).
   get remoteAirUrl(): string {
     return this.uri ? `${this.uri.replace(/\/+$/, '')}/#/air` : '';

@@ -36,5 +36,7 @@ export class SettingsComponent implements AfterViewInit {
     // Keep the manual form in sync so a later Save does not undo the preset.
     this.editComponent.form?.patchValue({ frequency: p.frequency, coreVoltage: p.coreVoltage });
     this.editComponent.form?.markAsPristine();
+    // The firmware holds the preset's pair now: the beyond-spec prompt compares against it.
+    this.editComponent.markSaved(p.frequency, p.coreVoltage);
   }
 }
