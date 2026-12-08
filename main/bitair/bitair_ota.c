@@ -866,6 +866,10 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
         // not touched, and nothing restarts.
         free(buf);
         buf = NULL;
+        // A slot check that overlapped the write (the boot-time refresh)
+        // may have cached a result for the half-written slot: drop it, so
+        // the summary and the replaceStock policy see the stored copy.
+        verify_cache_drop();
         bitair_ota_refresh_slots();
         snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Stored");
         update_lock();
@@ -917,6 +921,7 @@ out:
         // removes the image header, so nothing can select this slot.
         esp_err_t e = esp_partition_erase_range(target, 0, target->erase_size > 4096 ? target->erase_size : 4096);
         ESP_LOGW(TAG, "Refused update: first sector of %s erased (%s)", target->label, esp_err_to_name(e));
+        verify_cache_drop();
         bitair_ota_refresh_slots();
     }
     free(buf);

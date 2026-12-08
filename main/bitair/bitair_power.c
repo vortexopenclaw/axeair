@@ -264,6 +264,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     }
     if (l->running_since_us == 0) {
         l->running_since_us = now;
+        if (l->grace_from_us == 0 || now - l->grace_from_us >= BITAIR_LIM_REGRACE_US) l->grace_from_us = now;
         l->state = BITAIR_LIM_STARTUP;
     }
 
@@ -306,7 +307,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
 
     l->raw_a = input_a;
     filter_push(l, input_a, in->core_power_w);
-    int64_t up = now - l->running_since_us;
+    int64_t up = now - l->grace_from_us;
 
     // Hard trip on the raw value. After a first-stage trip the frequency and
     // voltage ramp down to Quiet and the regulator current follows slowly, so
@@ -457,6 +458,7 @@ bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us)
     // keeps it, so repeated clears can't keep the latch from ever engaging.
     if (was_latched) memset(l->trip_times, 0, sizeof(l->trip_times));
     l->running_since_us = 0;   // a fresh start-up grace
+    l->grace_from_us = 0;
     filter_reset(l);
     emit(l, BITAIR_LIM_EV_CLEARED, BITAIR_LIM_WHY_NONE, now_us);
     update_state(l);

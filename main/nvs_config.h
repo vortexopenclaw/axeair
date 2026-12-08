@@ -124,6 +124,8 @@ typedef enum {
     NVS_CONFIG_INPUT_CURRENT_LIMIT,
     // Bitair: thermal step-down chip limit (lower only)
     NVS_CONFIG_OC_CHIP_LIMIT,
+    // Bitair: preset migration schema done on this unit (bitair_logic.h)
+    NVS_CONFIG_OC_PRESET_SCHEMA,
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

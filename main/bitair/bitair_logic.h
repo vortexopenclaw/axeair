@@ -161,10 +161,13 @@ uint8_t bitair_fan_apply_preset_min(uint8_t reg, bitair_fan_mode_t min_mode, boo
 // at most once a minute. A failed write is retried on the next pass (100 ms).
 // Only BITAIR_FAN_FAULT_FAILS failures in a row report a fault (mining stops
 // through SYSTEM_MODULE.hardware_fault). While faulted it retries once a
-// second, and the first good write reports the recovery.
+// second. The fault clears only after BITAIR_FAN_FAULT_CLEAR_US of good
+// writes with no failure in between, so a flaky bus can't start and stop
+// mining every few seconds.
 #define BITAIR_FAN_REFRESH_US       (60LL * 1000 * 1000)
 #define BITAIR_FAN_FAULT_FAILS      10
 #define BITAIR_FAN_FAULT_RETRY_US   (1000LL * 1000)
+#define BITAIR_FAN_FAULT_CLEAR_US   (60LL * 1000 * 1000)
 typedef struct {
     bool known;            // the EMC2101 holds `written`
     uint8_t written;
@@ -172,12 +175,13 @@ typedef struct {
     int64_t last_try_us;
     uint32_t fails;        // failed writes in a row
     bool fault;
+    int64_t ok_since_us;   // while faulted: first good write of the current good run, 0 = none
 } bitair_fan_writer_t;
 typedef enum {
     BITAIR_FAN_WRITE_OK = 0,
     BITAIR_FAN_WRITE_FAILED,     // failed, retried on the next pass
     BITAIR_FAN_WRITE_FAULT,      // this failure reached the limit: report the fault (once)
-    BITAIR_FAN_WRITE_RECOVERED,  // good write after a fault: clear it
+    BITAIR_FAN_WRITE_RECOVERED,  // good writes for BITAIR_FAN_FAULT_CLEAR_US after a fault: clear it
 } bitair_fan_write_event_t;
 void bitair_fan_writer_init(bitair_fan_writer_t *w);
 bool bitair_fan_writer_due(const bitair_fan_writer_t *w, uint8_t reg, int64_t now_us);
@@ -301,36 +305,78 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv);
 // it goes down (the chip never runs the old frequency on a lower voltage),
 // voltage first otherwise.
 bool bitair_preset_freq_first(float current_mhz, float new_mhz);
-// Preset index for a frequency/voltage pair that an earlier preset table used
-// (or Heatbit's factory 600 MHz / 1150 mV), else BITAIR_PRESET_CUSTOM.
-int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv);
+// Preset migration schema. presets_boot stores it in NVS (oc_preset_mig)
+// after the boot step, so the migration of old preset values runs once per
+// firmware that raises it, not at every boot. Raise it when the preset table
+// changes, and add the old values to the legacy table with the new number.
+#define BITAIR_PRESET_MIGRATION_SCHEMA 1
+// Preset index for a frequency/voltage pair that a released preset table used
+// and that a unit with migration schema `done_schema` hasn't been migrated
+// from yet, else BITAIR_PRESET_CUSTOM. Schema 1: air.1 to air.6 Quiet 525/1150
+// and Stock 600/1150 (also Heatbit's factory setting). Both hash badly here.
+int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv, uint16_t done_schema);
 
 // Preset state at boot, before mining starts (docs/overclock-presets.md):
-//  - a stored preset id keeps its preset. Values that differ from the table
-//    (the table changed in an update) are written again from the table,
-//  - Custom or unset values that equal a preset become that preset,
-//  - Custom or unset values of an older preset table, or Heatbit's factory
-//    600 MHz / 1150 mV, become the matching preset with today's values,
 //  - nothing stored at all (no preset, frequency or voltage): Stock,
+//  - once per migration schema (done_schema < BITAIR_PRESET_MIGRATION_SCHEMA):
+//    the released old preset pairs 525/1150 and 600/1150 become Quiet
+//    525/1175 and Stock 600/1200, whatever the stored label (preset, Custom
+//    or unset). Nothing else is migrated,
+//  - a stored preset id whose values equal the table: nothing to do,
+//  - a stored preset id with other values (a hand edit or an overheat
+//    recovery that a restart interrupted before the id was rewritten):
+//    stored as Custom, the values stay. A boot never raises a setting,
+//  - a stored Custom stays Custom, even when its values equal a preset,
 //  - an unset or unknown id with the user's own values is stored as Custom,
-//    and the values stay as they are.
+//    and the values stay as they are (air.6 showed these as Custom).
 // stored_id is NULL when the oc_preset key is missing. core_settings_stored:
-// the frequency or voltage key exists in NVS.
+// the frequency or voltage key exists in NVS. done_schema: the stored
+// migration schema (0 when missing).
 typedef enum {
     BITAIR_PRESET_BOOT_KEEP = 0,    // nothing to write
     BITAIR_PRESET_BOOT_SET_ID,      // the values already match *out_idx: store its id
     BITAIR_PRESET_BOOT_APPLY,       // store the id of *out_idx and write its frequency and voltage
     BITAIR_PRESET_BOOT_SET_CUSTOM,  // store "custom", keep the values
 } bitair_preset_boot_t;
-bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, float frequency_mhz,
-                                                uint16_t core_voltage_mv, int *out_idx);
+bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, uint16_t done_schema,
+                                                float frequency_mhz, uint16_t core_voltage_mv, int *out_idx);
+
+// One pass of the runtime preset check (bitair.c presets_poll).
+//  id_stored: the oc_preset key exists in NVS. While it doesn't, the cached
+//    value is only the default and says nothing about the user's choice, so
+//    nothing is applied or relabelled.
+//  seen: the id handled last. A new preset id applies that preset.
+//  settled: the last preset apply is old enough that the values must match.
+typedef struct {
+    bool update_seen;     // store id as the new seen value
+    bool apply;           // apply preset *active (newly selected)
+    bool to_custom;       // values no longer match the stored preset: store "custom"
+    bool set_active;      // active holds the preset in effect (or BITAIR_PRESET_CUSTOM)
+    int active;
+} bitair_preset_poll_t;
+void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
+                               uint16_t core_voltage_mv, bool settled, bitair_preset_poll_t *out);
+
+// Beyond the Heatbit chip spec: nominal core power (the preset model, f * V^2
+// from the 600 MHz / 1150 mV reference) above BITAIR_SPEC_CHIP_W, or a
+// frequency above the Max preset. The Max preset is beyond spec by the same
+// rule. Setting such a pair by hand needs the same acknowledgement as Max.
+bool bitair_core_pair_beyond_spec(float frequency_mhz, uint16_t core_voltage_mv);
+// PATCH /api/system on a Bitair: true when the request moves frequency and
+// voltage to a different pair that is beyond spec, so it needs
+// ocBeyondSpecAck. Missing fields keep the current value. A request that
+// leaves an already acknowledged pair as it is needs nothing.
+bool bitair_core_patch_needs_ack(float cur_mhz, uint16_t cur_mv, bool has_mhz, float new_mhz, bool has_mv,
+                                 uint16_t new_mv);
 #define BITAIR_PRESET_DEFAULT_ID "stock"
 
 // Manual frequency and voltage dropdowns on a Bitair (/api/system/asic). The
 // Gamma lists don't fit this board: they mark 525 MHz / 1150 mV as default,
 // lack the preset points and offer voltages that hash badly here. Frequencies
-// stop at Max (675 MHz), so a dropdown choice never skips the beyond-spec
-// acknowledgement of the Max preset. PATCH still accepts the full range.
+// stop at Max (675 MHz). Pairs beyond spec (bitair_core_pair_beyond_spec, for
+// example 675/1225, 675/1250 or 650/1250) need ocBeyondSpecAck in the PATCH,
+// like the Max preset, and the Settings form asks first. PATCH still accepts
+// the full range.
 // Zero-terminated, like the AsicConfig lists.
 #define BITAIR_DEFAULT_FREQUENCY_MHZ 600
 #define BITAIR_DEFAULT_VOLTAGE_MV    1200

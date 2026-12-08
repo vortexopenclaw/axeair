@@ -407,14 +407,21 @@ bitair_fan_write_event_t bitair_fan_writer_result(bitair_fan_writer_t *w, uint8_
 {
     w->last_try_us = now_us;
     if (ok) {
-        bool was_fault = w->fault;
         w->known = true;
         w->written = reg;
         w->last_ok_us = now_us;
         w->fails = 0;
+        if (!w->fault) return BITAIR_FAN_WRITE_OK;
+        // Faulted: clear only after a run of good writes that lasts the hold
+        // time (one retry a second), so an intermittent bus can't cycle
+        // mining (and the limiter's start-up grace) every few seconds.
+        if (w->ok_since_us == 0) w->ok_since_us = now_us;
+        if (now_us - w->ok_since_us < BITAIR_FAN_FAULT_CLEAR_US) return BITAIR_FAN_WRITE_OK;
         w->fault = false;
-        return was_fault ? BITAIR_FAN_WRITE_RECOVERED : BITAIR_FAN_WRITE_OK;
+        w->ok_since_us = 0;
+        return BITAIR_FAN_WRITE_RECOVERED;
     }
+    w->ok_since_us = 0;
     w->known = false;
     if (w->fails < UINT32_MAX) w->fails++;
     if (!w->fault && w->fails >= BITAIR_FAN_FAULT_FAILS) {
@@ -445,15 +452,16 @@ static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
 const uint16_t BITAIR_FREQUENCY_OPTIONS[] = {400, 450, 500, 525, 550, 575, 600, 625, 650, 675, 0};
 const uint16_t BITAIR_VOLTAGE_OPTIONS[]   = {1150, 1175, 1200, 1225, 1250, 0};
 
-// Frequency/voltage pairs that earlier preset tables used (git history and
-// releases up to air.6), with the preset that replaces each one. Heatbit's
-// factory setting 600 MHz / 1150 mV is the old Stock point.
-static const struct { uint16_t mhz; uint16_t mv; const char *id; } LEGACY_PRESET_POINTS[] = {
-    {600, 1150, "stock"},        // Stock up to air.6, and Heatbit's factory setting
-    {525, 1150, "quiet"},        // Quiet up to air.6
-    {525, 1100, "quiet"},        // Quiet before the first release
-    {625, 1175, "performance"},  // Performance before the first release
-    {700, 1250, "max"},          // Max before the first release
+// Frequency/voltage pairs that released preset tables used, with the preset
+// that replaces each one and the migration schema that moves them. Only
+// pairs that ran as a preset in a release belong here: pre-release points can
+// only be a user's own Custom setting on a released unit, and those are never
+// touched. Schema 1 (air.7): both old pairs hash badly on this chip (about
+// 13 % errors at 600/1150, 1.4 % at 525/1150), so they move whatever the
+// stored label.
+static const struct { uint16_t mhz; uint16_t mv; const char *id; uint16_t schema; } LEGACY_PRESET_POINTS[] = {
+    {600, 1150, "stock", 1},     // Stock air.1 to air.6, and Heatbit's factory setting
+    {525, 1150, "quiet", 1},     // Quiet air.1 to air.6
 };
 #define LEGACY_PRESET_POINTS_N ((int)(sizeof(LEGACY_PRESET_POINTS) / sizeof(LEGACY_PRESET_POINTS[0])))
 
@@ -488,9 +496,10 @@ int bitair_preset_match(float frequency_mhz, uint16_t core_voltage_mv)
     return BITAIR_PRESET_CUSTOM;
 }
 
-int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv)
+int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv, uint16_t done_schema)
 {
     for (int i = 0; i < LEGACY_PRESET_POINTS_N; i++) {
+        if (done_schema >= LEGACY_PRESET_POINTS[i].schema) continue;   // migrated before
         float d = frequency_mhz - (float)LEGACY_PRESET_POINTS[i].mhz;
         if (d > -0.5f && d < 0.5f && core_voltage_mv == LEGACY_PRESET_POINTS[i].mv) {
             return bitair_preset_index(LEGACY_PRESET_POINTS[i].id);
@@ -499,35 +508,94 @@ int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv)
     return BITAIR_PRESET_CUSTOM;
 }
 
-bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, float frequency_mhz,
-                                                uint16_t core_voltage_mv, int *out_idx)
+bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, uint16_t done_schema,
+                                                float frequency_mhz, uint16_t core_voltage_mv, int *out_idx)
 {
     int idx = stored_id != NULL ? bitair_preset_index(stored_id) : -2;
     int match = bitair_preset_match(frequency_mhz, core_voltage_mv);
+    int legacy = bitair_preset_legacy_match(frequency_mhz, core_voltage_mv, done_schema);
     bitair_preset_boot_t act = BITAIR_PRESET_BOOT_KEEP;
     int out = BITAIR_PRESET_CUSTOM;
-    if (idx >= 0) {
-        // A stored preset id is the user's choice: its values follow the table.
-        out = idx;
-        act = match == idx ? BITAIR_PRESET_BOOT_KEEP : BITAIR_PRESET_BOOT_APPLY;
-    } else if (match >= 0) {
-        // Custom (or unset) values that equal a preset are that preset.
-        out = match;
-        act = BITAIR_PRESET_BOOT_SET_ID;
-    } else if ((out = bitair_preset_legacy_match(frequency_mhz, core_voltage_mv)) >= 0) {
-        // Values of an older preset table or Heatbit's factory setting.
+    if (!core_settings_stored && (stored_id == NULL || idx >= 0)) {
+        // Nothing stored (a new install): Stock. A stored preset whose values
+        // were never written gets them.
+        out = idx >= 0 ? idx : bitair_preset_index(BITAIR_PRESET_DEFAULT_ID);
         act = BITAIR_PRESET_BOOT_APPLY;
-    } else if (stored_id == NULL && !core_settings_stored) {
-        // Nothing stored at all: start on Stock.
-        out = bitair_preset_index("stock");
+    } else if (legacy >= 0) {
+        // Once per migration schema: a released old preset pair, whatever
+        // the label, moves to today's values of that preset.
+        out = legacy;
         act = BITAIR_PRESET_BOOT_APPLY;
-    } else if (stored_id == NULL || idx != BITAIR_PRESET_CUSTOM) {
+    } else if (idx >= 0) {
+        // A stored preset: nothing to do when its values match. Otherwise the
+        // values were changed (by hand, or by overheat recovery) and a restart
+        // came before the id was rewritten: keep them, as Custom. A boot never
+        // raises a setting.
+        out = match == idx ? idx : BITAIR_PRESET_CUSTOM;
+        act = match == idx ? BITAIR_PRESET_BOOT_KEEP : BITAIR_PRESET_BOOT_SET_CUSTOM;
+    } else if (idx == BITAIR_PRESET_CUSTOM) {
+        // Custom stays Custom, also when the values equal a preset.
+        out = BITAIR_PRESET_CUSTOM;
+        act = BITAIR_PRESET_BOOT_KEEP;
+    } else {
         // Unset or unknown id with the user's own values: keep them, as Custom.
         out = BITAIR_PRESET_CUSTOM;
         act = BITAIR_PRESET_BOOT_SET_CUSTOM;
     }
     if (out_idx) *out_idx = out;
     return act;
+}
+
+void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
+                               uint16_t core_voltage_mv, bool settled, bitair_preset_poll_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->active = BITAIR_PRESET_CUSTOM;
+    // A missing key reads as the default: not a choice, never applied.
+    if (!id_stored || id == NULL) return;
+    int idx = bitair_preset_index(id);
+    if (seen == NULL || strcmp(id, seen) != 0) {
+        out->update_seen = true;
+        if (idx >= 0) {
+            out->apply = true;
+            out->active = idx;
+            out->set_active = true;
+            return;
+        }
+    }
+    int match = bitair_preset_match(frequency_mhz, core_voltage_mv);
+    if (idx >= 0 && match != idx) {
+        // Frequency or voltage changed outside the preset (by hand, or by the
+        // overheat protection): the preset no longer applies.
+        if (settled) {
+            out->to_custom = true;
+            out->set_active = true;
+        }
+        return;
+    }
+    out->active = idx >= 0 ? idx : BITAIR_PRESET_CUSTOM;
+    out->set_active = true;
+}
+
+bool bitair_core_pair_beyond_spec(float frequency_mhz, uint16_t core_voltage_mv)
+{
+    const bitair_preset_t *max = &PRESETS[BITAIR_PRESET_COUNT - 1];
+    if (!(frequency_mhz > 0.0f) || core_voltage_mv == 0) return false;
+    if (frequency_mhz > (float)max->frequency_mhz + 0.5f) return true;
+    float v = (float)core_voltage_mv / 1150.0f;
+    float core_w = BITAIR_STOCK_REF_CORE_W * (frequency_mhz / 600.0f) * v * v;
+    return core_w > BITAIR_SPEC_CHIP_W;
+}
+
+bool bitair_core_patch_needs_ack(float cur_mhz, uint16_t cur_mv, bool has_mhz, float new_mhz, bool has_mv,
+                                 uint16_t new_mv)
+{
+    if (!has_mhz && !has_mv) return false;
+    float f = has_mhz ? new_mhz : cur_mhz;
+    uint16_t v = has_mv ? new_mv : cur_mv;
+    float d = f - cur_mhz;
+    if (d > -0.5f && d < 0.5f && v == cur_mv) return false;   // unchanged
+    return bitair_core_pair_beyond_spec(f, v);
 }
 
 bool bitair_preset_freq_first(float current_mhz, float new_mhz)

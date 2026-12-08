@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host unit tests for the Bitair purifier logic, the fuse-safe power limiter,
 # the update policy and the chip lock check (no ESP-IDF required). Then the
-# power management loop harness and the fuzzers.
+# power management loop harness, the fuzzers, and the update and settings
+# harnesses.
 #   STRICT=0    report harness violations without failing
 #   FUZZ_SCALE  fuzz iteration counts in percent (default 10, 100 = full run)
 #   CJSON_DIR   directory with cJSON.c/cJSON.h (default: managed_components)
@@ -65,3 +66,13 @@ cc -std=c11 -O1 $SAN -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-fun
    -I"$HERE/ota_harness/stubs" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
    "$HERE/ota_harness/harness.c" "$ROOT/main/bitair/bitair_ota_logic.c" "${OUT}_cjson.o" -o "${OUT}_ota_harness"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"
+
+# The real settings cache (main/nvs_config.c) against a fake NVS store and
+# save queue: a write of a missing key's default value must store the key.
+echo
+echo "== nvs_harness: nvs_config.c settings cache"
+cc -std=c11 -O1 $SAN -Wall -Wextra -Werror \
+   -I"$HERE/nvs_harness/stubs" -I"$ROOT/main" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
+   "$HERE/nvs_harness/harness.c" "${OUT}_cjson.o" -lm -o "${OUT}_nvs_harness"
+ASAN_OPTIONS=detect_leaks=0 "${OUT}_nvs_harness"
+

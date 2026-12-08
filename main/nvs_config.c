@@ -172,6 +172,8 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_INPUT_CURRENT_LIMIT]                   = {.nvs_key_name = "in_cur_lim_ma",   .type = TYPE_U16,   .default_value = {.u16 = BITAIR_INPUT_LIMIT_DEFAULT_MA},              .rest_name = "inputCurrentLimitMa",                .min = BITAIR_INPUT_LIMIT_MIN_MA, .max = BITAIR_INPUT_LIMIT_MAX_MA},
     // Thermal step-down chip limit: lower only (45..67 C), see docs/power-safety.md
     [NVS_CONFIG_OC_CHIP_LIMIT]                         = {.nvs_key_name = "oc_chip_lim",     .type = TYPE_U16,   .default_value = {.u16 = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},              .rest_name = "ocChipLimitC",                       .min = BITAIR_OC_CHIP_LIMIT_MIN_C, .max = BITAIR_OC_CHIP_LIMIT_DEFAULT_C},
+    // Preset migration schema done on this unit (internal, not in the API). The old preset values move once per schema.
+    [NVS_CONFIG_OC_PRESET_SCHEMA]                      = {.nvs_key_name = "oc_preset_mig",   .type = TYPE_U16,   .default_value = {.u16 = 0}},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)
@@ -715,7 +717,10 @@ char *nvs_config_get_string_indexed(NvsConfigKey key, int index)
 void nvs_config_set_string(NvsConfigKey key, const char *value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_STR || (setting->value[0].str && strcmp(setting->value[0].str, value) == 0)) return;
+    if (!setting || setting->type != TYPE_STR || value == NULL) return;
+    // Skip only when the key is stored with this value. A missing key reads
+    // as its default, and writing the default must still store the key.
+    if (setting->is_set && setting->value[0].str && strcmp(setting->value[0].str, value) == 0) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_STR, .value.str = strdup(value) };
     if (!update.value.str) return;

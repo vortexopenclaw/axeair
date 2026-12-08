@@ -29,7 +29,7 @@ upstream's issue templates, because Issues are off.
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
 | `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch, MQTT, reported version) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
-| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table, one-time import of the stock Wi-Fi settings |
+| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig`), one-time import of the stock Wi-Fi settings, and a string write of a missing key's default value that really stores the key |
 | `main/main.c` | update trial check right after NVS init; start the Bitair task and the Heatbit app link on Bitair boards |
 | `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
 | `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check) |

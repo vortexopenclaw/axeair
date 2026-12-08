@@ -84,7 +84,7 @@ below it. The limits below keep a wide margin on top of that.
 | Chip / regulator temperature | chip 67 °C (`ocChipLimitC`, lower only, 45 to 67), regulator 80 °C | Gradual thermal step-down: 25 MHz down after 10 s over, again every 60 s while over, floor 400 MHz. Voltage follows the measured curve at the capped frequency, never above the setting. Back up 25 MHz per 5 min below chip limit - 5 °C, regulator 75 °C and AxeOS power below the Power Limit (AxeOS) - 1 W. See [overclock-presets.md](overclock-presets.md#automatic-step-down). |
 | TPS546 current warn/fault | 35 A / 40 A | Unchanged (regulator protection). |
 | Sensor failure | | Regulator readings missing or implausible for 5 s: capped at the Stock preset (600 MHz / 1200 mV, never above your own voltage) until they are valid again for 30 s. The hard trip checks every reading during those 30 s. |
-| Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. |
+| Start-up | | No sustained limiting during the first 30 s after the ASIC starts, no hard trip during the first 10 s. One grace per 5 minutes: if mining stops and starts again sooner (a fan fault, pools, a pause), the earlier grace continues instead of starting over. Clearing a trip gives a fresh one. |
 
 The limiter never changes your saved settings. It caps what is applied, and the UI shows both the set and the
 effective frequency (`frequency` and `frequencyEffective`). A new manual setting or preset drops the cap and the
@@ -194,7 +194,8 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
 - The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
-  manual over-limit, start-up grace, sensor failure fallback, preset table against 1.8 A, the input limiter
+  manual over-limit, start-up grace (once per 5 minutes, so quick stop/start cycles can't skip the checks), sensor
+  failure fallback, preset table against 1.8 A, the input limiter
   together with the thermal step-down (lowest cap wins, the thermal cap steps from the limited frequency), a 1.9 V
   setting that trips and latches, the setting range, and stale samples during a blocked loop.
 - `main/bitair/bitair_logic.c` (`bitair_thermal_update`) and `test/bitair_host/test_bitair_logic.c`: thermal

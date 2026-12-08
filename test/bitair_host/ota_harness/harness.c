@@ -274,11 +274,20 @@ esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t 
     return ESP_OK;
 }
 
+// Runs once after the first chunk is written (then clears itself): stands in
+// for another task that checks the slots while the write is in progress.
+static void (*g_write_hook)(void);
+
 esp_err_t esp_ota_write(esp_ota_handle_t h, const void *data, size_t len)
 {
     if (h != 1 || !g_ota.open || g_ota.off + len > SLOT_SIZE) return ESP_FAIL;
     memcpy(g_flash[g_ota.slot] + g_ota.off, data, len);
     g_ota.off += len;
+    if (g_write_hook != NULL) {
+        void (*hook)(void) = g_write_hook;
+        g_write_hook = NULL;
+        hook();
+    }
     return ESP_OK;
 }
 
@@ -777,7 +786,7 @@ static void test_store_slot_policy(void)
     verify_cache_drop();
     CHECK(upload(&r, &STOCK38, "storeStockCopy=1&replaceStock=1", STOCK38.hex) == ESP_FAIL);
     CHECK(strstr(r.resp, "only Heatbit stock") != NULL && g_ota_begins == 0 && boot_untouched());
-    // Twice in a row (running from ota_0 this time, target ota_1).
+    // Running from ota_0 this time, target ota_1.
     unit_reset();
     put_slot(&P_OTA0, &AIR_NEW);
     put_slot(&P_OTA1, &AIR_OLD);
@@ -785,6 +794,45 @@ static void test_store_slot_policy(void)
     verify_cache_drop();
     CHECK(upload(&r, &STOCK38, "storeStockCopy=1", STOCK38.hex) == ESP_OK);
     CHECK(slot_holds(&P_OTA1, &STOCK38) && slot_holds(&P_OTA0, &AIR_NEW) && boot_untouched());
+}
+
+// The boot-time slot refresh runs while a store writes the same slot: it
+// caches "not valid" for the half-written image. The store must not leave
+// that behind, or the next install would overwrite the stored copy without
+// replaceStock (findings A-1).
+static void test_store_during_slot_refresh(void)
+{
+    httpd_req_t r;
+    unit_reset();
+    g_write_hook = bitair_ota_refresh_slots;
+    CHECK(upload(&r, &STOCK38, "storeStockCopy=1", STOCK38.hex) == ESP_OK);
+    CHECK(g_write_hook == NULL);   // the hook ran during the write
+    CHECK(slot_holds(&P_OTA0, &STOCK38) && boot_untouched());
+    cJSON *info = cJSON_CreateObject();
+    bitair_ota_add_json(info);
+    CHECK(json_num(info, "otaTargetHoldsStock") == 1);
+    CHECK(strcmp(json_str(info, "stockSlot"), "ota_0") == 0);
+    CHECK(strcmp(json_str(info, "otaPolicy"), "replace-stock-ack-required") == 0);
+    cJSON_Delete(info);
+    CHECK(upload(&r, &AIR_NEW, NULL, AIR_NEW.hex) == ESP_FAIL);
+    CHECK(strcmp(r.status, "409 Conflict") == 0 && strstr(r.resp, "replaceStock") != NULL);
+    CHECK(slot_holds(&P_OTA0, &STOCK38) && g_set_boot == 0 && g_restarts == 0);
+    // A refused store whose first sector gets erased leaves no stale
+    // "valid" entry either.
+    unit_reset();
+    put_slot(&P_OTA0, &STOCK38);
+    verify_cache_drop();
+    bitair_ota_refresh_slots();               // caches ota_0 as a valid stock copy
+    char wrong[65];
+    strcpy(wrong, STOCK38.hex);
+    wrong[0] = wrong[0] == '0' ? '1' : '0';
+    CHECK(upload(&r, &STOCK38, "storeStockCopy=1&replaceStock=1", wrong) == ESP_FAIL);
+    CHECK(slot_header_erased(&P_OTA0));
+    info = cJSON_CreateObject();
+    bitair_ota_add_json(info);
+    CHECK(json_num(info, "otaTargetHoldsStock") == 0);
+    CHECK(strcmp(json_str(info, "stockSlot"), "factory") == 0);
+    cJSON_Delete(info);
 }
 
 // The other modes still select the slot and restart (proves the counters).
@@ -862,6 +910,7 @@ int main(void)
     test_store_prechecks();
     test_store_failures_after_erase();
     test_store_slot_policy();
+    test_store_during_slot_refresh();
     test_other_modes_unchanged();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

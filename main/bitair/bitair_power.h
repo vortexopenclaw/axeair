@@ -43,6 +43,11 @@
 #define BITAIR_LIM_AVG_SAMPLES          10                       // 5 s moving average at 2 Hz
 #define BITAIR_LIM_STARTUP_US           (30LL * 1000 * 1000)     // sustained-limit grace after the ASIC starts
 #define BITAIR_LIM_TRIP_GRACE_US        (10LL * 1000 * 1000)     // hard-trip grace after the ASIC starts
+// One start-up grace per window: a restart within this time of the last grace
+// start (a fault, pool or pause that comes and goes) continues the earlier
+// grace instead of getting a new one, so rapid stop/start cycles can't keep
+// the hard trip and the sustained limit from ever being checked.
+#define BITAIR_LIM_REGRACE_US           (5LL * 60 * 1000 * 1000)
 #define BITAIR_LIM_TRIP_HOLD_US         (2LL * 1000 * 1000)
 #define BITAIR_LIM_OVER_HOLD_US         (3LL * 1000 * 1000)
 #define BITAIR_LIM_STEP_SETTLE_US       (8LL * 1000 * 1000)
@@ -178,6 +183,7 @@ typedef struct {
     float req_mhz;
     uint16_t req_mv;
     int64_t running_since_us;
+    int64_t grace_from_us;     // start of the current start-up grace (0 = none yet)
     int64_t over_since_us;
     int64_t below_since_us;
     int64_t last_step_us;

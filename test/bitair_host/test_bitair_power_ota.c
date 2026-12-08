@@ -492,6 +492,50 @@ static void test_limiter_clear_keeps_count(void)
 }
 
 // The trip and fallback caps sit on the measured voltage curve's safe side.
+// Findings B-L3: mining that stops and starts again quickly (a fan fault
+// that comes and goes, pools dropping in and out) must not get a new
+// start-up grace every time, or the hard trip and the sustained limit are
+// never checked.
+static void test_limiter_rapid_restart_no_regrace(void)
+{
+    sim_t s;
+    // Above the trip level the whole time, running 8 s out of every 9 s.
+    sim_init(&s, 2000, 650, 1200);
+    for (int c = 0; c < 10 && s.trips == 0; c++) {
+        s.running = true;
+        sim_run(&s, 8 * S, true, 2.6f);
+        s.running = false;
+        sim_run(&s, 1 * S, true, 0.1f);
+    }
+    CHECK(s.trips == 1);
+    // Above the sustained limit, running 20 s out of every 21 s: it steps down.
+    sim_init(&s, 2000, 650, 1200);
+    for (int c = 0; c < 6; c++) {
+        s.running = true;
+        sim_run(&s, 20 * S, true, 2.2f);
+        s.running = false;
+        sim_run(&s, 1 * S, true, 0.1f);
+    }
+    CHECK(s.steps >= 1);
+    CHECK(s.trips == 0);
+    // A restart after the re-grace window gets the full grace again.
+    sim_init(&s, 2000, 650, 1200);
+    sim_run(&s, 40 * S, true, 1.5f);
+    s.running = false;
+    sim_run(&s, BITAIR_LIM_REGRACE_US, true, 0.1f);
+    s.running = true;
+    sim_run(&s, 9 * S, true, 2.6f);
+    CHECK(s.trips == 0 && s.steps == 0 && s.l.state == BITAIR_LIM_STARTUP);
+    // Clearing a trip (user action) gives a fresh grace too.
+    sim_init(&s, 2000, 650, 1200);
+    sim_run(&s, 31 * S, true, 1.5f);
+    sim_run(&s, 3 * S, true, 2.6f);
+    CHECK(s.trips == 1);
+    CHECK(bitair_limiter_clear(&s.l, s.t));
+    sim_run(&s, 9 * S, true, 2.6f);
+    CHECK(s.trips == 1);
+}
+
 static void test_limiter_trip_voltage(void)
 {
     CHECK(BITAIR_LIM_TRIP_MV == bitair_curve_mv(BITAIR_LIM_TRIP_MHZ));
@@ -1216,6 +1260,7 @@ int main(void)
     test_limiter_trip_voltage();
     test_limiter_fallback_window_trips();
     test_limiter_clear_keeps_count();
+    test_limiter_rapid_restart_no_regrace();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();

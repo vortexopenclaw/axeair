@@ -509,16 +509,18 @@ static void preset_apply(int idx, const char *why)
 }
 
 // Boot: bring the stored preset in line with the table before mining starts
-// (bitair_preset_boot_resolve). Runs once, from bitair_init.
+// (bitair_preset_boot_resolve). Runs once per boot, from bitair_init. Old
+// preset values migrate once per migration schema (oc_preset_mig).
 static void presets_boot(void)
 {
     bool id_set = nvs_config_has_key(NVS_CONFIG_OC_PRESET);
     char *id = id_set ? nvs_config_get_string(NVS_CONFIG_OC_PRESET) : NULL;
     bool core_set = nvs_config_has_key(NVS_CONFIG_ASIC_FREQUENCY) || nvs_config_has_key(NVS_CONFIG_ASIC_VOLTAGE);
+    uint16_t schema = nvs_config_has_key(NVS_CONFIG_OC_PRESET_SCHEMA) ? nvs_config_get_u16(NVS_CONFIG_OC_PRESET_SCHEMA) : 0;
     float freq = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     uint16_t mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     int idx = BITAIR_PRESET_CUSTOM;
-    bitair_preset_boot_t act = bitair_preset_boot_resolve(id, core_set, freq, mv, &idx);
+    bitair_preset_boot_t act = bitair_preset_boot_resolve(id, core_set, schema, freq, mv, &idx);
     const bitair_preset_t *p = bitair_preset_get(idx);
     switch (act) {
         case BITAIR_PRESET_BOOT_APPLY:
@@ -547,12 +549,17 @@ static void presets_boot(void)
     const char *seen = p != NULL ? p->id : "custom";
     snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", seen);
     free(id);
+    // After the preset writes (one queue, in order): the migration is done.
+    if (schema < BITAIR_PRESET_MIGRATION_SCHEMA) {
+        ESP_LOGI(TAG, "Preset migration schema %u -> %u", schema, BITAIR_PRESET_MIGRATION_SCHEMA);
+        nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, BITAIR_PRESET_MIGRATION_SCHEMA);
+    }
     if (act == BITAIR_PRESET_BOOT_KEEP) return;
     // The writes go through the NVS queue. Wait briefly so the first ASIC
     // init already reads the new values (the loop would pick them up anyway).
     for (int i = 0; i < 20; i++) {
         char *now_id = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
-        bool done = now_id != NULL && strcmp(now_id, seen) == 0;
+        bool done = nvs_config_has_key(NVS_CONFIG_OC_PRESET) && now_id != NULL && strcmp(now_id, seen) == 0;
         free(now_id);
         if (done && act == BITAIR_PRESET_BOOT_APPLY) {
             done = bitair_preset_match(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
@@ -565,32 +572,25 @@ static void presets_boot(void)
 
 static void presets_poll(int64_t now)
 {
+    bool stored = nvs_config_has_key(NVS_CONFIG_OC_PRESET);
     char *id = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
     if (id == NULL) return;
-    int idx = bitair_preset_index(id);
-    if (strcmp(id, s_preset_seen) != 0) {
-        snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id);
-        if (idx >= 0) {
-            preset_apply(idx, "selected");
-        }
-    }
+    bitair_preset_poll_t d;
+    bitair_preset_poll_decide(stored, id, s_preset_seen, nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
+                              nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE), now - s_preset_applied_us > PRESET_SETTLE_US,
+                              &d);
+    if (d.update_seen) snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id);
     free(id);
-
-    float freq = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
-    uint16_t mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
-    int match = bitair_preset_match(freq, mv);
-    if (idx >= 0 && match != idx) {
-        if (now - s_preset_applied_us > PRESET_SETTLE_US) {
-            // Frequency or voltage changed by hand (or by the overheat
-            // protection): the preset no longer applies.
-            ESP_LOGI(TAG, "Frequency/voltage changed outside the preset: preset is now custom");
-            snprintf(s_preset_seen, sizeof(s_preset_seen), "custom");
-            nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
-            s_state.preset_active = BITAIR_PRESET_CUSTOM;
-        }
+    if (d.apply) {
+        preset_apply(d.active, "selected");
         return;
     }
-    s_state.preset_active = idx >= 0 ? idx : BITAIR_PRESET_CUSTOM;
+    if (d.to_custom) {
+        ESP_LOGI(TAG, "Frequency/voltage changed outside the preset: preset is now custom");
+        snprintf(s_preset_seen, sizeof(s_preset_seen), "custom");
+        nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
+    }
+    if (d.set_active) s_state.preset_active = d.active;
 }
 
 // ---------------------------------------------------------------------------
@@ -1438,6 +1438,19 @@ bool bitair_validate_patch(const cJSON *root)
         }
         if (cv != NULL && !(cJSON_IsNumber(cv) && bitair_core_setting_valid(BITAIR_FREQ_MIN_MHZ, cv->valueint))) {
             ESP_LOGW(TAG, "coreVoltage refused (%d-%d mV on Bitair)", BITAIR_CORE_MV_MIN, BITAIR_CORE_MV_MAX);
+            ok = false;
+        }
+        // A manual pair beyond the chip spec needs the same acknowledgement
+        // as the Max preset.
+        const cJSON *ack = cJSON_GetObjectItem(root, "ocBeyondSpecAck");
+        bool acked = cJSON_IsTrue(ack) || (cJSON_IsNumber(ack) && ack->valueint == 1);
+        bool has_f = cJSON_IsNumber(fq), has_v = cJSON_IsNumber(cv);
+        if (ok && !acked &&
+            bitair_core_patch_needs_ack(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
+                                        nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE), has_f,
+                                        has_f ? (float)fq->valuedouble : 0.0f, has_v,
+                                        has_v ? (uint16_t)cv->valueint : 0)) {
+            ESP_LOGW(TAG, "frequency/coreVoltage beyond spec: needs ocBeyondSpecAck");
             ok = false;
         }
     }
