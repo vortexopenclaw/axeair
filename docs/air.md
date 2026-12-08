@@ -44,7 +44,10 @@ The page has two tabs at the top: **Indoor** (everything below, up to Outdoor) a
 - **Last 24 hours** charts: eCO₂, TVOC, sensor temperature and humidity, and fan speed, as 2-minute averages kept in
   RAM, lightly smoothed, with a minimum axis range so steady readings stay flat. They start empty after a restart.
 - **Power** card: the input current and power estimate against the limit, the measured core power, the frequency that
-  runs, and the limiter state. A step-down shows why. See [power-safety.md](power-safety.md).
+  runs, and the limiter state. A step-down shows why. After an input power trip it says the unit is capped at
+  525 MHz / 1175 mV, the internal recovery point. See [power-safety.md](power-safety.md).
+- **Noise** comes from the purifier fan, so the fan mode sets it. The performance presets in Settings only change the
+  chip's frequency and voltage, and every preset runs with the fan on Light. That's why there's no Quiet preset.
 - **Heatbit app** section: **Link** toggle, status, last command, the app's pool, and the last error with its age. A
   normal close by the server isn't shown as an error. **Link** can't be ticked until the unit has the Heatbit server
   settings, found in its Heatbit firmware copy or entered in Settings. See [heatbit-app-link.md](heatbit-app-link.md).

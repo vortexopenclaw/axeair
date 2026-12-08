@@ -135,7 +135,7 @@
         </div>
         @if (limiterAlert(info)) {
           <div class="text-red-500 text-sm mb-2" data-testid="air-power-alert">
-            Input power trip: {{ info.powerLimiterPaused === 1 ? 'mining paused' : 'running at the Quiet preset' }}. The fan keeps running.
+            Input power trip: {{ info.powerLimiterPaused === 1 ? 'mining paused' : 'capped at 525 MHz / 1175 mV' }}. The fan keeps running.
             See <a routerLink="/settings" class="text-primary">Settings</a>.
           </div>
         }

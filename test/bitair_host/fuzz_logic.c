@@ -580,8 +580,10 @@ static void test_ramp_and_recovery(void)
             CHECK(ov >= 1000 || ov == v, "recovery voltage below the regulator minimum");
             if (ov > v) raised_mv++;
             CHECK(ov <= v, "overheat recovery raised the voltage %d -> %u", v, ov);
-            if (f > 525) CHECK(of == 525.0f && ov == (v < BITAIR_LIM_TRIP_MV ? v : BITAIR_LIM_TRIP_MV),
-                               "above Quiet must give Quiet's frequency and at most its voltage");
+            if (f > 525) CHECK(of == 525.0f, "above the recovery point must give its frequency");
+            CHECK(ov == (v < BITAIR_RECOVERY_MV ? v : BITAIR_RECOVERY_MV),
+                  "recovery voltage must be min(setting, %u mV): %d -> %u", BITAIR_RECOVERY_MV, v, ov);
+            CHECK(bitair_preset_match(of, ov) == BITAIR_PRESET_CUSTOM || !ch, "a recovered setting is never a preset");
         }
     }
     long power_up = 0, in_range_raised = 0;

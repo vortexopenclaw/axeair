@@ -810,13 +810,11 @@ bool bitair_overheat_recovery(void)
     float cur_f = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     uint16_t cur_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     if (!bitair_overheat_recovery_setting(cur_f, cur_mv, &f, &mv)) {
-        ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV is at or below Quiet, left as is", cur_f, cur_mv);
+        ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV is at or below the recovery point (%u MHz / %u mV), left as is",
+                 cur_f, cur_mv, BITAIR_RECOVERY_MHZ, BITAIR_RECOVERY_MV);
         return false;
     }
-    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
-    bool is_quiet = q != NULL && f == (float)q->frequency_mhz && mv == q->core_voltage_mv;
-    ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> %s%.0f MHz / %u mV", cur_f, cur_mv, is_quiet ? "Quiet " : "",
-             f, mv);
+    ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> %.0f MHz / %u mV (Custom)", cur_f, cur_mv, f, mv);
     if (bitair_preset_freq_first(cur_f, f)) {
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
@@ -824,8 +822,9 @@ bool bitair_overheat_recovery(void)
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
     }
-    // A lower voltage than Quiet's is kept, and the setting is then Custom.
-    nvs_config_set_string(NVS_CONFIG_OC_PRESET, is_quiet ? BITAIR_QUIET_PRESET_ID : "custom");
+    // The recovery point is below every preset (host tested), so the setting
+    // is then Custom. A lower frequency or voltage than the point is kept.
+    nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
     return true;
 }
 

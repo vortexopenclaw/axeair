@@ -302,10 +302,16 @@ static void test_led(void)
 
 static void test_presets(void)
 {
-    CHECK(bitair_preset_index("quiet") == 0);
-    CHECK(bitair_preset_index("stock") == 1);
-    CHECK(bitair_preset_index("performance") == 2);
-    CHECK(bitair_preset_index("max") == 3);
+    // Three presets: Stock (default), Performance, Max. Quiet is gone: the
+    // fan mode sets the noise, and 525 MHz is only the internal overheat
+    // recovery point (BITAIR_RECOVERY_*), not a preset.
+    CHECK(BITAIR_PRESET_COUNT == 3);
+    CHECK(bitair_preset_index("stock") == 0);
+    CHECK(bitair_preset_index("performance") == 1);
+    CHECK(bitair_preset_index("max") == 2);
+    CHECK(bitair_preset_index("quiet") == -2);
+    CHECK(!bitair_preset_id_valid("quiet"));     // PATCH {"ocPreset":"quiet"} is refused (400)
+    CHECK(!bitair_preset_id_valid("Quiet"));
     CHECK(bitair_preset_index("custom") == BITAIR_PRESET_CUSTOM);
     CHECK(bitair_preset_index("overdrive") == -2);
     CHECK(bitair_preset_index(NULL) == -2);
@@ -319,6 +325,10 @@ static void test_presets(void)
         CHECK(p->beyond_spec == (p->expected_power_w - BITAIR_AXEOS_POWER_OFFSET_W > BITAIR_SPEC_CHIP_W));
         CHECK(p->expected_power_w <= 28.0f);   // below the default step-down limit
         CHECK(p->core_voltage_mv <= 1250);
+        // No preset runs Heatbit's 600 MHz with less than 1200 mV (no voltage starvation).
+        CHECK(p->frequency_mhz >= 600 && p->core_voltage_mv >= 1200);
+        // The recovery point is below every preset, so a recovered setting is never a preset.
+        CHECK(p->frequency_mhz > BITAIR_RECOVERY_MHZ);
         if (i > 0) {
             CHECK(p->frequency_mhz > bitair_preset_get(i - 1)->frequency_mhz);
             CHECK(p->expected_power_w > bitair_preset_get(i - 1)->expected_power_w);
@@ -327,15 +337,19 @@ static void test_presets(void)
         CHECK(bitair_preset_match(p->frequency_mhz, p->core_voltage_mv) == i);
     }
     CHECK(bitair_preset_get(BITAIR_PRESET_COUNT - 1)->beyond_spec);
-    CHECK(bitair_preset_get(4) == NULL && bitair_preset_get(-1) == NULL);
-    // air.7 voltages, measured on fan Light (docs/overclock-presets.md)
-    CHECK(bitair_preset_match(525.0f, 1175) == 0);
-    CHECK(bitair_preset_match(600.0f, 1200) == 1);
-    CHECK(bitair_preset_match(650.0f, 1200) == 2);
-    CHECK(bitair_preset_match(675.0f, 1225) == 3);
+    CHECK(bitair_preset_get(3) == NULL && bitair_preset_get(-1) == NULL);
+    CHECK(strcmp(bitair_preset_get(bitair_preset_index(BITAIR_PRESET_DEFAULT_ID))->id, "stock") == 0);
+    // Measured on fan Light (docs/overclock-presets.md)
+    CHECK(bitair_preset_match(600.0f, 1200) == 0);
+    CHECK(bitair_preset_match(650.0f, 1200) == 1);
+    CHECK(bitair_preset_match(675.0f, 1225) == 2);
+    CHECK(bitair_preset_match(525.0f, 1175) == BITAIR_PRESET_CUSTOM);   // the old Quiet: now Custom
     CHECK(bitair_preset_match(600.0f, 1150) == BITAIR_PRESET_CUSTOM);   // Heatbit's 600/1150: about 13 % errors
     CHECK(bitair_preset_match(525.0f, 1150) == BITAIR_PRESET_CUSTOM);
     CHECK(bitair_preset_match(601.0f, 1200) == BITAIR_PRESET_CUSTOM);
+    // The recovery point sits on the measured curve (525 MHz / 1175 mV: 0.7 to 1.0 % errors).
+    CHECK(BITAIR_RECOVERY_MHZ == 525 && BITAIR_RECOVERY_MV == 1175);
+    CHECK(bitair_curve_mv(BITAIR_RECOVERY_MHZ) == BITAIR_RECOVERY_MV);
     // Every preset runs on Light: no preset raises the fan above it.
     for (int i = 0; i < BITAIR_PRESET_COUNT; i++) CHECK(bitair_preset_get(i)->min_fan == BITAIR_FAN_SILENT);
     // Every preset voltage is at least the measured curve at its frequency.
@@ -522,23 +536,34 @@ static void test_ramp_and_order(void)
     CHECK(loops == 24);
     // Preset switch: frequency first only on the way down.
     CHECK(bitair_preset_freq_first(675, 600));     // Max -> Stock
-    CHECK(bitair_preset_freq_first(675, 525));     // Max -> Quiet
-    CHECK(!bitair_preset_freq_first(525, 600));    // Quiet -> Stock
+    CHECK(bitair_preset_freq_first(675, 525));     // Max -> recovery point
+    CHECK(!bitair_preset_freq_first(525, 600));    // recovery point -> Stock
     CHECK(!bitair_preset_freq_first(600, 600));
-    // Overheat recovery: Quiet, never upstream's -100 MHz / -100 mV.
+    // Overheat recovery: the internal recovery point 525 MHz / 1175 mV as a
+    // ceiling, never upstream's -100 MHz / -100 mV. Frequency min(setting,
+    // 525), voltage min(setting, 1175): it never raises either.
     float f;
     uint16_t mv;
-    // never raises the voltage: a lower one is kept
     CHECK(bitair_overheat_recovery_setting(600, 1150, &f, &mv) && f == 525.0f && mv == 1150);
     CHECK(bitair_overheat_recovery_setting(650, 1100, &f, &mv) && f == 525.0f && mv == 1100);
     CHECK(bitair_overheat_recovery_setting(675, 1225, &f, &mv) && f == 525.0f && mv == 1175);
     CHECK(bitair_overheat_recovery_setting(600, 1200, &f, &mv) && f == 525.0f && mv == 1175);
-    // a second event at Quiet changes nothing (upstream: 425 MHz / 1050 mV, then 950 mV)
+    // At or below 525 MHz the voltage is still capped at 1175 mV.
+    CHECK(bitair_overheat_recovery_setting(500, 1250, &f, &mv) && f == 500.0f && mv == 1175);
+    CHECK(bitair_overheat_recovery_setting(525, 1200, &f, &mv) && f == 525.0f && mv == 1175);
+    // a second event at the recovery point changes nothing (upstream: 425 MHz / 1050 mV, then 950 mV)
     CHECK(!bitair_overheat_recovery_setting(525, 1175, &f, &mv) && f == 525.0f && mv == 1175);
     CHECK(!bitair_overheat_recovery_setting(450, 1100, &f, &mv) && f == 450.0f && mv == 1100);
-    CHECK(bitair_overheat_recovery_setting(NAN, 1150, &f, &mv) && f == 525.0f);
-    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
-    CHECK(q && q->frequency_mhz == 525 && q->core_voltage_mv == 1175);
+    CHECK(!bitair_overheat_recovery_setting(400, 1175, &f, &mv) && f == 400.0f && mv == 1175);
+    CHECK(bitair_overheat_recovery_setting(NAN, 1150, &f, &mv) && f == 525.0f && mv == 1150);
+    // Whatever it writes is never a preset, so the setting is then Custom.
+    for (int fi = 400; fi <= 800; fi += 5) {
+        for (int vi = 1000; vi <= 1400; vi += 5) {
+            bitair_overheat_recovery_setting((float)fi, (uint16_t)vi, &f, &mv);
+            CHECK(f <= (float)fi && mv <= vi && f <= 525.0f && mv <= 1175);
+            CHECK(bitair_preset_match(f, mv) == BITAIR_PRESET_CUSTOM);
+        }
+    }
 }
 
 // Boot-time preset migration (bitair_preset_boot_resolve). The boot helper in
@@ -546,6 +571,7 @@ static void test_ramp_and_order(void)
 // and BITAIR_PRESET_MIGRATION_SCHEMA is stored afterwards (at boot, or when
 // the update trial commits, see test_preset_migration_lineage).
 #define MIG_NONE 0                                 // no migration stored yet (air.6, or a new install)
+#define MIG_SCHEMA1 1                              // builds of main with Quiet 525/1175 stored schema 1
 #define MIG_DONE BITAIR_PRESET_MIGRATION_SCHEMA    // migrated on an earlier boot
 typedef struct { const char *id; uint16_t mhz; uint16_t mv; } boot_out_t;
 
@@ -590,6 +616,7 @@ static boot_out_t boot_run(const char *stored_id, bool core_stored, uint16_t mhz
 
 static void test_preset_boot_migration(void)
 {
+    CHECK(BITAIR_PRESET_MIGRATION_SCHEMA == 2);   // raised for the Quiet removal: runs once more
     // Fresh install, nothing stored: Stock 600/1200 (also with defaults that look like an old preset).
     boot_out_t o = boot_run(NULL, false, 250, 1400);
     BOOT_IS(o, "stock", 600, 1200);
@@ -600,35 +627,60 @@ static void test_preset_boot_migration(void)
     // First boot after Heatbit stock: no oc_preset, Heatbit's factory 600/1150 -> Stock 600/1200.
     o = boot_run(NULL, true, 600, 1150);
     BOOT_IS(o, "stock", 600, 1200);
-    // Old Stock 600/1150 stored by air.1 to air.6 -> Stock 600/1200.
-    o = boot_run("stock", true, 600, 1150);
-    BOOT_IS(o, "stock", 600, 1200);
-    // Old Quiet 525/1150 -> Quiet 525/1175.
-    o = boot_run("quiet", true, 525, 1150);
-    BOOT_IS(o, "quiet", 525, 1175);
-    // The released old pairs move whatever the label: Custom, unset or unknown.
-    o = boot_run("custom", true, 600, 1150);
-    BOOT_IS(o, "stock", 600, 1200);
-    o = boot_run("custom", true, 525, 1150);
-    BOOT_IS(o, "quiet", 525, 1175);
-    o = boot_run(NULL, true, 525, 1150);
-    BOOT_IS(o, "quiet", 525, 1175);
-    o = boot_run("turbo", true, 600, 1150);
-    BOOT_IS(o, "stock", 600, 1200);
-    o = boot_run("max", true, 600, 1150);
-    BOOT_IS(o, "stock", 600, 1200);
-    // Performance and Max kept their values: nothing to do.
-    CHECK(bitair_preset_boot_resolve("performance", true, MIG_NONE, 650, 1200, NULL) == BITAIR_PRESET_BOOT_KEEP);
-    CHECK(bitair_preset_boot_resolve("max", true, MIG_NONE, 675, 1225, NULL) == BITAIR_PRESET_BOOT_KEEP);
-    CHECK(bitair_preset_boot_resolve("stock", true, MIG_NONE, 600, 1200, NULL) == BITAIR_PRESET_BOOT_KEEP);
+
+    // The migration table, from air.6 (schema 0) and from a build of main with Quiet 525/1175 (schema 1).
+    static const uint16_t from[] = {MIG_NONE, MIG_SCHEMA1};
+    for (int i = 0; i < 2; i++) {
+        uint16_t sc = from[i];
+        // A stored Quiet label (Quiet 525/1175, or that build's overheat recovery) -> Stock 600/1200.
+        o = boot_run_schema("quiet", true, sc, 525, 1175);
+        BOOT_IS(o, "stock", 600, 1200);
+        // Quiet stored without values (never written) -> Stock.
+        o = boot_run_schema("quiet", false, sc, 0, 0);
+        BOOT_IS(o, "stock", 600, 1200);
+        // The old pairs 525/1150 (air.1 to air.6 Quiet) and 600/1150 (old Stock, Heatbit's
+        // factory setting) -> Stock 600/1200, whatever the label: preset, Custom, unset or unknown.
+        static const char *const labels[] = {"quiet", "stock", "custom", "max", "turbo", NULL};
+        for (int k = 0; k < 6; k++) {
+            o = boot_run_schema(labels[k], true, sc, 525, 1150);
+            BOOT_IS(o, "stock", 600, 1200);
+            o = boot_run_schema(labels[k], true, sc, 600, 1150);
+            BOOT_IS(o, "stock", 600, 1200);
+        }
+        // Every other Custom value stays Custom, including a custom 525/1175.
+        o = boot_run_schema("custom", true, sc, 525, 1175);
+        BOOT_IS(o, "custom", 525, 1175);
+        o = boot_run_schema(NULL, true, sc, 525, 1175);           // unset: Custom, values kept
+        BOOT_IS(o, "custom", 525, 1175);
+        o = boot_run_schema("custom", true, sc, 525, 1100);
+        BOOT_IS(o, "custom", 525, 1100);
+        o = boot_run_schema("custom", true, sc, 500, 1175);
+        BOOT_IS(o, "custom", 500, 1175);
+        o = boot_run_schema("custom", true, sc, 610, 1210);
+        BOOT_IS(o, "custom", 610, 1210);
+        o = boot_run_schema("custom", true, sc, 600, 1200);       // equals Stock: still Custom
+        BOOT_IS(o, "custom", 600, 1200);
+        // A Quiet label with values that were never Quiet (a hand edit that a restart
+        // interrupted before the label changed): kept as Custom, never raised.
+        o = boot_run_schema("quiet", true, sc, 450, 1150);
+        BOOT_IS(o, "custom", 450, 1150);
+        o = boot_run_schema("quiet", true, sc, 525, 1200);
+        BOOT_IS(o, "custom", 525, 1200);
+        // Stock, Performance and Max kept their values: nothing to do.
+        CHECK(bitair_preset_boot_resolve("stock", true, sc, 600, 1200, NULL) == BITAIR_PRESET_BOOT_KEEP);
+        CHECK(bitair_preset_boot_resolve("performance", true, sc, 650, 1200, NULL) == BITAIR_PRESET_BOOT_KEEP);
+        CHECK(bitair_preset_boot_resolve("max", true, sc, 675, 1225, NULL) == BITAIR_PRESET_BOOT_KEEP);
+        CHECK(bitair_preset_legacy_match(600, 1150, sc) == 0);
+        CHECK(bitair_preset_legacy_match(525, 1150, sc) == 0);
+        CHECK(bitair_preset_legacy_match(525, 1175, sc) == BITAIR_PRESET_CUSTOM);
+        CHECK(bitair_preset_retired_match("quiet", true, 525, 1175, sc) == 0);
+    }
 
     // Findings B-M1: pre-release points were never a released preset. On a
     // released unit they are the user's own setting and stay exactly as they are.
     int idx = -9;
     CHECK(bitair_preset_boot_resolve("custom", true, MIG_NONE, 525, 1100, &idx) == BITAIR_PRESET_BOOT_KEEP &&
           idx == BITAIR_PRESET_CUSTOM);
-    o = boot_run("custom", true, 525, 1100);
-    BOOT_IS(o, "custom", 525, 1100);
     o = boot_run("custom", true, 625, 1175);
     BOOT_IS(o, "custom", 625, 1175);
     o = boot_run("custom", true, 700, 1250);
@@ -642,8 +694,6 @@ static void test_preset_boot_migration(void)
     // Findings B-M2: Custom that equals a current preset stays Custom.
     CHECK(bitair_preset_boot_resolve("custom", true, MIG_NONE, 600, 1200, &idx) == BITAIR_PRESET_BOOT_KEEP &&
           idx == BITAIR_PRESET_CUSTOM);
-    o = boot_run("custom", true, 600, 1200);
-    BOOT_IS(o, "custom", 600, 1200);
     o = boot_run("custom", true, 650, 1200);
     BOOT_IS(o, "custom", 650, 1200);
     o = boot_run("custom", true, 675, 1225);
@@ -654,8 +704,6 @@ static void test_preset_boot_migration(void)
     o = boot_run(NULL, true, 600, 1200);
     BOOT_IS(o, "custom", 600, 1200);
     // Genuine custom values stay untouched.
-    o = boot_run("custom", true, 610, 1210);
-    BOOT_IS(o, "custom", 610, 1210);
     o = boot_run("custom", true, 600, 1175);
     BOOT_IS(o, "custom", 600, 1175);
     o = boot_run("custom", true, 525, 1200);
@@ -673,7 +721,9 @@ static void test_preset_boot_migration(void)
     BOOT_IS(o, "custom", 600, 1150);
     o = boot_run("max", true, 700, 1250);
     BOOT_IS(o, "custom", 700, 1250);
-    o = boot_run("stock", true, 525, 1175);       // overheat recovery wrote Quiet's values, not yet the id
+    o = boot_run("stock", true, 525, 1175);       // overheat recovery wrote the recovery point, not yet the id
+    BOOT_IS(o, "custom", 525, 1175);
+    o = boot_run_schema("stock", true, MIG_SCHEMA1, 525, 1175);
     BOOT_IS(o, "custom", 525, 1175);
     // A stored preset whose values were never stored gets them.
     o = boot_run("performance", false, 0, 0);
@@ -685,17 +735,20 @@ static void test_preset_boot_migration(void)
     BOOT_IS(o, "custom", 600, 1150);
     o = boot_run_schema("custom", true, MIG_DONE, 525, 1150);
     BOOT_IS(o, "custom", 525, 1150);
+    // After the migration a Quiet label (only an older AxeAir writes one) is an
+    // unknown id: Custom, values kept, never raised.
     o = boot_run_schema("quiet", true, MIG_DONE, 525, 1150);
     BOOT_IS(o, "custom", 525, 1150);
+    o = boot_run_schema("quiet", true, MIG_DONE, 525, 1175);
+    BOOT_IS(o, "custom", 525, 1175);
+    CHECK(bitair_preset_retired_match("quiet", true, 525, 1175, MIG_DONE) == BITAIR_PRESET_CUSTOM);
+    CHECK(bitair_preset_retired_match("stock", true, 525, 1175, MIG_NONE) == BITAIR_PRESET_CUSTOM);
+    CHECK(bitair_preset_retired_match(NULL, true, 525, 1175, MIG_NONE) == BITAIR_PRESET_CUSTOM);
     CHECK(bitair_preset_legacy_match(600, 1150, MIG_DONE) == BITAIR_PRESET_CUSTOM);
     CHECK(bitair_preset_legacy_match(600, 1150, 0xFFFF) == BITAIR_PRESET_CUSTOM);
-    // Legacy table lookups before the migration.
-    CHECK(bitair_preset_legacy_match(600, 1150, MIG_NONE) == 1);
-    CHECK(bitair_preset_legacy_match(525, 1150, MIG_NONE) == 0);
     CHECK(bitair_preset_legacy_match(610, 1210, MIG_NONE) == BITAIR_PRESET_CUSTOM);
     CHECK(bitair_preset_legacy_match(600, 1200, MIG_NONE) == BITAIR_PRESET_CUSTOM);
     CHECK(strcmp(BITAIR_PRESET_DEFAULT_ID, "stock") == 0);
-    CHECK(BITAIR_PRESET_MIGRATION_SCHEMA >= 1);
 
     // Overheat recovery never leads to a later voltage raise: whatever it
     // writes (values first, id last, a restart anywhere in between), the
@@ -706,9 +759,7 @@ static void test_preset_boot_migration(void)
             for (int v = 1000; v <= 1400; v += 5) {
                 float of; uint16_t ov;
                 bitair_overheat_recovery_setting((float)f, (uint16_t)v, &of, &ov);
-                const bitair_preset_t *q = bitair_preset_get(0);
-                bool is_quiet = of == (float)q->frequency_mhz && ov == q->core_voltage_mv;
-                const char *after[2] = {ids[i], is_quiet ? "quiet" : "custom"};   // id not yet written / written
+                const char *after[2] = {ids[i], "custom"};   // id not yet written / written
                 for (int k = 0; k < 2; k++) {
                     int ix = -9;
                     bitair_preset_boot_t act = bitair_preset_boot_resolve(after[k], true, MIG_DONE, of, ov, &ix);
@@ -731,7 +782,7 @@ static void test_preset_poll(void)
     CHECK(!d.apply && !d.to_custom && !d.update_seen && !d.set_active);
     // Once the key is stored, a new preset id applies it.
     bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, true, &d);
-    CHECK(d.apply && d.active == 1 && d.update_seen);
+    CHECK(d.apply && d.active == bitair_preset_index("stock") && d.update_seen);
     // Same id, values still settling after the apply: wait.
     bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, false, &d);
     CHECK(!d.apply && !d.to_custom && !d.set_active);
@@ -740,7 +791,7 @@ static void test_preset_poll(void)
     CHECK(!d.apply && d.to_custom && d.set_active && d.active == BITAIR_PRESET_CUSTOM);
     // Matching values: the preset is active.
     bitair_preset_poll_decide(true, "max", "max", 675, 1225, true, &d);
-    CHECK(!d.apply && !d.to_custom && d.set_active && d.active == 3);
+    CHECK(!d.apply && !d.to_custom && d.set_active && d.active == bitair_preset_index("max"));
     // Custom equal to a preset stays Custom (findings B-M2).
     bitair_preset_poll_decide(true, "custom", "custom", 600, 1200, true, &d);
     CHECK(!d.apply && !d.to_custom && d.set_active && d.active == BITAIR_PRESET_CUSTOM);
@@ -749,6 +800,9 @@ static void test_preset_poll(void)
     CHECK(d.update_seen && !d.apply && d.active == BITAIR_PRESET_CUSTOM);
     bitair_preset_poll_decide(true, NULL, "stock", 600, 1200, true, &d);
     CHECK(!d.apply && !d.set_active);
+    // The removed quiet id (an older build wrote it) never applies anything at runtime.
+    bitair_preset_poll_decide(true, "quiet", "custom", 525, 1175, true, &d);
+    CHECK(d.update_seen && !d.apply && !d.to_custom && d.active == BITAIR_PRESET_CUSTOM);
 }
 
 // Findings C-1: a manual pair beyond the chip spec needs the Max
@@ -792,8 +846,9 @@ static void test_beyond_spec_pairs(void)
 static void test_bitair_asic_options(void)
 {
     // Defaults are Stock.
-    CHECK(BITAIR_DEFAULT_FREQUENCY_MHZ == bitair_preset_get(1)->frequency_mhz);
-    CHECK(BITAIR_DEFAULT_VOLTAGE_MV == bitair_preset_get(1)->core_voltage_mv);
+    const bitair_preset_t *stock = bitair_preset_get(bitair_preset_index(BITAIR_PRESET_DEFAULT_ID));
+    CHECK(stock != NULL && BITAIR_DEFAULT_FREQUENCY_MHZ == stock->frequency_mhz);
+    CHECK(stock != NULL && BITAIR_DEFAULT_VOLTAGE_MV == stock->core_voltage_mv);
     // Every preset point is in the lists, nothing above Max, no known-bad low voltages.
     for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
         const bitair_preset_t *p = bitair_preset_get(i);
@@ -1539,6 +1594,31 @@ static unit_t unit_on_air6(const char *id, uint16_t mhz, uint16_t mv)
     return u;
 }
 
+// A boot of a build of main before the Quiet removal ("pre7"): keeps the
+// marker (oc_preset_fw, last_fw_fp) at schema 1.
+// Its own preset rules are not modelled: tests set the values it leaves.
+static void unit_boot_pre7(unit_t *u)
+{
+    char prev[32];
+    snprintf(prev, sizeof(prev), "%s", u->last_fp);
+    bool foreign = bitair_fw_foreign_between(prev, "pre7", u->seen_set ? u->seen_fp : NULL);
+    if (foreign) u->schema = 0;
+    snprintf(u->last_fp, sizeof(u->last_fp), "%s", "pre7");
+    snprintf(u->seen_fp, sizeof(u->seen_fp), "%s", "pre7");
+    u->seen_set = true;
+    if (u->schema < 1) u->schema = 1;
+    u->on_commit = false;
+}
+
+static unit_t unit_on_pre7(const char *id, uint16_t mhz, uint16_t mv)
+{
+    unit_t u;
+    memset(&u, 0, sizeof(u));
+    unit_set(&u, id, mhz, mv);
+    unit_boot_pre7(&u);
+    return u;
+}
+
 static void test_preset_migration_lineage(void)
 {
     // Pure rules.
@@ -1570,11 +1650,11 @@ static void test_preset_migration_lineage(void)
     unit_boot_old(&u, "air6");                      // rollback
     unit_set(&u, "quiet", 525, 1150);               // air.6 overheat recovery
     unit_boot(&u, "air7", true);
-    UNIT_IS(u, "quiet", 525, 1175);
+    UNIT_IS(u, "stock", 600, 1200);
     unit_commit(&u);
     CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
     unit_boot(&u, "air7", false);
-    UNIT_IS(u, "quiet", 525, 1175);
+    UNIT_IS(u, "stock", 600, 1200);
     // After the commit a hand-picked old pair stays, restart after restart.
     unit_set(&u, "custom", 600, 1150);
     unit_boot(&u, "air7", false);
@@ -1605,7 +1685,7 @@ static void test_preset_migration_lineage(void)
     u = unit_on_air6("quiet", 525, 1150);
     unit_boot(&u, "air7", true);
     unit_commit(&u);
-    UNIT_IS(u, "quiet", 525, 1175);
+    UNIT_IS(u, "stock", 600, 1200);
     CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
     unit_boot_old(&u, "air6");                      // manual downgrade
     unit_set(&u, "stock", 600, 1150);               // picked on air.6
@@ -1624,7 +1704,7 @@ static void test_preset_migration_lineage(void)
     // Downgrade, then a later build installed over USB (no trial).
     unit_boot_old(&u, "air6");
     unit_boot(&u, "air8", false);
-    UNIT_IS(u, "quiet", 525, 1175);
+    UNIT_IS(u, "stock", 600, 1200);
     CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
 
     // 4. New install over USB or the browser (no trial, nothing stored):
@@ -1657,6 +1737,62 @@ static void test_preset_migration_lineage(void)
     u.last_fp[0] = '\0';
     unit_boot(&u, "air7", false);
     UNIT_IS(u, "custom", 600, 1150);
+
+    // 7. Update from a build of main before the Quiet removal (schema 1, keeps
+    // the marker, Quiet 525/1175 was a preset). The raised schema runs the
+    // migration once more.
+    u = unit_on_pre7("quiet", 525, 1175);             // Quiet, or that build's overheat recovery
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == 1 && u.on_commit);            // marker waits for the trial
+    unit_boot(&u, "air7", true);                    // restart inside the trial: no change
+    UNIT_IS(u, "stock", 600, 1200);
+    unit_commit(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
+    // Its Custom values stay, also a custom 525/1175; the old pairs move.
+    u = unit_on_pre7("custom", 525, 1175);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 525, 1175);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    u = unit_on_pre7("custom", 525, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
+    u = unit_on_pre7("custom", 600, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
+    u = unit_on_pre7("performance", 650, 1200);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "performance", 650, 1200);
+    u = unit_on_pre7("max", 675, 1225);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "max", 675, 1225);
+    // Trial rollback to that build: the marker stays at 1, so a Quiet picked
+    // there moves on the next update.
+    u = unit_on_pre7("stock", 600, 1200);
+    unit_boot(&u, "air7", true);
+    unit_boot_pre7(&u);                             // rollback
+    CHECK(u.schema == 1);
+    unit_set(&u, "quiet", 525, 1175);
+    unit_boot(&u, "air7", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    unit_commit(&u);
+    // Downgrade to that build after the commit: it keeps the marker, so the next
+    // update doesn't migrate again. A Quiet picked there is an unknown id and
+    // stays as Custom 525/1175 (documented).
+    unit_boot_pre7(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_set(&u, "quiet", 525, 1175);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 525, 1175);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "custom", 525, 1175);
+    // Downgrade to air.6 and back: air.6's old pairs move again.
+    unit_boot_old(&u, "air6");
+    unit_set(&u, "quiet", 525, 1150);
+    unit_boot(&u, "air7", false);
+    UNIT_IS(u, "stock", 600, 1200);
 }
 
 int main(void)

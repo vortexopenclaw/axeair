@@ -69,7 +69,7 @@ static void test_estimator(void)
 // ---------------------------------------------------------------------------
 static void test_preset_currents(void)
 {
-    const bitair_preset_t *stock = bitair_preset_get(1);
+    const bitair_preset_t *stock = bitair_preset_get(bitair_preset_index("stock"));
     CHECK(stock && stock->frequency_mhz == 600 && stock->core_voltage_mv == 1200);
     for (int i = 0; i < BITAIR_PRESET_COUNT; i++) {
         const bitair_preset_t *p = bitair_preset_get(i);
@@ -290,7 +290,7 @@ static void test_limiter_with_thermal(void)
     sim_run(&s, 200 * S, true, 1.5f);
     CHECK(bitair_limiter_effective_mhz(&s.l, 700) == 700.0f);
     CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == 625.0f);
-    // A hard trip caps at Quiet: the trip wins and the voltage drops to the trip voltage.
+    // A hard trip caps at the recovery point: the trip wins and the voltage drops to the trip voltage.
     sim_run(&s, 3 * S, true, 2.7f);
     CHECK(s.l.trip_active);
     CHECK(bitair_caps_effective_mhz(&s.l, &th, 700) == BITAIR_LIM_TRIP_MHZ);
@@ -309,7 +309,7 @@ static void test_limiter_hard_trip(void)
     sim_run(&s, 1500 * MS, true, 2.6f);
     CHECK(s.trips == 0);
     sim_run(&s, 2 * S, true, 1.5f);
-    // Held 2 s: trip -> capped at Quiet (frequency and voltage).
+    // Held 2 s: trip -> capped at the recovery point (frequency and voltage).
     sim_run(&s, 2500 * MS, true, 2.6f);
     CHECK(s.trips == 1);
     CHECK(s.l.state == BITAIR_LIM_TRIPPED);
@@ -403,7 +403,7 @@ static void test_limiter_floor_pause(void)
 }
 
 // A recoverable trip must not become a pause just because the current is
-// still falling while the frequency ramps down to Quiet.
+// still falling while the frequency ramps down to the trip cap.
 static void test_limiter_trip_escalation_settles(void)
 {
     sim_t s;
@@ -418,7 +418,7 @@ static void test_limiter_trip_escalation_settles(void)
     while (s.t < trip_t + BITAIR_LIM_STEP_SETTLE_US - 500 * MS) sim_step(&s, true, 2.7f, 18.0f);
     CHECK(s.pauses == 0 && s.latches == 0);
     CHECK(!bitair_limiter_wants_pause(&s.l));
-    // Then it falls below the trip level: capped at Quiet, never paused.
+    // Then it falls below the trip level: capped at the trip cap, never paused.
     sim_run(&s, 60 * S, true, 1.2f);
     CHECK(s.pauses == 0);
     CHECK(s.l.trip_active && !bitair_limiter_wants_pause(&s.l));
@@ -539,9 +539,10 @@ static void test_limiter_rapid_restart_no_regrace(void)
 static void test_limiter_trip_voltage(void)
 {
     CHECK(BITAIR_LIM_TRIP_MV == bitair_curve_mv(BITAIR_LIM_TRIP_MHZ));
-    const bitair_preset_t *quiet = bitair_preset_get(0);
-    CHECK(quiet && quiet->frequency_mhz == BITAIR_LIM_TRIP_MHZ && quiet->core_voltage_mv == BITAIR_LIM_TRIP_MV);
-    const bitair_preset_t *stock = bitair_preset_get(1);
+    // Trip cap = the internal overheat recovery point (not a preset).
+    CHECK(BITAIR_LIM_TRIP_MHZ == (float)BITAIR_RECOVERY_MHZ && BITAIR_LIM_TRIP_MV == BITAIR_RECOVERY_MV);
+    CHECK(bitair_preset_match(BITAIR_LIM_TRIP_MHZ, BITAIR_LIM_TRIP_MV) == BITAIR_PRESET_CUSTOM);
+    const bitair_preset_t *stock = bitair_preset_get(bitair_preset_index("stock"));
     CHECK(stock && stock->frequency_mhz == BITAIR_LIM_FALLBACK_MHZ && stock->core_voltage_mv == BITAIR_LIM_FALLBACK_MV);
     CHECK(BITAIR_LIM_FALLBACK_MV <= bitair_curve_mv(BITAIR_LIM_FALLBACK_MHZ));
     // The trip cap never raises a lower request.
@@ -873,7 +874,7 @@ static void test_over_range_trips(void)
     CHECK(s.trips >= 1);
     CHECK(s.latches == 1 && s.l.latched);
     CHECK(s.fallbacks == 0);
-    // While tripped the voltage is capped at Quiet's 1175 mV.
+    // While tripped the voltage is capped at the recovery point's 1175 mV.
     CHECK(bitair_limiter_effective_mv(&s.l, 1900) == BITAIR_LIM_TRIP_MV);
 }
 

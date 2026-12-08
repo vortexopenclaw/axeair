@@ -10,24 +10,29 @@ the section moves under the release's tag. Released versions and their notes are
 - Stock is now 600 MHz at 1200 mV. That's Heatbit's own speed with 50 mV more voltage. Heatbit's 1150 mV gave about
   13 % ASIC errors and 95 % of the expected hashrate on our unit, and a tester saw the same. 1200 mV gives about 1 %
   errors and the full hashrate.
-- Quiet is now 525 MHz at 1175 mV (1150 mV gave 1.4 % errors, 1175 mV 0.6 %).
-- Performance (650 MHz, 1200 mV) and Max (675 MHz, 1225 mV) keep their values.
+- The Quiet preset is removed. Three presets remain: Stock (600 MHz, 1200 mV, the default), Performance (650 MHz,
+  1200 mV) and Max (675 MHz, 1225 mV, beyond spec, asks first). Heatbit itself only runs 600 MHz, and Quiet didn't
+  make the unit quieter: the purifier fan mode sets the noise. The Frequency and Core Voltage dropdowns stay, so
+  525 MHz or less can still be set by hand. `PATCH /api/system` now refuses `{"ocPreset":"quiet"}` with 400.
+- Performance and Max keep their values.
 - Every preset now runs with the fan on Light. Performance no longer forces Medium and Max no longer forces Turbo.
   10-minute runs on Light settled 15 °C or more under the chip limit.
 - 700 MHz at 1250 mV stays out: it read 1.89 A on Light, over the 1.8 A every preset has to stay under.
-- The expected power and input current shown for Quiet and Stock follow the new voltages (1.31 A and 1.54 A, both
-  estimates with a 10 % margin).
+- The expected power and input current shown for Stock follow the new voltage (1.54 A, an estimate with a 10 %
+  margin).
 
 ### Stock is the default, and existing units get the fix
 
 - A new install starts on Stock.
-- Once, on the first boot after the update, the two old preset pairs move to the new preset and
-  take the new preset's name: 525 MHz at 1150 mV becomes Quiet (525 MHz, 1175 mV), and 600 MHz at 1150 mV (old Stock
-  and Heatbit's factory setting) becomes Stock (600 MHz, 1200 mV). This also happens when the unit had them
-  saved as Custom, because air.6 could show an old Stock or Quiet setting as Custom, and 1150 mV hashes badly at
-  both speeds.
+- Once, on the first boot after the update, the two old preset pairs move to Stock and take the new preset's name:
+  525 MHz at 1150 mV (old Quiet) and 600 MHz at 1150 mV (old Stock and Heatbit's factory setting) both become Stock
+  (600 MHz, 1200 mV). This also happens when the unit had them saved as Custom, because air.6 could show an old
+  Stock or Quiet setting as Custom, and 1150 mV hashes badly at both speeds.
+- A unit saved on Quiet moves to Stock (600 MHz, 1200 mV). That includes Quiet 525 MHz at 1175 mV from builds of main
+  before this change: the migration marker is now schema 2, so units that stored schema 1 run the step once more.
+  A Quiet label with other values keeps them as Custom.
 - Every other Custom setting stays Custom and keeps its values, also when it equals a preset. Values that only test
-  builds used as presets (525/1100, 625/1175, 700/1250) are a user's own setting on a released unit and stay as
+  builds used as presets (525/1100, 625/1175, 700/1250), and a Custom 525/1175, are a user's own setting and stay as
   they are.
 - The unit stores that the migration is done (`oc_preset_mig`) once the update is permanent: when the update trial
   passes, or on the first boot of an install without a trial. From then on boots never change the setting, and
@@ -40,11 +45,13 @@ the section moves under the release's tag. Released versions and their notes are
 
 ### Other changes
 
-- The power limiter's trip cap is now Quiet at 1175 mV, its sensor fallback Stock at 1200 mV, and the thermal
-  step-down voltage curve starts at 1175 mV, all matching the new presets. Overheat recovery restarts on Quiet at
-  1175 mV.
+- The power limiter's trip cap is now an internal recovery point, 525 MHz at 1175 mV (0.7 to 1.0 % errors on the test
+  unit), its sensor fallback Stock at 1200 mV, and the thermal step-down voltage curve starts at 1175 mV, all
+  matching the measurements. The recovery point isn't a preset you can pick.
+- Overheat recovery restarts at no more than the recovery point: the lower of your frequency and 525 MHz, and the
+  lower of your voltage and 1175 mV, frequency first. The setting then shows Custom. It used to restart on Quiet.
 - The manual Frequency and Core Voltage dropdowns on a Bitair now default to 600 MHz and 1200 mV, list the preset
-  points (525, 600, 650, 675 MHz and 1175, 1200, 1225 mV), stop at Max (675 MHz), and no longer offer 1000, 1060 or
+  points and the recovery point (525, 600, 650, 675 MHz and 1175, 1200, 1225 mV), stop at Max (675 MHz), and no longer offer 1000, 1060 or
   1100 mV. The API still accepts 400 to 800 MHz and 1000 to 1400 mV. Other boards are unchanged.
 - Purifier fan: the firmware writes the fan controller only when the fan setting changes, plus a refresh once a
   minute (it was every 5 seconds). A single failed write no longer stops mining until a reboot. It retries, flags a
@@ -103,7 +110,7 @@ the section moves under the release's tag. Released versions and their notes are
 ### Safety fixes
 
 - The power limiter's sustained cap now lowers the voltage along the measured curve, like the thermal step-down.
-- Overheat recovery never raises the voltage. A setting below Quiet's 1175 mV keeps its voltage.
+- Overheat recovery never raises the frequency or the voltage. A setting below 1175 mV keeps its voltage.
 - After a sensor fallback, the hard trip checks every reading during the 30 s wait.
 - Clearing a trip that hasn't latched keeps the trip count, so repeated clears can't keep the latch from engaging.
 - After purifier Off has stopped mining and cooled down, a held power trip no longer keeps the fan at Medium.

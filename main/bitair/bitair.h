@@ -66,8 +66,9 @@ void bitair_pm_sample_done(void);
 // if it never saw the pause itself. take() returns and clears the flag.
 void bitair_set_init_deferred(void);
 bool bitair_take_init_deferred(void);
-// Upstream overheat recovery on a Bitair: moves the setting to the Quiet
-// preset (frequency written first). Returns true when it changed anything.
+// Upstream overheat recovery on a Bitair: caps the setting at the internal
+// recovery point, 525 MHz / 1175 mV (frequency written first), and stores it
+// as Custom. Returns true when it changed anything.
 bool bitair_overheat_recovery(void);
 // Clears a latched trip (POST /api/bitair/power-clear). True if one was cleared.
 bool bitair_power_clear(void);

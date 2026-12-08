@@ -92,8 +92,6 @@ def bitair_info(heatbit_on, configured):
 
 PRESETS = {
     "presets": [
-        {"id": "quiet", "label": "Quiet", "frequency": 525, "coreVoltage": 1175, "minFanMode": "silent",
-         "expectedPowerW": 17.6, "expectedHashrate": 1071, "beyondSpec": False, "expectedCoreW": 13.9, "expectedInputA": 1.31},
         {"id": "stock", "label": "Stock", "frequency": 600, "coreVoltage": 1200, "minFanMode": "silent",
          "expectedPowerW": 20.0, "expectedHashrate": 1224, "beyondSpec": False, "expectedCoreW": 16.5, "expectedInputA": 1.54},
         {"id": "performance", "label": "Performance", "frequency": 650, "coreVoltage": 1200, "minFanMode": "silent",
@@ -283,6 +281,16 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         st = self.state
+        if st.bitair and "ocPreset" in body:
+            # Same rule as bitair_validate_patch: only the table ids or custom
+            # (quiet was removed and is refused), and Max needs the acknowledgement.
+            ids = {p["id"]: p for p in PRESETS["presets"]}
+            pid = body["ocPreset"]
+            ack = body.get("ocBeyondSpecAck") in (1, True)
+            if not isinstance(pid, str) or (pid != "custom" and pid not in ids) or \
+                    (pid in ids and ids[pid]["beyondSpec"] and not ack):
+                self.send_json({"error": "invalid ocPreset"}, 400)
+                return
         for k, v in body.items():
             if k in st.endpoints:
                 st.endpoints[k] = v

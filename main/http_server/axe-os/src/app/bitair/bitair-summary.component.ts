@@ -24,7 +24,7 @@ import { BitairInfo, airQuality, chipLocked, formatRoomTemp, frequencyLimitLabel
       <div class="card mb-3 power-alert" data-testid="summary-power-alert">
         <i class="pi pi-exclamation-triangle text-red-500 mr-2"></i>
         <span class="font-medium">Input power trip.</span>
-        {{ info.powerLimiterPaused === 1 ? 'Mining is paused' : 'Running at the Quiet preset' }}, the fan keeps running.
+        {{ info.powerLimiterPaused === 1 ? 'Mining is paused' : 'Capped at 525 MHz / 1175 mV' }}, the fan keeps running.
         <a routerLink="/settings" class="text-primary ml-1">Details</a>
       </div>
     }

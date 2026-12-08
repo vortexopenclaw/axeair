@@ -25,7 +25,7 @@ INTERVAL="${INTERVAL:-5}"
 ABORT_AMPS="${ABORT_AMPS:-2.0}"
 ABORT_CHIP_C="${ABORT_CHIP_C:-67}"
 INCLUDE_MAX="${INCLUDE_MAX:-1}"
-PRESETS="${PRESETS:-quiet stock performance max}"
+PRESETS="${PRESETS:-stock performance max}"
 API="http://$IP/api"
 
 info() { curl -fsS --max-time 10 "$API/system/info"; }
@@ -112,7 +112,7 @@ done
 
 if [ "$aborted" = 0 ]; then
     case "$ORIG_PRESET" in
-        quiet|stock|performance) patch "{\"ocPreset\":\"$ORIG_PRESET\"}" ;;
+        stock|performance) patch "{\"ocPreset\":\"$ORIG_PRESET\"}" ;;
         max) patch '{"ocPreset":"max","ocBeyondSpecAck":1}' ;;
         *) patch "{\"frequency\":$ORIG_FREQ,\"coreVoltage\":$ORIG_MV}" ;;
     esac

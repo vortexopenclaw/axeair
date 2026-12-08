@@ -77,7 +77,7 @@ below it. The limits below keep a wide margin on top of that.
 |---|---|---|
 | Sustained input current | **2.0 A** (about 30 W at 15 V, 67 % of the fuse) | 5 s average above the limit for 3 s: frequency down 25 MHz, repeated every 8 s while still above. The voltage follows the measured curve at the capped frequency, never above the setting (the same curve as the thermal step-down). Back up one step after 60 s below limit - 0.15 A. |
 | User setting | 1.0 to 2.0 A freely; up to **2.25 A** (75 % of the fuse) only with the beyond-spec acknowledgement | PATCH `inputCurrentLimitMa`, plus `inputBeyondSpecAck: 1` above 2000 |
-| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the Quiet preset (525 MHz / 1175 mV). The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate and 1150 mV still gave 1.4 % errors. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more, except once purifier Off has stopped mining and finished its cooldown (the chip is off then). Logged, alert in the UI. Normal limits return after 10 minutes. |
+| Hard trip | **2.5 A** raw for more than 2 s | Immediately capped at the recovery point (525 MHz / 1175 mV), an internal setting that isn't a preset. The voltage cap matches the measured curve (`bitair_curve_mv(525)`), because 525 MHz at 1100 mV hashed with a high error rate and 1150 mV still gave 1.4 % errors. If it's still above 2.5 A for 2 s after the 8 s step-down settle time, mining pauses. The fan stays at Medium or more, except once purifier Off has stopped mining and finished its cooldown (the chip is off then). Logged, alert in the UI. Normal limits return after 10 minutes. |
 | Repeated trips | 3 trips within an hour | Mining stays paused until the user clears it (Settings, or POST `/api/bitair/power-clear`) or the unit restarts. Clearing an earlier trip that hasn't latched keeps the count, so clearing can't keep the latch from engaging. Clearing the latch starts the count over. |
 | Floor | 400 MHz | Still above the limit at 400 MHz (very high voltage or a fault): mining pauses like a trip, and it counts toward the 3-trip latch. |
 | AxeOS power (`ocPowerLimit`, **Power Limit (AxeOS)** in Settings) | 28 W of AxeOS power, which is the measured core power plus 5 W (about 23 W of core power) | Same 25 MHz steps, for presets and manual settings. Whichever of this and the input current limit is reached first applies. |
@@ -104,13 +104,14 @@ firmware's own estimate measured on fan Light, in the last column, stays below t
 
 | Preset | Frequency | Voltage | Fan at least | Hashrate (est.) | AxeOS power (est.) | Core with margin | Input at 15 V (est.) | Measured on Light |
 |---|---|---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1175 mV | Light | 1.07 TH/s | 17.6 W | 13.9 W | 1.31 A | about 1.30 A |
 | Stock | 600 MHz | 1200 mV | Light | 1.22 TH/s | 20.0 W | 16.5 W | 1.54 A | about 1.46 A |
 | Performance | 650 MHz | 1200 mV | Light | 1.33 TH/s | 21.3 W | 17.9 W | 1.66 A | 1.59 A |
 | Max | 675 MHz | 1225 mV | Light | 1.38 TH/s | 22.6 W | 19.4 W | 1.79 A | 1.74 A |
 
 Stock is Heatbit's 600 MHz with 50 mV more voltage, because Heatbit's 1150 mV gave about 13 % ASIC errors on our unit.
-Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. 700 MHz / 1250 mV is not a
+Max is above Heatbit's 17 W chip spec, so it still needs the beyond-spec confirmation. There's no Quiet preset any
+more: the fan mode sets the noise. 525 MHz / 1175 mV (about 1.31 A estimated, about 1.30 A measured) is only the
+internal recovery point for overheat recovery and the hard trip. 700 MHz / 1250 mV is not a
 preset: it read 1.89 A on fan Light, over the 1.8 A target. See
 [overclock-presets.md](overclock-presets.md#error-rate-on-fan-light) for the error-rate runs.
 

@@ -47,7 +47,6 @@ const API_TIMEOUT = 15000;
 // Same numbers as main/bitair/bitair_logic.c (estimates, see docs/power-safety.md).
 export const MOCK_PRESETS: BitairPresets = {
   presets: [
-    { id: 'quiet', label: 'Quiet', frequency: 525, coreVoltage: 1175, minFanMode: 'silent', expectedPowerW: 17.6, expectedHashrate: 1071, beyondSpec: false, expectedCoreW: 13.9, expectedInputA: 1.31 },
     { id: 'stock', label: 'Stock', frequency: 600, coreVoltage: 1200, minFanMode: 'silent', expectedPowerW: 20.0, expectedHashrate: 1224, beyondSpec: false, expectedCoreW: 16.5, expectedInputA: 1.54 },
     { id: 'performance', label: 'Performance', frequency: 650, coreVoltage: 1200, minFanMode: 'silent', expectedPowerW: 21.3, expectedHashrate: 1326, beyondSpec: false, expectedCoreW: 17.9, expectedInputA: 1.66 },
     { id: 'max', label: 'Max', frequency: 675, coreVoltage: 1225, minFanMode: 'silent', expectedPowerW: 22.6, expectedHashrate: 1377, beyondSpec: true, expectedCoreW: 19.4, expectedInputA: 1.79 },

@@ -4,7 +4,7 @@ import { SystemInfo as ISystemInfo } from 'src/app/generated/models';
 
 export type PurifierFanMode = 'off' | 'silent' | 'auto' | 'turbo' | 'manual' | 'autotemp';
 export type AirQuality = 'good' | 'moderate' | 'fair' | 'poor' | 'unknown';
-export type PresetId = 'quiet' | 'stock' | 'performance' | 'max' | 'custom';
+export type PresetId = 'stock' | 'performance' | 'max' | 'custom';
 
 export interface BitairFields {
   purifierFanMode?: PurifierFanMode;

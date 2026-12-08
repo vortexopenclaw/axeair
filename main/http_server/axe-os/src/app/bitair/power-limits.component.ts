@@ -28,7 +28,7 @@ const MIN_MA = 1000;
             <i class="pi pi-exclamation-triangle text-red-500 mr-2"></i>
             @if (info.powerLimiterState === 'latched') { Mining stopped after repeated input power trips }
             @else if (info.powerLimiterPaused === 1) { Mining paused: input current above {{ info.inputCurrentTrip }} A }
-            @else { Input power trip: running at the Quiet preset }
+            @else { Input power trip: capped at 525 MHz / 1175 mV }
           </div>
           <p class="text-sm mt-0 mb-2">
             The fan keeps running.
@@ -59,7 +59,7 @@ const MIN_MA = 1000;
       </div>
       <div class="flex flex-col md:flex-row md:items-center mb-4 gap-2">
         <label class="w-full md:w-2/12 font-medium">
-          <span [appTooltip]="'Keeps the input below the ' + (info.inputFuseRating ?? 3) + ' A fuse. Above it, frequency drops in 25 MHz steps. Above ' + (info.inputCurrentTrip ?? 2.5) + ' A for 2 s: Quiet preset, then a mining pause.'"
+          <span [appTooltip]="'Keeps the input below the ' + (info.inputFuseRating ?? 3) + ' A fuse. Above it, frequency drops in 25 MHz steps. Above ' + (info.inputCurrentTrip ?? 2.5) + ' A for 2 s: capped at 525 MHz / 1175 mV, then a mining pause.'"
                 tooltipPosition="top" [tooltipToggle]="true">Current Limit <i class="pi pi-info-circle text-xs text-secondary"></i></span>
         </label>
         <div class="w-full md:w-10/12">

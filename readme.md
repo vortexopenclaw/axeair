@@ -185,7 +185,7 @@ matches the estimate or sits slightly below it ([measurements](docs/power-safety
 - **Sustained limit**: 2.0 A by default (about 67 % of the fuse). Above it, the frequency steps down 25 MHz at a time,
   with the voltage following a measured curve, and steps back up once the current has stayed lower for a minute. Up
   to 2.25 A is allowed with an explicit acknowledgement.
-- **Hard trip**: 2.5 A for 2 seconds caps the unit at the Quiet preset (525 MHz at 1175 mV) for 10 minutes. If the
+- **Hard trip**: 2.5 A for 2 seconds caps the unit at the recovery point (525 MHz / 1175 mV) for 10 minutes. If the
   current stays that high after the step-down has settled, mining pauses. Three trips in an hour latch the pause until
   you clear it in Settings. Clearing an earlier trip doesn't reset that count. A unit that's still over the limit at
   the lowest frequency counts as a trip too.
@@ -194,18 +194,21 @@ matches the estimate or sits slightly below it ([measurements](docs/power-safety
 - **Thermal step-down**: 25 MHz down when the chip reaches its limit (67 °C by default) or the regulator reaches
   80 °C, with the voltage following a measured curve.
 
+Three presets, all with the fan at least on Light:
+
 | Preset | Frequency | Core voltage | Minimum fan |
 |---|---|---|---|
-| Quiet | 525 MHz | 1175 mV | Light |
 | Stock (default) | 600 MHz | 1200 mV | Light |
 | Performance | 650 MHz | 1200 mV | Light |
 | Max | 675 MHz | 1225 mV | Light |
 
 Stock runs at the same speed as Heatbit's firmware, 600 MHz, with 50 mV more voltage. Heatbit's 1150 mV gave about
-13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. A new install starts on Stock. Once, on the first
-boot after updating to this version, the two old preset pairs move to the new preset and take the new preset's name:
-525 MHz at 1150 mV becomes Quiet (1175 mV) and 600 MHz at 1150 mV, Heatbit's own setting, becomes Stock (1200 mV).
-This also happens when they were saved as Custom. Every other Custom setting stays Custom, and every other frequency
+13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. There's no Quiet preset: the purifier fan mode
+sets the noise, not the chip. Overheat recovery and the hard trip use an internal recovery point (525 MHz / 1175 mV)
+that you can't pick as a preset. A new install starts on Stock. Once, on the first boot after updating to this
+version, the two old preset pairs move to Stock and take the new preset's name: 525 MHz at 1150 mV and 600 MHz at
+1150 mV, Heatbit's own setting, both become Stock (600 MHz, 1200 mV). This also happens when they were
+saved as Custom. A unit saved on Quiet moves to Stock too. Every other Custom setting stays Custom, and every other frequency
 and voltage stays exactly as it is, even when it equals a preset. Once the update is permanent, later boots change
 nothing.
 

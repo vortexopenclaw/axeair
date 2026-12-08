@@ -534,7 +534,7 @@ static void ev_pause(void) { G.SYSTEM_MODULE.mining_paused = true; }
 static void ev_resume(void) { G.SYSTEM_MODULE.mining_paused = false; }
 static void ev_hot(void) { g_chip_temp = 80.0f; }
 static void ev_cool(void) { g_chip_temp = 50.0f; }
-static void ev_quiet(void) { nvs.mhz = 525.0f; nvs.mv = 1175; }
+static void ev_low(void) { nvs.mhz = 525.0f; nvs.mv = 1175; }
 static void ev_max(void) { nvs.mhz = 675.0f; nvs.mv = 1225; }
 static void ev_freq_525(void) { nvs.mhz = 525.0f; }
 static void ev_mv_1175(void) { nvs.mv = 1175; }
@@ -548,11 +548,11 @@ static void ev_fault(void) { chip.fault_gain = 1.15f; }
 // ---------------------------------------------------------------------------
 
 // A1. Upstream overheat (chip 80 C) at Max 675/1225 -> bitair_overheat_recovery
-// writes Quiet 525/1175 -> mining_start() brings the chip up at 525/1175.
+// writes the recovery point 525/1175 -> mining_start() brings the chip up at 525/1175.
 // Expectation: the chip then stays at 525 MHz.
 static void scenario_overheat_recovery(void)
 {
-    printf("\nA1. Overheat recovery from Max (675 MHz / 1225 mV) to Quiet\n");
+    printf("\nA1. Overheat recovery from Max (675 MHz / 1225 mV) to the recovery point\n");
     world_reset(675.0f, 1225);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {60000, ev_hot, false}, {61000, ev_cool, false}, {160000, ev_finish, false},
@@ -562,19 +562,19 @@ static void scenario_overheat_recovery(void)
            "%lld ms above %.0f MHz; final %.0f MHz / %.0f mV\n",
            m.edges, m.edge_ms / 1000.0, m.edge_pll, nvs.mv * 1.0, m.peak_pll, m.rail_at_peak * 1000.0f,
            (long long)m.ms_above_edge, m.edge_pll, chip.pll_mhz, chip.rail_v * 1000.0f);
-    check(nvs.mhz == 525.0f && nvs.mv == 1175, "overheat recovery wrote the Quiet point (525 MHz / 1175 mV), not -100/-100");
+    check(nvs.mhz == 525.0f && nvs.mv == 1175, "overheat recovery wrote the recovery point (525 MHz / 1175 mV), not -100/-100");
     check(m.edge_pll == 525.0f, "mining_start() after the cool-down ramped the chip to the new setting");
     check(m.peak_pll <= m.edge_pll + 0.01f,
           "after the restart the chip never runs above the recovered setting (FINDING 1 when violated)");
 }
 
-// A2. Purifier Off while on Max, preset changed to Quiet while Off, then On.
+// A2. Purifier Off while on Max, set to 525/1175 by hand while Off, then On.
 static void scenario_off_preset_change(void)
 {
-    printf("\nA2. Off at Max, preset set to Quiet while Off, then On\n");
+    printf("\nA2. Off at Max, set to 525 MHz / 1175 mV while Off, then On\n");
     world_reset(675.0f, 1225);
     event_t ev[] = {
-        {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {45000, ev_quiet, false},
+        {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {45000, ev_low, false},
         {60000, ev_resume, false},   {110000, ev_finish, false},
     };
     run(ev, 5);
@@ -584,10 +584,10 @@ static void scenario_off_preset_change(void)
           "after the resume the chip never runs above the new, lower setting (FINDING 1 when violated)");
 }
 
-// A3. Same, other direction: Quiet -> Max while Off.
+// A3. Same, other direction: 525/1175 -> Max while Off.
 static void scenario_off_preset_raise(void)
 {
-    printf("\nA3. Off at Quiet, preset set to Max while Off, then On\n");
+    printf("\nA3. Off at 525 MHz / 1175 mV, preset set to Max while Off, then On\n");
     world_reset(525.0f, 1175);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {45000, ev_max, false},
@@ -732,11 +732,11 @@ static void scenario_ramp_up(void)
     check(lim_events[BITAIR_LIM_EV_STEP] > 0 && plant_input_a() <= 2.0f + 0.05f, "sustained limiter brings the input back to 2.0 A");
 }
 
-// C2. Preset switch Max -> Quiet while mining, frequency written first, the
+// C2. Switch Max -> 525/1175 while mining, frequency written first, the
 // voltage write 20 ms later (preset_apply order after the fix).
 static void scenario_preset_down_running(void)
 {
-    printf("\nC2. Max -> Quiet while mining (frequency write, then voltage write 20 ms later)\n");
+    printf("\nC2. Max -> 525/1175 while mining (frequency write, then voltage write 20 ms later)\n");
     world_reset(675.0f, 1225);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {60000, ev_freq_525, false}, {60020, ev_mv_1175, false}, {90000, ev_finish, false},
@@ -744,13 +744,13 @@ static void scenario_preset_down_running(void)
     run(ev, 4);
     printf("  rail lowered to %.0f mV when the chip was at %.2f MHz\n", m.rail_drop_to * 1000.0f, m.worst_pll_at_rail_drop);
     check(m.worst_pll_at_rail_drop <= 525.0f + 0.01f, "voltage only lowered once the frequency reached the new setting");
-    check(chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "ends at Quiet");
+    check(chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "ends at 525 MHz / 1175 mV");
 }
 
-// C3. Quiet -> Max while mining: voltage first, then 25 MHz per pass.
+// C3. 525/1175 -> Max while mining: voltage first, then 25 MHz per pass.
 static void scenario_preset_up_running(void)
 {
-    printf("\nC3. Quiet -> Max while mining (voltage write, then frequency write 20 ms later)\n");
+    printf("\nC3. 525/1175 -> Max while mining (voltage write, then frequency write 20 ms later)\n");
     world_reset(525.0f, 1175);
     event_t ev[] = {
         {1000, ev_cold_boot, false}, {60000, ev_mv_1225, false}, {60020, ev_freq_675, false}, {90000, ev_finish, false},

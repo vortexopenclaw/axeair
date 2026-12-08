@@ -62,10 +62,11 @@
 #define BITAIR_LIM_HYST_A               0.15f
 #define BITAIR_LIM_HYST_W               1.0f
 #define BITAIR_LIM_MIN_MHZ              400.0f
-// Trip cap = the Quiet preset, 525 MHz at the measured curve voltage
+// Trip cap = the internal recovery point (BITAIR_RECOVERY_MHZ/MV in
+// bitair_logic.h, not a preset), 525 MHz at the measured curve voltage
 // (bitair_curve_mv(525) = 1175 mV). 525 MHz at 1100 mV hashed badly with a
 // high error rate, so the safe state must not undervolt. A host test keeps
-// this equal to the curve and to the Quiet preset.
+// this equal to the curve and to the recovery point.
 #define BITAIR_LIM_TRIP_MHZ             525.0f
 #define BITAIR_LIM_TRIP_MV              1175
 // Sensor fallback = the Stock preset (600 MHz / 1200 mV), the measured clean
@@ -134,7 +135,7 @@ typedef enum {
     BITAIR_LIM_STARTUP,        // grace after the ASIC started
     BITAIR_LIM_OK,
     BITAIR_LIM_LIMITING,       // frequency capped below the request
-    BITAIR_LIM_TRIPPED,        // hard trip: capped at Quiet, or mining paused
+    BITAIR_LIM_TRIPPED,        // hard trip: capped at the recovery point, or mining paused
     BITAIR_LIM_SENSOR_FALLBACK,// readings invalid: capped at Stock
     BITAIR_LIM_LATCHED,        // repeated trips: mining paused until cleared
 } bitair_lim_state_t;

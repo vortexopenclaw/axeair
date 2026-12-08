@@ -249,7 +249,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             float reduced_asic_frequency = last_known_asic_frequency > ASIC_REDUCTION ? last_known_asic_frequency - ASIC_REDUCTION : 400.0;
             
             if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
-                // Bitair: the Quiet preset instead of -100 mV / -100 MHz, which
+                // Bitair: the 525 MHz / 1175 mV recovery point instead of -100 mV / -100 MHz, which
                 // undervolts (and can fall below the regulator minimum).
                 bitair_overheat_recovery();
                 // The settings cache updates asynchronously: give it a moment

@@ -439,11 +439,12 @@ bitair_fan_write_event_t bitair_fan_writer_result(bitair_fan_writer_t *w, uint8_
 // preset stays at or below 1.8 A. Hashrate = frequency * 2040 cores.
 // Voltages come from 10 min error-rate runs on fan Light (docs/overclock-presets.md):
 // Heatbit's 600 MHz / 1150 mV gave about 13 % ASIC errors, 600 / 1200 about 1 %.
-// Every preset runs on Light, so no preset raises the fan.
+// Every preset runs on Light, so no preset raises the fan. Quiet (525/1175)
+// is gone: the purifier fan mode sets the noise, and Heatbit itself only runs
+// 600 MHz. 525/1175 stays as the internal recovery point (BITAIR_RECOVERY_*).
 // ---------------------------------------------------------------------------
 static const bitair_preset_t PRESETS[BITAIR_PRESET_COUNT] = {
     //  id             label          MHz   mV   min fan            AxeOS W  GH/s    beyond  core W  input A
-    {"quiet",       "Quiet",       525, 1175, BITAIR_FAN_SILENT, 17.6f, 1071.0f, false, 13.9f, 1.31f},
     {"stock",       "Stock",       600, 1200, BITAIR_FAN_SILENT, 20.0f, 1224.0f, false, 16.5f, 1.54f},
     {"performance", "Performance", 650, 1200, BITAIR_FAN_SILENT, 21.3f, 1326.0f, false, 17.9f, 1.66f},
     {"max",         "Max",         675, 1225, BITAIR_FAN_SILENT, 22.6f, 1377.0f, true,  19.4f, 1.79f},
@@ -456,14 +457,25 @@ const uint16_t BITAIR_VOLTAGE_OPTIONS[]   = {1150, 1175, 1200, 1225, 1250, 0};
 // that replaces each one and the migration schema that moves them. Only
 // pairs that ran as a preset in a release belong here: pre-release points can
 // only be a user's own Custom setting on a released unit, and those are never
-// touched. Schema 1 (air.7): both old pairs hash badly on this chip (about
-// 13 % errors at 600/1150, 1.4 % at 525/1150), so they move whatever the
-// stored label.
+// touched. Both old pairs hash badly on this chip (about 13 % errors at
+// 600/1150, 1.4 % at 525/1150), so they move whatever the stored label.
+// Schema 1 (builds of main before the release) moved 525/1150 to Quiet.
+// Schema 2 removed Quiet: both move to Stock, also on units that stored
+// schema 1 (a hand pick there moves too).
 static const struct { uint16_t mhz; uint16_t mv; const char *id; uint16_t schema; } LEGACY_PRESET_POINTS[] = {
-    {600, 1150, "stock", 1},     // Stock air.1 to air.6, and Heatbit's factory setting
-    {525, 1150, "quiet", 1},     // Quiet air.1 to air.6
+    {600, 1150, "stock", 2},     // Stock air.1 to air.6, and Heatbit's factory setting
+    {525, 1150, "stock", 2},     // Quiet air.1 to air.6
 };
 #define LEGACY_PRESET_POINTS_N ((int)(sizeof(LEGACY_PRESET_POINTS) / sizeof(LEGACY_PRESET_POINTS[0])))
+
+// Preset ids that a released table had and this one doesn't, with the values
+// that preset ran and its replacement. Only units that stored one of these
+// pairs under the old id move; any other value keeps the user's setting.
+static const struct { const char *id; uint16_t mhz; uint16_t mv; const char *to; uint16_t schema; } RETIRED_PRESET_IDS[] = {
+    {"quiet", 525, 1175, "stock", 2},   // Quiet in builds of main that stored schema 1
+    {"quiet", 525, 1150, "stock", 2},   // Quiet air.1 to air.6 (also a legacy pair)
+};
+#define RETIRED_PRESET_IDS_N ((int)(sizeof(RETIRED_PRESET_IDS) / sizeof(RETIRED_PRESET_IDS[0])))
 
 const bitair_preset_t *bitair_preset_get(int index)
 {
@@ -508,15 +520,36 @@ int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv, ui
     return BITAIR_PRESET_CUSTOM;
 }
 
+int bitair_preset_retired_match(const char *stored_id, bool core_settings_stored, float frequency_mhz,
+                                uint16_t core_voltage_mv, uint16_t done_schema)
+{
+    if (stored_id == NULL) return BITAIR_PRESET_CUSTOM;
+    for (int i = 0; i < RETIRED_PRESET_IDS_N; i++) {
+        if (done_schema >= RETIRED_PRESET_IDS[i].schema) continue;   // migrated before
+        if (strcmp(stored_id, RETIRED_PRESET_IDS[i].id) != 0) continue;
+        float d = frequency_mhz - (float)RETIRED_PRESET_IDS[i].mhz;
+        if (!core_settings_stored || (d > -0.5f && d < 0.5f && core_voltage_mv == RETIRED_PRESET_IDS[i].mv)) {
+            return bitair_preset_index(RETIRED_PRESET_IDS[i].to);
+        }
+    }
+    return BITAIR_PRESET_CUSTOM;
+}
+
 bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core_settings_stored, uint16_t done_schema,
                                                 float frequency_mhz, uint16_t core_voltage_mv, int *out_idx)
 {
     int idx = stored_id != NULL ? bitair_preset_index(stored_id) : -2;
     int match = bitair_preset_match(frequency_mhz, core_voltage_mv);
     int legacy = bitair_preset_legacy_match(frequency_mhz, core_voltage_mv, done_schema);
+    int retired = bitair_preset_retired_match(stored_id, core_settings_stored, frequency_mhz, core_voltage_mv, done_schema);
     bitair_preset_boot_t act = BITAIR_PRESET_BOOT_KEEP;
     int out = BITAIR_PRESET_CUSTOM;
-    if (!core_settings_stored && (stored_id == NULL || idx >= 0)) {
+    if (retired >= 0) {
+        // Once per migration schema: a removed preset (Quiet) on its own
+        // values moves to its replacement (Stock), with that preset's id.
+        out = retired;
+        act = BITAIR_PRESET_BOOT_APPLY;
+    } else if (!core_settings_stored && (stored_id == NULL || idx >= 0)) {
         // Nothing stored (a new install): Stock. A stored preset whose values
         // were never written gets them.
         out = idx >= 0 ? idx : bitair_preset_index(BITAIR_PRESET_DEFAULT_ID);
@@ -535,7 +568,7 @@ bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core
         act = match == idx ? BITAIR_PRESET_BOOT_KEEP : BITAIR_PRESET_BOOT_SET_CUSTOM;
     } else if (idx == BITAIR_PRESET_CUSTOM) {
         // Apart from the two old pairs above, Custom stays Custom, also
-        // when the values equal a preset.
+        // when the values equal a preset or the recovery point.
         out = BITAIR_PRESET_CUSTOM;
         act = BITAIR_PRESET_BOOT_KEEP;
     } else {
@@ -620,15 +653,13 @@ bool bitair_preset_freq_first(float current_mhz, float new_mhz)
 
 bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, uint16_t *out_mv)
 {
-    const bitair_preset_t *q = bitair_preset_get(bitair_preset_index(BITAIR_QUIET_PRESET_ID));
+    // The recovery point is a ceiling for each value on its own: recovery
+    // lowers the frequency before the voltage (bitair_overheat_recovery writes
+    // the frequency first) and never raises either.
     float f = mhz;
     uint16_t v = mv;
-    if (q != NULL && (!(mhz > 0.0f) || mhz > (float)q->frequency_mhz)) {
-        // Above Quiet (or garbage): Quiet's frequency, and its voltage only
-        // when that is lower. Recovery never raises the voltage.
-        f = (float)q->frequency_mhz;
-        if (v > q->core_voltage_mv) v = q->core_voltage_mv;
-    }
+    if (!(mhz > 0.0f) || mhz > (float)BITAIR_RECOVERY_MHZ) f = (float)BITAIR_RECOVERY_MHZ;
+    if (v > BITAIR_RECOVERY_MV) v = BITAIR_RECOVERY_MV;
     if (out_mhz) *out_mhz = f;
     if (out_mv) *out_mv = v;
     return f != mhz || v != mv;

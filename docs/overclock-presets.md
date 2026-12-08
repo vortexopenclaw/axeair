@@ -1,6 +1,6 @@
 # Performance presets
 
-Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency and the core voltage.
+Bitair only. **Settings > Performance** offers three presets. Each sets the ASIC frequency and the core voltage.
 Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
 Changing them by hand switches the preset to **Custom**, and the setting then stays Custom, even when the values equal
 a preset. The one exception is the one-time update step for the two old preset pairs (see Updating from an older
@@ -9,7 +9,6 @@ Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
 |---|---|---|---|---|---|---|
-| Quiet | 525 MHz | 1175 mV | Light | about 1.07 TH/s | about 18 W | 1.31 A |
 | Stock | 600 MHz | 1200 mV | Light | about 1.22 TH/s | about 20 W | 1.54 A |
 | Performance | 650 MHz | 1200 mV | Light | about 1.33 TH/s | about 21 W | 1.66 A |
 | Max (beyond spec) | 675 MHz | 1225 mV | Light | about 1.38 TH/s | about 23 W | 1.79 A |
@@ -17,8 +16,18 @@ Stock is the default.
 "Power in AxeOS" is the power AxeOS shows (regulator output plus a fixed 5 W), which is also what the Heatbit app
 shows as miner consumption. The input current is the estimated current from the 15 V input with a 10 % margin. Every
 preset stays at or below 1.8 A, under the 2.0 A input limit (see [power-safety.md](power-safety.md)). The firmware's
-own estimates measured on fan Light were lower: about 1.30 A for Quiet, 1.46 A for Stock, 1.59 A for Performance and
-1.74 A for Max.
+own estimates measured on fan Light were lower: about 1.46 A for Stock, 1.59 A for Performance and 1.74 A for Max.
+
+### Why there's no Quiet preset
+
+Heatbit's own firmware only runs 600 MHz, so Stock matches it and the other two presets go above it. Earlier builds
+also had Quiet (525 MHz, 1175 mV), but it didn't make the unit quieter: the noise comes from the purifier fan, and the
+fan mode sets it (see [air.md](air.md)). Quiet is gone, and `{"ocPreset":"quiet"}` is refused with 400. You can still
+pick 525 MHz or less by hand in the Frequency dropdown.
+
+525 MHz at 1175 mV stays in the firmware as the internal recovery point (525 MHz / 1175 mV), which gave 0.7 to 1.0 %
+ASIC errors on the test unit. Overheat recovery and the input power trip use it as a ceiling (see Safety rules). It's
+not a preset you can pick, and a unit that recovery moved there shows Custom.
 
 Heatbit's spec is 25 W total and 17 W for the mining chip. Max is above the chip spec, so the UI marks it and asks for
 confirmation, and the API refuses `{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`.
@@ -34,38 +43,52 @@ other settings while such a pair is already in effect doesn't ask again.
 
 Stock runs at Heatbit's own speed, 600 MHz, with 50 mV more voltage. Heatbit's firmware sets 600 MHz and 1150 mV on
 every boot. On our unit that gave about 13 % ASIC errors and only 95 % of the expected hashrate, and a tester reported
-the same. At 1200 mV the errors drop to about 1 % and the full 1.22 TH/s comes through. Quiet went from 1150 to
-1175 mV for the same reason. Performance and Max already had enough voltage.
+the same. At 1200 mV the errors drop to about 1 % and the full 1.22 TH/s comes through. The 525 MHz recovery point
+uses 1175 mV for the same reason. Performance and Max already had enough voltage.
 
 Up to air.6 the presets were Quiet 525/1150, Stock 600/1150, Performance 650/1200 with a Medium minimum fan, and Max
-675/1225 with a Turbo minimum fan. The measurements below showed that every preset runs fine on Light, so no preset
-raises the fan any more.
+675/1225 with a Turbo minimum fan. Builds from main before this change had Quiet 525/1175. The measurements below
+showed that every preset runs fine on Light, so no preset raises the fan any more.
 
 ### Updating from an older version
 
 The old preset values move once, on the first boot after the update, before mining starts:
 
-- The two old preset pairs move to the new preset and take the new preset's name. Old Quiet 525 MHz / 1150 mV
-  becomes Quiet 525 / 1175 mV, and old Stock 600 / 1150 mV, which is also Heatbit's factory setting, becomes Stock
-  600 / 1200 mV. This also happens when the unit had them saved as Custom: air.6 could show an old Stock or Quiet
-  setting as Custom, and both pairs hash badly on this chip.
+- The two old preset pairs move to Stock and take the new preset's name. Old Quiet 525 MHz / 1150 mV and old Stock
+  600 MHz / 1150 mV, which is also Heatbit's factory setting, both become Stock 600 / 1200 mV. This also happens when
+  the unit had them saved as Custom: air.6 could show an old Stock or Quiet setting as Custom, and both pairs hash
+  badly on this chip.
+- A unit saved on Quiet moves to Stock 600 / 1200 mV. That covers Quiet 525 / 1175 mV from builds before this change,
+  whose overheat recovery also saved Quiet. A Quiet label with other values (changed by hand just before a restart)
+  keeps its values as Custom.
 - Every other Custom setting stays Custom and keeps its values, even when they equal a preset. That includes values
-  that only test builds used as presets (525/1100, 625/1175, 700/1250).
+  that only test builds used as presets (525/1100, 625/1175, 700/1250), and a Custom 525 / 1175 mV stays Custom.
 - A new install starts on Stock.
-- A unit saved on Performance or Max keeps it: their values didn't change.
+- A unit saved on Stock 600 / 1200, Performance or Max keeps it: their values didn't change.
 
-The unit stores that the migration is done (NVS key `oc_preset_mig`) once the update is permanent: when the update
-trial passes, or right away on an install without a trial (USB or browser). Boots during the trial run the step
-again, which changes nothing once the two pairs have moved. After that, later boots never change the setting, and
-525/1150 or 600/1150 picked by hand stays as it is.
+| Saved before the update | After |
+|---|---|
+| Quiet at 525 / 1175 mV, 525 / 1150 mV, or without stored values | Stock 600 / 1200 mV |
+| 525 / 1150 mV or 600 / 1150 mV, under any name (preset, Custom, none) | Stock 600 / 1200 mV |
+| Quiet with any other values | Custom, values kept |
+| Custom (also 525 / 1175 mV) or no name, any other values | Custom, values kept |
+| Stock 600 / 1200, Performance 650 / 1200, Max 675 / 1225 | unchanged |
+
+The unit stores that the migration is done (schema 2 in the NVS key `oc_preset_mig`)
+once the update is permanent: when the update trial passes, or right away on an install without a trial (USB or
+browser). A unit that stored schema 1 (a build with Quiet 525/1175) runs the step once more on this update. Boots during the trial run the step again, which
+changes nothing once the values have moved. After that, later boots never change the setting, and 525/1150 or
+600/1150 picked by hand stays as it is.
 
 If the trial rolls back, or the unit is downgraded to air.6 or older later, the older firmware may store an old pair
 again (its own Quiet and Stock, or its overheat recovery). The next update then moves the two old pairs again. A
 rollback never stored the marker, and a downgrade is noticed from the firmware fingerprint that every version keeps
-in NVS (`last_fw_fp`, compared with `oc_preset_fw`).
+in NVS (`last_fw_fp`, compared with `oc_preset_fw`). A build that already kept schema 1 keeps the marker itself, so
+after a downgrade to such a build and back, a Quiet picked there stays as Custom 525 / 1175 mV. Pick Stock to leave it.
 
 At every boot a unit saved on a preset whose frequency or voltage no longer match it (changed by hand, or by overheat
-recovery, just before a restart) keeps those values as Custom. A boot never raises the frequency or voltage.
+recovery, just before a restart) keeps those values as Custom. Apart from the step above, a boot never raises the
+frequency or voltage.
 
 ### Manual dropdowns
 
@@ -95,10 +118,11 @@ All upstream and Bitair safety rules stay on with every preset:
 - The fan never drops below Light while the ASIC is powered.
 - At 65 °C ASIC temperature the fan is forced to Turbo (released below 62 °C).
 - If the ASIC temperature is unknown while hashing, the fan is forced to Turbo.
-- Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts at Quiet's 525 MHz
-  with at most Quiet's 1175 mV, instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip
-  and, after a second event, go below the regulator's 1.0 V minimum. It never raises your voltage: a lower voltage is
-  kept, and the setting is then Custom. No later boot raises it either. If you were already at 525 MHz or lower, your
+- Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts at no more than the
+  internal recovery point (525 MHz / 1175 mV): the lower of your frequency and 525 MHz, and the lower of your voltage
+  and 1175 mV. Upstream instead lowers both by 100, which would undervolt the chip and, after a second event, go below
+  the regulator's 1.0 V minimum. Recovery never raises your frequency or voltage, lowers the frequency before the
+  voltage, and the setting is then Custom. No later boot raises it either. At or below 525 MHz and 1175 mV your
   setting stays as it is.
 - Frequency and core voltage only accept 400 to 800 MHz and 1000 to 1400 mV on a Bitair. Anything else is refused.
   The manual dropdowns offer a smaller, tested list (see above).
@@ -116,7 +140,7 @@ setting: it is a runtime cap, like the input power limiter.
 - **Step down.** When the chip is at the **chip temp limit** (67 °C by default) or the voltage regulator at 80 °C,
   for 10 seconds in a row, the frequency drops 25 MHz. The core voltage follows the measured curve for the new
   frequency (525 MHz / 1175 mV, 600 / 1200, 650 / 1200, 675 / 1225, in between interpolated and rounded to 5 mV,
-  1175 mV below 525 MHz), never above your own voltage. The points are the preset settings. On the test unit 600 MHz
+  1175 mV below 525 MHz), never above your own voltage. The points are the preset settings and the recovery point. On the test unit 600 MHz
   at 1150 mV gave 10 to 35 % ASIC errors, or one of the four hash domains stopped, while 1200 mV gave about 1 %. At
   525 MHz, 1175 mV gave the fewest errors.
 - **Again if needed.** Every 60 seconds it checks again and drops another 25 MHz if still over.
@@ -141,7 +165,7 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 
 | Field | Where | Meaning |
 |---|---|---|
-| `ocPreset` | PATCH `/api/system`, info | selected preset: `quiet`, `stock`, `performance`, `max`, or `custom` |
+| `ocPreset` | PATCH `/api/system`, info | selected preset: `stock`, `performance`, `max`, or `custom` |
 | `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec, or to set `frequency` and `coreVoltage` to a different pair beyond spec |
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
 | `ocPowerLimit` | PATCH, info | Power Limit (AxeOS) in W, compared with AxeOS power (measured core power plus 5 W), 15 to 30 |
@@ -153,7 +177,8 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 | `frequencyLimitMhz`, `frequencyLimitReason` | info | the lowest cap in effect (thermal or input power, 0 = none) and why: `chip-temp`, `vr-temp`, `input-current`, `core-power`, `trip`, `sensor`, `none` |
 | `frequencyEffective`, `coreVoltageEffective` | info | what actually runs, after every cap |
 
-`GET /api/bitair/presets` returns the preset table and the step-down limits and timings.
+`GET /api/bitair/presets` returns the preset table and the step-down limits and timings. PATCH refuses any other
+`ocPreset` with 400, also the removed `quiet`: `{"ocPreset":"quiet"}` is refused with 400.
 
 ## Error rate on fan Light
 
@@ -164,7 +189,7 @@ the expected hashrate. Input is the firmware estimate.
 | Setting | ASIC errors | Hashrate | AxeOS power | Input (est.) | Chip | Regulator |
 |---|---|---|---|---|---|---|
 | 525 MHz / 1150 mV | 1.35 % | 99.6 % | 17.2 W | not recorded | 40.1 °C | 48 °C |
-| 525 MHz / 1175 mV (Quiet) | 0.64 % | 101.1 % | 17.9 W | about 1.30 A | 41.2 °C | 49 °C |
+| 525 MHz / 1175 mV (recovery point) | 0.64 % | 101.1 % | 17.9 W | about 1.30 A | 41.2 °C | 49 °C |
 | 525 MHz / 1200 mV | 0.82 % | 99.0 % | 18.5 W | not recorded | 42.4 °C | 50 °C |
 | 600 MHz / 1150 mV (Heatbit) | 12.87 % | 95.1 % | 19.1 W | not recorded | 43.6 °C | 52 °C |
 | 600 MHz / 1175 mV | 1.22 % | 98.1 % | 19.8 W | not recorded | 44.7 °C | 53 °C |
@@ -193,7 +218,7 @@ One Bitair, purifier fan on Light unless the preset set a higher minimum (up to 
 | 650 MHz / 1200 mV | 1.32 TH/s | 16.9 W | 1.58 A | 47 C | 59 C |
 | 675 MHz / 1225 mV | 1.36 TH/s | 18.1 W | 1.69 A | 45 C | 58 C |
 
-525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, and 1150 mV still gave 1.4 % errors, so Quiet uses 1175 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
+525 MHz at 1100 mV hashed at only 0.79 TH/s with a high error rate, and 1150 mV still gave 1.4 % errors, so the recovery point uses 1175 mV. The table values above the measurements come from a conservative model with a 10% margin, so real draw is lower.
 
 The Bitair has no fan on the heatsink. The purifier's main fan pushes air through it, so cooling depends on the purifier fan mode. The fan never drops below Light while the chip is powered, and the measurements show Light is enough for every preset.
 
@@ -232,8 +257,8 @@ setup in [power-safety.md](power-safety.md#wall-power-measurements).
   3 W of that difference.
 - The firmware estimate matches or slightly exceeds what the wall numbers leave for the board, so it errs safe.
 - The worst case is about 1.8 A on the 15 V side, against the 3 A fuse.
-- With the case closed, Quiet, Stock, Performance and Max averaged 37.0, 40.5, 42.6 and 45.2 °C at the chip and 45.2,
-  48.0, 50.2 and 53.0 °C at the regulator. That is 3 to 7 °C cooler at the regulator than with the case open.
+- With the case closed, the old Quiet, Stock, Performance and Max points averaged 37.0, 40.5, 42.6 and 45.2 °C at the
+  chip and 45.2, 48.0, 50.2 and 53.0 °C at the regulator. That is 3 to 7 °C cooler at the regulator than with the case open.
 - Up to air.6 Performance kept a Medium minimum fan, because at 650 MHz / 1200 mV on Light the temperatures were
   still rising after 3 minutes. The 10-minute runs above show they settle at 49 °C at the chip, so air.7 dropped it.
 - Max on Turbo measured again at 30.5 W. With mining paused and the fan off the whole unit drew 1.57 W.

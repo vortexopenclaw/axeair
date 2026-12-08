@@ -271,7 +271,7 @@ typedef struct {
     float expected_input_a;    // VBUS input current at 15 V with the margin (docs/power-safety.md)
 } bitair_preset_t;
 
-#define BITAIR_PRESET_COUNT 4
+#define BITAIR_PRESET_COUNT 3
 #define BITAIR_PRESET_CUSTOM (-1)
 #define BITAIR_SPEC_POWER_W 25.0f       // Heatbit: 25 W total at max mode
 #define BITAIR_SPEC_CHIP_W  17.0f       // Heatbit: mining chip 17 W
@@ -310,25 +310,40 @@ bool bitair_preset_freq_first(float current_mhz, float new_mhz);
 // the trial committed), so the migration of old preset values runs once per
 // firmware that raises it, not at every boot. Raise it when the preset table
 // changes, and add the old values to the legacy table with the new number.
-#define BITAIR_PRESET_MIGRATION_SCHEMA 1
+// Schema 1 (builds of main before air.7): the old Quiet 525/1150 and Stock
+// 600/1150 pairs moved to Quiet 525/1175 and Stock 600/1200.
+// Schema 2: Quiet is removed. A stored quiet label and both old pairs move to
+// Stock 600/1200, so the step runs once more on units that stored schema 1.
+#define BITAIR_PRESET_MIGRATION_SCHEMA 2
 // Preset index for a frequency/voltage pair that a released preset table used
 // and that a unit with migration schema `done_schema` hasn't been migrated
-// from yet, else BITAIR_PRESET_CUSTOM. Schema 1: air.1 to air.6 Quiet 525/1150
-// and Stock 600/1150 (also Heatbit's factory setting). Both hash badly here.
+// from yet, else BITAIR_PRESET_CUSTOM. 525/1150 (Quiet air.1 to air.6) and
+// 600/1150 (Stock air.1 to air.6, Heatbit's factory setting) both hash badly
+// here and move to Stock 600/1200 up to schema 2.
 int bitair_preset_legacy_match(float frequency_mhz, uint16_t core_voltage_mv, uint16_t done_schema);
+// Preset index that replaces a removed preset id, else BITAIR_PRESET_CUSTOM.
+// Matches when stored_id is a removed id, the unit hasn't been migrated past
+// its schema, and the stored values are the ones that preset ran (or none
+// are stored). Quiet (525/1175 in schema 1 builds, 525/1150 up to air.6) ->
+// Stock, schema 2.
+// A quiet label with other values was a hand edit that a restart interrupted
+// before the label changed: no match, it stays the user's own setting.
+int bitair_preset_retired_match(const char *stored_id, bool core_settings_stored, float frequency_mhz,
+                                uint16_t core_voltage_mv, uint16_t done_schema);
 
 // Preset state at boot, before mining starts (docs/overclock-presets.md):
 //  - nothing stored at all (no preset, frequency or voltage): Stock,
 //  - once per migration schema (done_schema < BITAIR_PRESET_MIGRATION_SCHEMA):
-//    the released old preset pairs 525/1150 and 600/1150 become Quiet
-//    525/1175 and Stock 600/1200, whatever the stored label (preset, Custom
-//    or unset). Nothing else is migrated,
+//    the released old preset pairs 525/1150 and 600/1150 become Stock
+//    600/1200, whatever the stored label (preset, Custom or unset), and a
+//    stored quiet label on Quiet's values becomes Stock 600/1200
+//    (bitair_preset_retired_match). Nothing else is migrated,
 //  - a stored preset id whose values equal the table: nothing to do,
 //  - a stored preset id with other values (a hand edit or an overheat
 //    recovery that a restart interrupted before the id was rewritten):
 //    stored as Custom, the values stay. A boot never raises a setting,
 //  - apart from the two old pairs above, a stored Custom stays Custom, even
-//    when its values equal a preset,
+//    when its values equal a preset (also a Custom 525/1175),
 //  - an unset or unknown id with the user's own values is stored as Custom,
 //    and the values stay as they are (air.6 showed these as Custom).
 // stored_id is NULL when the oc_preset key is missing. core_settings_stored:
@@ -411,13 +426,19 @@ bool bitair_core_patch_needs_ack(float cur_mhz, uint16_t cur_mv, bool has_mhz, f
 extern const uint16_t BITAIR_FREQUENCY_OPTIONS[];
 extern const uint16_t BITAIR_VOLTAGE_OPTIONS[];
 
-// Upstream overheat recovery (chip 75 C or VR 105 C) on a Bitair: move to the
-// Quiet preset's frequency (525 MHz) and at most its voltage (1175 mV) instead
-// of upstream's fixed -100 MHz and -100 mV, which leaves an undervolted
-// setting and can reach 950 mV, below the regulator minimum. Never raises
-// either value. Returns true when the setting changes.
+// Internal recovery point: 525 MHz at the measured curve voltage 1175 mV
+// (0.7 to 1.0 % ASIC errors on the test unit, 1150 mV gave 1.4 %). Not a
+// preset you can pick: overheat recovery and the power limiter's trip cap use
+// it as a ceiling. Below every preset, so a recovered setting is Custom.
+#define BITAIR_RECOVERY_MHZ 525
+#define BITAIR_RECOVERY_MV  1175
+// Upstream overheat recovery (chip 75 C or VR 105 C) on a Bitair: frequency
+// min(setting, 525 MHz) and voltage min(setting, 1175 mV) instead of
+// upstream's fixed -100 MHz and -100 mV, which leaves an undervolted setting
+// and can reach 950 mV, below the regulator minimum. Never raises either
+// value. A missing or invalid frequency gives 525 MHz. Returns true when the
+// setting changes.
 bool bitair_overheat_recovery_setting(float mhz, uint16_t mv, float *out_mhz, uint16_t *out_mv);
-#define BITAIR_QUIET_PRESET_ID "quiet"
 
 // Frequency changes on Bitair run one step per power management loop, so the
 // sensors keep being read and a new cap applies mid-ramp. Returns the next

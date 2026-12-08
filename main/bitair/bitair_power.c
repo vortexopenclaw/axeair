@@ -234,7 +234,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         return ev;
     }
 
-    // Trip hold-off: capped at Quiet (or paused) for a while after a trip.
+    // Trip hold-off: capped at the recovery point (or paused) for a while after a trip.
     if (l->trip_until_us != 0 && now >= l->trip_until_us) {
         l->trip_until_us = 0;
         l->trip_active = false;
@@ -310,7 +310,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
     int64_t up = now - l->grace_from_us;
 
     // Hard trip on the raw value. After a first-stage trip the frequency and
-    // voltage ramp down to Quiet and the regulator current follows slowly, so
+    // voltage ramp down to the trip cap and the regulator current follows slowly, so
     // the escalation hold only starts once the step-down settle time is over.
     bool trip_settling = l->trip_active && l->trip_at_us != 0 &&
                          now - l->trip_at_us < BITAIR_LIM_STEP_SETTLE_US;
@@ -330,7 +330,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
                     ev = emit(l, BITAIR_LIM_EV_TRIP, BITAIR_LIM_WHY_TRIP, now);
                 }
             } else {
-                // Still above the trip level at Quiet: stop mining.
+                // Still above the trip level at the trip cap: stop mining.
                 l->pause = true;
                 l->trip_since_us = 0;
                 l->trip_until_us = now + BITAIR_LIM_TRIP_HOLDOFF_US;

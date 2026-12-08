@@ -13,6 +13,9 @@
 #     update, only the released old pairs (which take the new preset's name,
 #     also from Custom), every other Custom setting stays Custom, and the
 #     marker is stored once the update is permanent.
+#  5. Quiet is gone: three presets (Stock, Performance, Max), the removed id
+#     is refused, the second migration moves Quiet to Stock, and overheat
+#     recovery and the trip cap name the internal recovery point.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -91,6 +94,29 @@ check "overclock-presets.md: manual beyond-spec pairs need the ack" has "$P" "un
 check "readme.md: migration once, on the first boot" has "$ROOT/readme.md" "Once, on the first"
 check "readme.md: manual beyond-spec pairs ask too" has "$ROOT/readme.md" "So does a manual setting beyond the spec"
 check "CHANGELOG.md: no relabel of Custom" lacks "$ROOT/CHANGELOG.md" "Custom settings that equal a preset, or a value an older preset table used, become that preset."
+
+# 5. Quiet removed (bitair_logic.c PRESETS, LEGACY_PRESET_POINTS, RETIRED_PRESET_IDS).
+for d in "$P" "$ROOT/readme.md" "$ROOT/docs/power-safety.md"; do
+    n=${d#"$ROOT/"}
+    check "$n: no Quiet preset row" lacks "$d" "| Quiet |"
+    check "$n: no Quiet preset as the trip cap" lacks "$d" "at the Quiet preset"
+    check "$n: no recovery on Quiet" lacks "$d" "restarts at Quiet"
+    check "$n: names the recovery point" has "$d" "recovery point (525 MHz / 1175 mV)"
+done
+check "overclock-presets.md: three presets" has "$P" "offers three presets"
+check "overclock-presets.md: API lists no quiet" lacks "$P" "\`quiet\`, \`stock\`"
+check "overclock-presets.md: quiet refused" has "$P" "\`{\"ocPreset\":\"quiet\"}\` is refused with 400"
+check "overclock-presets.md: Quiet label moves to Stock" has "$P" "A unit saved on Quiet moves to Stock 600 / 1200 mV"
+check "overclock-presets.md: custom 525/1175 stays" has "$P" "a Custom 525 / 1175 mV stays Custom"
+check "overclock-presets.md: recovery is not a preset" has "$P" "not a preset you can pick"
+check "readme.md: three presets" has "$ROOT/readme.md" "Three presets"
+check "CHANGELOG.md: Quiet removed" has "$ROOT/CHANGELOG.md" "The Quiet preset is removed"
+check "CHANGELOG.md: Quiet moves to Stock" has "$ROOT/CHANGELOG.md" "A unit saved on Quiet moves to Stock"
+for f in main/http_server/axe-os/src/app/bitair/air.component.html \
+         main/http_server/axe-os/src/app/bitair/bitair-summary.component.ts \
+         main/http_server/axe-os/src/app/bitair/power-limits.component.ts; do
+    check "$f: trip text names no Quiet preset" lacks "$ROOT/$f" "Quiet"
+done
 
 echo "check_docs: $checks checks, $fail failures"
 [ "$fail" -eq 0 ]
