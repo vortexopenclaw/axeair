@@ -158,8 +158,8 @@ itself. You can also download both files yourself and select them under **Update
 firmware are accepted. The update goes into the other OTA slot. The first time, that slot holds the newer Heatbit
 copy, so the page asks once before replacing it. The factory slot keeps a Heatbit copy for Return to Heatbit firmware.
 If the inactive slot holds the only stock copy left, the update is refused. Each update runs on trial. It becomes
-permanent after 10 minutes with Wi-Fi and the web UI up. If that hasn't happened 30 minutes after it starts, or it
-crashes 3 times, it goes back to the previous version by itself. Details: [docs/updates.md](docs/updates.md).
+permanent after 10 minutes in a row with Wi-Fi and the web UI up. If no such stretch has started within 30 minutes of
+a boot, or it crashes 3 times, it goes back to the previous version by itself. Details: [docs/updates.md](docs/updates.md).
 
 ### Return to stock
 
@@ -202,12 +202,15 @@ matches the estimate or sits slightly below it ([measurements](docs/power-safety
 | Max | 675 MHz | 1225 mV | Light |
 
 Stock runs at the same speed as Heatbit's firmware, 600 MHz, with 50 mV more voltage. Heatbit's 1150 mV gave about
-13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. A new install starts on Stock. After an update, a
-unit on a preset gets that preset's new voltage, and Heatbit's 600 MHz at 1150 mV becomes Stock. Your own custom
-frequency and voltage stay as they are.
+13 % ASIC errors on our unit, and 1200 mV brings that to about 1 %. A new install starts on Stock. Once, on the first
+boot after updating to this version, the old preset values move to the new ones: 525 MHz at 1150 mV becomes Quiet
+(1175 mV) and 600 MHz at 1150 mV, Heatbit's own setting, becomes Stock (1200 mV), whether they were saved as a preset
+or as Custom. Every other frequency and voltage stays exactly as it is, and Custom stays Custom, even when it equals a
+preset. Later boots change nothing.
 
 Every preset is estimated at 1.8 A input or less and runs fine with the fan on Light. Max is above the stock spec
-and asks for a confirmation first.
+and asks for a confirmation first. So does a manual setting beyond the spec, for example 675 MHz at 1225 or 1250 mV,
+or 650 MHz at 1250 mV.
 Manual frequency and voltage control stays as in AxeOS, and the limiter covers manual settings the same way. Measured
 numbers: [docs/overclock-presets.md](docs/overclock-presets.md). The power model and its uncertainty:
 [docs/power-safety.md](docs/power-safety.md).

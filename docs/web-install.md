@@ -77,10 +77,19 @@ If either one says **enabled**, stop here. AxeAir can't run on that unit, and no
    list namespaces such as `main` and `device_state` with readable values, for example your Wi-Fi name. If it can't
    read any namespace, the settings storage is encrypted with an eFuse key: stop here.
 
-ESPConnect doesn't show which eFuse keys are burned. A unit with an NVS key (HMAC) but readable settings passes the
-checks above. AxeAir checks this itself at every boot: on such a unit the Air page shows **Chip lock: Locked** and
-mining stays off. If that happens, restore your backup (see [If something goes wrong](#if-something-goes-wrong)).
-The README's esptool steps can check the keys before you install.
+4. **Decide: stop or continue.** ESPConnect doesn't show which eFuse keys are burned, so the checks above can't
+   find a unit with an NVS key (an eFuse key with purpose `HMAC_UP`) whose settings still read fine. On such a unit
+   AxeAir starts, writes a few of its own settings (the preset, frequency and voltage), and then keeps mining off
+   with **Chip lock: Locked** on the Air page. The only way back to a clean state is restoring the backup from step 2.
+
+   - **Continue** only if you can check the keys, or you accept that risk:
+     - Best: run `espefuse --chip esp32s3 -p PORT summary` (the README's esptool steps, or
+       [chip-lock.md](chip-lock.md)). Continue only if every `KEY_PURPOSE_0` to `KEY_PURPOSE_5` says `USER`. If any
+       says `HMAC_UP`, stop: nothing has been changed yet.
+     - Without esptool: continue only if the backup from step 2 is saved somewhere safe and you're ready to restore
+       it (see [If something goes wrong](#if-something-goes-wrong)) if the Air page shows **Chip lock: Locked**.
+   - **Stop here** if you can't run that check and don't have the backup saved, or don't want to restore it. Nothing
+     has been written to the unit yet.
 
 ## Step 4: Find the free slot
 
@@ -171,9 +180,9 @@ You don't need USB for updates. In the AxeAir web page:
 
    ![The AxeAir Update page after checking, showing the current and latest version](images/web-install/08-update-page.png)
 
-The update installs itself and runs on trial. It becomes permanent after 10 minutes with Wi-Fi and the web page up.
-If that hasn't happened 30 minutes after it starts, or it crashes 3 times, the unit goes back to the previous version
-by itself.
+The update installs itself and runs on trial. It becomes permanent after 10 minutes in a row with Wi-Fi and the web
+page up. If no such stretch has started within 30 minutes of a boot, or it crashes 3 times, the unit goes back to the
+previous version by itself.
 
 ### Updating over USB instead
 

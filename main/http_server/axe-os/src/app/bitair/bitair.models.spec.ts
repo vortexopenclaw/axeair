@@ -1,4 +1,4 @@
-import { ageLabel, bitairChipLimitC, bitairDashboardPower, chartSpan, smoothSeries, airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, frequencyLimitLabel, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
+import { ageLabel, bitairChipLimitC, bitairPairBeyondSpec, bitairDashboardPower, chartSpan, smoothSeries, airQuality, CO2_SCALE, celsiusTo, fanModeLabel, fanOverrideLabel, formatRoomTemp, frequencyLimitLabel, isBitair, purifierOffDetail, purifierOffLabel, ratingFor, TVOC_SCALE, usAqiCategory } from './bitair.models';
 
 describe('bitair.models', () => {
   it('rates indoor air with the stock firmware thresholds', () => {
@@ -107,5 +107,15 @@ describe('bitair.models', () => {
     expect(bitairDashboardPower(null)).toEqual({ inputW: -1, coreW: -1, limitW: 30, vbus: -1 });
     expect(bitairChipLimitC({ ocChipLimitC: 60 } as any)).toBe(60);
     expect(bitairChipLimitC({} as any)).toBe(67);
+  });
+
+  // Same rule and points as bitair_core_pair_beyond_spec (test_bitair_logic.c).
+  it('marks the same manual pairs beyond spec as the firmware', () => {
+    for (const [f, v] of [[675, 1225], [675, 1250], [650, 1250], [690, 1150], [700, 1250]]) {
+      expect(bitairPairBeyondSpec(f, v)).withContext(`${f}/${v}`).toBeTrue();
+    }
+    for (const [f, v] of [[650, 1225], [625, 1250], [675, 1200], [600, 1250], [650, 1200], [525, 1175], [0, 1200]]) {
+      expect(bitairPairBeyondSpec(f, v)).withContext(`${f}/${v}`).toBeFalse();
+    }
   });
 });

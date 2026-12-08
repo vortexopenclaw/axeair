@@ -71,8 +71,9 @@ recovery.
    confirm replacing it. Factory keeps a Heatbit copy, so **Return to Heatbit firmware** still works afterwards.
    Later updates don't ask again.
 4. The device restarts into the new version on trial. Keep it powered and on Wi-Fi for 10 minutes. The Update page
-   shows the trial and then **committed**. If it hasn't committed 30 minutes after it starts, or it crashes 3 times,
-   the device returns to the previous version by itself (see [Trial and rollback](#trial-and-rollback)).
+   shows the trial and then **committed**. It commits after 10 minutes in a row with Wi-Fi and the web UI up. If no
+   such stretch has started within 30 minutes of a boot, or it crashes 3 times, the device returns to the previous
+   version by itself (see [Trial and rollback](#trial-and-rollback)).
 
 Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image downloads and is written. A browser
 upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after the confirmation in step 3. Scripts and tools
@@ -206,7 +207,10 @@ runs a **software trial** after every update:
 - Every boot of the new slot counts crash resets (panic, watchdog, brownout). **3 crash resets**: it selects the
   previous slot and restarts.
 - The new version becomes permanent once **Wi-Fi is connected and the web server is up for 10 minutes without a
-  break**. If that has not happened **30 minutes** after a boot, it returns to the previous slot.
+  break**. If no such stretch has started within **30 minutes** of a boot, it returns to the previous slot. A stretch
+  that started before the 30 minutes may still finish, so a trial can commit up to about 40 minutes after a boot. If
+  Wi-Fi or the web server drops after the 30 minutes and before the commit, it returns at that moment.
+- The 30 minutes count from each boot (uptime). A restart during the trial that isn't a crash starts them again.
 - If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
 - The previous slot must still hold an AxeAir build. Otherwise the trial is closed and the new version keeps running.
 - **Early boot guard.** The steps above need NVS, so a build that crashes or hangs (watchdog) before NVS is up would

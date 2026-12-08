@@ -239,13 +239,16 @@ class Handler(BaseHTTPRequestHandler):
                 info.update(power_fields(info))
             return self.send_json(info)
         if path == "/api/system/asic":
-            asic = {"ASICModel": "BM1370", "deviceModel": "Bitair", "swarmColor": "teal", "asicCount": 1, "hashDomains": 4}
+            asic = {"ASICModel": "BM1370", "asicCount": 1, "hashDomains": 4}
             if st.bitair:
-                # Bitair lists (bitair_logic.h BITAIR_FREQUENCY_OPTIONS / BITAIR_VOLTAGE_OPTIONS)
-                asic.update({"defaultFrequency": 600, "frequencyOptions": [400, 450, 500, 525, 550, 575, 600, 625, 650, 675],
+                # Bitair model and lists (asic_settings.c, bitair_logic.h BITAIR_FREQUENCY_OPTIONS / BITAIR_VOLTAGE_OPTIONS)
+                asic.update({"deviceModel": "Bitair", "swarmColor": "teal",
+                             "defaultFrequency": 600, "frequencyOptions": [400, 450, 500, 525, 550, 575, 600, 625, 650, 675],
                              "defaultVoltage": 1200, "voltageOptions": [1150, 1175, 1200, 1225, 1250]})
             else:
-                asic.update({"defaultFrequency": 525, "frequencyOptions": [400, 490, 525, 550, 600, 625, 690],
+                # Other boards keep their family name and colour (a Gamma here, like system.service.ts).
+                asic.update({"deviceModel": "Gamma", "swarmColor": "purple",
+                             "defaultFrequency": 525, "frequencyOptions": [400, 490, 525, 550, 600, 625, 690],
                              "defaultVoltage": 1150, "voltageOptions": [1000, 1060, 1100, 1150, 1200, 1250]})
             return self.send_json(asic)
         if path == "/api/system/statistics":

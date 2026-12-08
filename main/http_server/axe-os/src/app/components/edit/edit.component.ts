@@ -16,6 +16,7 @@ import { TooltipDirective } from '../../directives/tooltip.directive';
 import { CheckboxComponent } from '../checkbox/checkbox.component';
 import { SliderComponent } from '../slider/slider.component';
 import { RouterModule } from '@angular/router';
+import { BITAIR_SPEC_CHIP_W, bitairNominalCoreW, bitairPairBeyondSpec } from 'src/app/bitair/bitair.models';
 
 const DISPLAY_TIMEOUT_STEPS = [0, 1, 2, 5, 15, 30, 60, 60 * 2, 60 * 4, 60* 8, -1];
 const STATS_FREQUENCY_STEPS = [0, 1, 2, 5, 10, 30, 60, 60 * 2, 60 * 6, 60 * 14, 60 * 28, 60 * 60];
@@ -69,6 +70,12 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
   // Bitair: the upstream fan controls do nothing (the purifier fan has its own
   // modes on the Air page). Only the Temp target setpoint is shown.
   public isBitair = false;
+  // Bitair: a frequency/voltage pair beyond the chip spec asks first, like
+  // the Max preset (the firmware refuses it without ocBeyondSpecAck).
+  public pendingBeyondSpec = false;
+  public readonly specChipW = BITAIR_SPEC_CHIP_W;
+  private savedFrequency = 0;
+  private savedVoltage = 0;
   public displayTimeoutControl: FormControl;
   public statsFrequencyControl: FormControl;
   public statsLimit: number = 720;
@@ -175,6 +182,9 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
       this.statsLimit = info.statsLimit || 720;
       this.hasDisplay = boardHasDisplay((info as { boardVersion?: string }).boardVersion);
       this.isBitair = (info as { boardVersion?: string }).boardVersion === 'bitair';
+      this.savedFrequency = Number(info.frequency);
+      this.savedVoltage = Number(info.coreVoltage);
+      this.pendingBeyondSpec = false;
 
       // Check if overclock is enabled in NVS
       if (info.overclockEnabled) {
@@ -267,12 +277,49 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     this.destroy$.complete();
   }
 
-  public updateSystem() {
+  // The selected pair is beyond spec (Bitair only).
+  get beyondSpec(): boolean {
+    if (!this.isBitair || !this.form) return false;
+    return bitairPairBeyondSpec(this.form.controls['frequency'].value, this.form.controls['coreVoltage'].value);
+  }
+
+  get selectedCoreW(): number {
+    return bitairNominalCoreW(this.form?.controls['frequency'].value, this.form?.controls['coreVoltage'].value);
+  }
+
+  // Saving moves to a different pair that is beyond spec: needs the confirmation.
+  get needsBeyondSpecAck(): boolean {
+    if (!this.beyondSpec) return false;
+    const f = Number(this.form.controls['frequency'].value);
+    const v = Number(this.form.controls['coreVoltage'].value);
+    return Math.abs(f - this.savedFrequency) >= 0.5 || v !== this.savedVoltage;
+  }
+
+  // Link to the Air page of the unit this form edits (Swarm opens it for another unit).
+  get remoteAirUrl(): string {
+    return this.uri ? `${this.uri.replace(/\/+$/, '')}/#/air` : '';
+  }
+
+  public confirmBeyondSpec() {
+    this.pendingBeyondSpec = false;
+    this.updateSystem(true);
+  }
+
+  public updateSystem(beyondSpecAck = false) {
     const form = this.form.getRawValue();
 
     if (form.stratumPassword === '*****') {
       delete form.stratumPassword;
     }
+
+    if (this.needsBeyondSpecAck) {
+      if (!beyondSpecAck) {
+        this.pendingBeyondSpec = true;
+        return;
+      }
+      form.ocBeyondSpecAck = 1;
+    }
+    this.pendingBeyondSpec = false;
 
     const deviceUri = this.uri || '';
     const restartAlreadyPending = this.savedChanges;
@@ -288,6 +335,8 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
           }
           this.toastr.success(successMessage);
           this.form.markAsPristine();
+          this.savedFrequency = Number(form.frequency);
+          this.savedVoltage = Number(form.coreVoltage);
           this.savedChanges = restartAlreadyPending || restartRequired;
         },
         error: (err: HttpErrorResponse) => {

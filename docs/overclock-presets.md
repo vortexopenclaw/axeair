@@ -2,7 +2,8 @@
 
 Bitair only. **Settings > Performance** offers four presets. Each sets the ASIC frequency and the core voltage.
 Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
-Changing them by hand switches the preset to **Custom**. Stock is the default.
+Changing them by hand switches the preset to **Custom**, and Custom stays Custom, even when the values equal a preset.
+Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
 |---|---|---|---|---|---|---|
@@ -20,6 +21,13 @@ own estimates measured on fan Light were lower: about 1.30 A for Quiet, 1.46 A f
 Heatbit's spec is 25 W total and 17 W for the mining chip. Max is above the chip spec, so the UI marks it and asks for
 confirmation, and the API refuses `{"ocPreset":"max"}` unless the request also has `"ocBeyondSpecAck":1`.
 
+The same rule covers frequency and core voltage set by hand. A pair is beyond spec when its nominal core power (the
+model below: 13.8 W at 600 MHz / 1150 mV, scaled by frequency times voltage squared) is above 17 W, or when the
+frequency is above Max's 675 MHz. From the dropdowns that is 675 MHz at 1225 or 1250 mV and 650 MHz at 1250 mV.
+Settings shows a note and asks before it saves such a pair, and `PATCH /api/system` refuses a `frequency` or
+`coreVoltage` that moves to a different beyond-spec pair unless the request also has `"ocBeyondSpecAck":1`. Saving
+other settings while such a pair is already in effect doesn't ask again.
+
 ### Why Stock uses 1200 mV
 
 Stock runs at Heatbit's own speed, 600 MHz, with 50 mV more voltage. Heatbit's firmware sets 600 MHz and 1150 mV on
@@ -33,20 +41,27 @@ raises the fan any more.
 
 ### Updating from an older version
 
-Presets are saved by name, so AxeAir checks them once at every boot, before mining starts:
+The old preset values move once, on the first boot after the update, before mining starts. The unit then stores that
+the migration is done (NVS key `oc_preset_mig`), so later boots never change the setting again:
 
-- A unit saved on a preset gets that preset's current frequency and voltage. Old Stock (600/1150) becomes 600/1200,
-  old Quiet (525/1150) becomes 525/1175.
-- A new install starts on Stock. Heatbit's factory setting 600 MHz / 1150 mV becomes Stock too.
-- Custom values that equal a preset, or a value an older preset table used (525/1150, 525/1100, 600/1150, 625/1175,
-  650/1200, 675/1225, 700/1250), become that preset with today's values.
-- Any other custom frequency and voltage stay exactly as they are.
+- Old Quiet 525 MHz / 1150 mV becomes Quiet 525 / 1175 mV, and old Stock 600 / 1150 mV, which is also Heatbit's
+  factory setting, becomes Stock 600 / 1200 mV. Both hash badly on this chip, so this happens whether the unit saved
+  them as a preset or as Custom.
+- A new install starts on Stock.
+- Nothing else is migrated. Any other custom frequency and voltage stay exactly as they are, including values that
+  only test builds used as presets (525/1100, 625/1175, 700/1250), and Custom stays Custom even when it equals a
+  preset.
+- A unit saved on Performance or Max keeps it: their values didn't change.
+- After the migration, 525/1150 or 600/1150 picked by hand stays as it is.
+
+At every boot a unit saved on a preset whose frequency or voltage no longer match it (changed by hand, or by overheat
+recovery, just before a restart) keeps those values as Custom. A boot never raises the frequency or voltage.
 
 ### Manual dropdowns
 
 On a Bitair the manual Frequency and Core Voltage dropdowns list 400 to 675 MHz and 1150 to 1250 mV, with the preset
-points included and Stock (600 MHz, 1200 mV) marked as the default. They stop at Max, so picking a frequency there
-never skips the Max confirmation. The low voltages from the Gamma list (1000, 1060 and 1100 mV) are gone because they
+points included and Stock (600 MHz, 1200 mV) marked as the default. They stop at Max's frequency. Pairs beyond the
+chip spec (675 MHz at 1225 or 1250 mV, 650 MHz at 1250 mV) ask for the same confirmation as Max (see above). The low voltages from the Gamma list (1000, 1060 and 1100 mV) are gone because they
 hash badly on this chip. The API still accepts 400 to 800 MHz and 1000 to 1400 mV for anyone who sets values by
 hand, and the power limiter covers them.
 
@@ -73,7 +88,8 @@ All upstream and Bitair safety rules stay on with every preset:
 - Upstream overheat protection still stops mining and cools down. On a Bitair it then restarts at Quiet's 525 MHz
   with at most Quiet's 1175 mV, instead of upstream's 100 MHz and 100 mV lower setting, which would undervolt the chip
   and, after a second event, go below the regulator's 1.0 V minimum. It never raises your voltage: a lower voltage is
-  kept, and the setting is then Custom. If you were already at 525 MHz or lower, your setting stays as it is.
+  kept, and the setting is then Custom. No later boot raises it either. If you were already at 525 MHz or lower, your
+  setting stays as it is.
 - Frequency and core voltage only accept 400 to 800 MHz and 1000 to 1400 mV on a Bitair. Anything else is refused.
   The manual dropdowns offer a smaller, tested list (see above).
 - The fan output stays capped at the hardware maximum (register 0x2F, about 75 % PWM).
@@ -116,7 +132,7 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 | Field | Where | Meaning |
 |---|---|---|
 | `ocPreset` | PATCH `/api/system`, info | selected preset: `quiet`, `stock`, `performance`, `max`, or `custom` |
-| `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec |
+| `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec, or to set `frequency` and `coreVoltage` to a different pair beyond spec |
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
 | `ocPowerLimit` | PATCH, info | Power Limit (AxeOS) in W, compared with AxeOS power (measured core power plus 5 W), 15 to 30 |
 | `ocAutoStepDown` | PATCH, info | 1 = step-down on (default) |

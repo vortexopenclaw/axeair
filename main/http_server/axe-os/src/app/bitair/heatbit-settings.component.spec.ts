@@ -112,6 +112,17 @@ describe('HeatbitSettingsComponent', () => {
       expect(el.querySelector('[data-testid="heatbit-detect"]')).not.toBeNull();
     });
 
+    // Findings C-3: the "Turn on Link" hint only while Link is off.
+    it('asks to turn on Link only while it is off', () => {
+      const c = load({ heatbitEndpointsEditableS: 0, heatbitDetectState: 'not needed' });
+      const state = () => (fixture.nativeElement as HTMLElement).querySelector('[data-testid="heatbit-detect-state"]')?.textContent ?? '';
+      expect(state()).toContain('Already saved on the unit.');
+      expect(state()).not.toContain('Turn on Link');
+      c.info = { ...c.info, heatbitLink: 0 };
+      fixture.detectChanges();
+      expect(state()).toContain('Turn on Link on the Air page');
+    });
+
     it('finds the endpoints again on request, outside the edit window too', fakeAsync(() => {
       const c = load({ heatbitEndpointsEditableS: 0, heatbitDetectState: 'scanned before' });
       expect(c.form!.get('heatbitApiUrl')!.disabled).toBeTrue();

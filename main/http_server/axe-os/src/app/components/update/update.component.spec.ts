@@ -142,6 +142,17 @@ describe('UpdateComponent on Bitair builds', () => {
       http = TestBed.inject(HttpTestingController);
     });
 
+    // Findings A-2: the deadline is for the start of a healthy stretch, counted from each boot
+    // (bitair_trial_tick), not a hard cutoff 30 minutes after the update starts.
+    it('states the trial timing the firmware uses', () => {
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+      const t = (el.querySelector('[data-testid="trial-rule"]')?.textContent ?? '').replace(/\s+/g, ' ');
+      expect(t).toContain('10 minutes in a row with Wi-Fi and the web UI up');
+      expect(t).toContain('If no such stretch has started within 30 minutes of a boot');
+      expect(t).not.toContain('30 minutes after it starts');
+    });
+
     it('uses the repository the firmware reports, upstream otherwise', () => {
       expect(component.repoFor({ updateRepo: 'vortexopenclaw/axeair' } as any)).toBe('vortexopenclaw/axeair');
       expect(component.repoFor({ updateRepo: 'not a repo' } as any)).toBe('bitaxeorg/esp-miner');

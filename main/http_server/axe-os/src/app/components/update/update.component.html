@@ -156,8 +156,8 @@
           <div class="text-red-500 mb-2">The update to {{ ti?.otaTrialVersion }} did not boot; the previous version kept running.</div>
         } @else {
           <p class="text-sm m-0" data-testid="trial-rule">After an update the new version runs on trial. It becomes permanent
-            after 10 minutes with Wi-Fi and the web UI up. If that hasn't happened 30 minutes after it starts, or it crashes
-            3 times, the device returns to the previous version on its own.</p>
+            after 10 minutes in a row with Wi-Fi and the web UI up. If no such stretch has started within 30 minutes of a
+            boot, or it crashes 3 times, the device returns to the previous version on its own.</p>
         }
         <p class="text-xs text-secondary mt-3 mb-0">Factory, NVS (settings), bootloader and partition table are never written.
           The web UI is part of esp-miner.bin, so there is no separate www.bin.</p>

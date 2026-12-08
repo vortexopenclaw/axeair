@@ -1,0 +1,82 @@
+#!/bin/sh
+# Checks for text that users and installed units read, where no unit test
+# reaches it:
+#  1. The release notes that build.yml writes. The Update page renders them
+#     with a small Markdown parser: no tables, no heading that repeats the
+#     release name, no Markdown links (older units show them as raw text),
+#     install steps point to the README (MAINTAINING.md, Release notes).
+#  2. The trial timing in the docs matches bitair_trial_tick: a 30 minute
+#     deadline for the start of a healthy stretch, counted from each boot.
+#  3. The browser install guide makes the NVS key a stop-or-continue decision
+#     before anything is written.
+#  4. The preset migration docs match bitair_preset_boot_resolve: once per
+#     update, only the released old pairs, Custom stays Custom.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+fail=0
+checks=0
+check() {   # check <description> <command...>
+    what=$1
+    shift
+    checks=$((checks + 1))
+    if ! "$@"; then
+        echo "FAIL $what" >&2
+        fail=$((fail + 1))
+    fi
+}
+has() { grep -qF -- "$2" "$1"; }
+lacks() { ! grep -qF -- "$2" "$1"; }
+before() {   # before <file> <first> <second>: first appears on an earlier line than second
+    a=$(grep -nF -- "$2" "$1" | head -1 | cut -d: -f1)
+    b=$(grep -nF -- "$3" "$1" | head -1 | cut -d: -f1)
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+
+# 1. Render the release-notes block of build.yml with sample values.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/check_docs.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+awk '/^ *\{$/ { inblk = 1; next } /^ *\} > notes\.md/ { inblk = 0 } inblk && /^ *echo/ { sub(/^ */, ""); print }' \
+    "$ROOT/.github/workflows/build.yml" > "$TMP/notes.sh"
+check "build.yml has a release-notes block" test -s "$TMP/notes.sh"
+TAG=v0.0.0-air.0 base=v0.0.0 GITHUB_REPOSITORY=owner/repo sh "$TMP/notes.sh" > "$TMP/notes.md"
+check "release notes: no table rows" lacks "$TMP/notes.md" "|"
+check "release notes: no Markdown links" sh -c '! grep -qE "\]\(" "$1"' _ "$TMP/notes.md"
+check "release notes: no headings (the page shows the release name)" sh -c '! grep -qE "^#" "$1"' _ "$TMP/notes.md"
+check "release notes: title not repeated" lacks "$TMP/notes.md" "AxeAir v0.0.0-air.0"
+check "release notes: no bold or code marks" sh -c '! grep -qE "\*\*|\`" "$1"' _ "$TMP/notes.md"
+check "release notes: install steps point to the README" has "$TMP/notes.md" "https://github.com/owner/repo/blob/v0.0.0-air.0/readme.md#install"
+check "release notes: otadata files described for USB installs and coming back" \
+    has "$TMP/notes.md" "USB installs (esptool or the browser guide), and coming back to AxeAir after Return to Heatbit firmware"
+check "release notes: current version stated" has "$TMP/notes.md" "Current version: v0.0.0-air.0."
+
+# 2. Trial timing (bitair_ota_logic.c bitair_trial_tick).
+for f in readme.md docs/updates.md docs/web-install.md \
+         main/http_server/axe-os/src/app/components/update/update.component.html; do
+    check "$f: no hard 30 minute cutoff after the update starts" lacks "$ROOT/$f" "30 minutes after it starts"
+done
+check "docs/updates.md: deadline counts from each boot" has "$ROOT/docs/updates.md" "The 30 minutes count from each boot"
+check "docs/updates.md: a started stretch may finish" has "$ROOT/docs/updates.md" "may still finish, so a trial can commit up to about 40 minutes"
+
+# 3. Browser install: the NVS key is a stop-or-continue decision before any write.
+W="$ROOT/docs/web-install.md"
+check "web-install.md: NVS key decision present" has "$W" "**Decide: stop or continue.**"
+check "web-install.md: decision before the free-slot step" before "$W" "**Decide: stop or continue.**" "## Step 4: Find the free slot"
+check "web-install.md: decision before the write step" before "$W" "**Decide: stop or continue.**" "## Step 5: Write AxeAir"
+check "web-install.md: says nothing was written yet" has "$W" "has been written to the unit yet."
+check "web-install.md: names the HMAC_UP key check" has "$W" "says \`HMAC_UP\`, stop"
+
+# 4. Preset migration.
+P="$ROOT/docs/overclock-presets.md"
+check "overclock-presets.md: migration runs once" has "$P" "The old preset values move once, on the first boot after the update"
+check "overclock-presets.md: names the NVS marker" has "$P" "oc_preset_mig"
+check "overclock-presets.md: no per-boot migration" lacks "$P" "AxeAir checks them once at every boot"
+check "overclock-presets.md: pre-release points are not migrated" lacks "$P" "become that preset with today's values"
+check "overclock-presets.md: Custom stays Custom" has "$P" "Custom stays Custom"
+check "overclock-presets.md: manual beyond-spec pairs need the ack" has "$P" "unless the request also has \`\"ocBeyondSpecAck\":1\`. Saving"
+check "readme.md: migration once, on the first boot" has "$ROOT/readme.md" "Once, on the first"
+check "readme.md: manual beyond-spec pairs ask too" has "$ROOT/readme.md" "So does a manual setting beyond the spec"
+check "CHANGELOG.md: no relabel of Custom" lacks "$ROOT/CHANGELOG.md" "Custom settings that equal a preset, or a value an older preset table used, become that preset."
+
+echo "check_docs: $checks checks, $fail failures"
+[ "$fail" -eq 0 ]

@@ -20,10 +20,17 @@ the section moves under the release's tag. Released versions and their notes are
 
 ### Stock is the default, and existing units get the fix
 
-- A new install starts on Stock. Heatbit's factory 600 MHz at 1150 mV becomes Stock at 1200 mV on the first boot.
-- A unit saved on a preset gets that preset's new values at boot instead of being switched to Custom.
-- Custom settings that equal a preset, or a value an older preset table used, become that preset.
-- Any other custom frequency and voltage stay exactly as they are.
+- A new install starts on Stock.
+- Once, on the first boot after the update, the old preset values move: 525 MHz at 1150 mV becomes Quiet (1175 mV),
+  and 600 MHz at 1150 mV (old Stock and Heatbit's factory setting) becomes Stock (1200 mV), whether they were saved as
+  a preset or as Custom. The unit stores that the migration is done (`oc_preset_mig`), so later boots never change
+  the setting, and 525/1150 or 600/1150 picked by hand afterwards stays.
+- Nothing else is migrated. Values that only test builds used as presets (525/1100, 625/1175, 700/1250) are a user's
+  own setting on a released unit and stay as they are. Custom stays Custom, also when it equals a preset.
+- A unit saved on a preset whose values were changed just before a restart (by hand, or by overheat recovery) keeps
+  those values as Custom at boot. A boot never raises the frequency or voltage.
+- The preset id is now really saved when it equals the default (`stock`). Before, the write was skipped, the key
+  stayed missing, and the runtime check could read the default as a Stock selection.
 
 ### Other changes
 
@@ -35,7 +42,13 @@ the section moves under the release's tag. Released versions and their notes are
   1100 mV. The API still accepts 400 to 800 MHz and 1000 to 1400 mV. Other boards are unchanged.
 - Purifier fan: the firmware writes the fan controller only when the fan setting changes, plus a refresh once a
   minute (it was every 5 seconds). A single failed write no longer stops mining until a reboot. It retries, flags a
-  fault only after 10 failures in a row, and clears the fault once a write works again.
+  fault only after 10 failures in a row, and clears the fault only after a minute of good writes, so a flaky bus
+  can't start and stop mining every few seconds.
+- The power limiter's start-up grace (10 s for the hard trip, 30 s for the sustained limit) is given once per
+  5 minutes. Mining that stops and starts again sooner continues the earlier grace instead of getting a new one.
+- Manual frequency and voltage beyond the chip spec (for example 675 MHz at 1225 or 1250 mV, or 650 MHz at 1250 mV)
+  now ask for the same confirmation as Max, in Settings and in the Swarm edit window, and `PATCH /api/system`
+  refuses them without `ocBeyondSpecAck`.
 - Docs: readme.md, docs/overclock-presets.md (new error-rate table on fan Light), docs/power-safety.md and
   docs/patch-layout.md describe the new values.
 
@@ -61,7 +74,9 @@ the section moves under the release's tag. Released versions and their notes are
   a plain Activate button. "Space" is now "Used". The release notes no longer repeat the title, and "this repository"
   names the repository. The update safety card gives the real trial timing.
 - Heatbit app link: a normal close by the server (code 1000) isn't shown as an error, the last error shows its age,
-  and the backend's short heartbeat frames are logged at debug level instead of as warnings.
+  and the backend's short heartbeat frames are logged at debug level instead of as warnings. The settings no longer
+  ask to turn on Link when it's already on.
+- Swarm: the edit window for another Bitair links to that unit's Air page (new tab), not the local one.
 - Browser tabs and the top bar say AxeAir. `/api/system/asic` and Swarm show the model as **Bitair** with its own
   colour.
 - The log keeps more than 30 minutes: per-nonce ASIC result lines and full stratum messages are no longer logged at
@@ -76,6 +91,8 @@ the section moves under the release's tag. Released versions and their notes are
   the next AxeAir update asks once before replacing it. See docs/updates.md.
 - Host harness `test/bitair_host/ota_harness` runs the real update handler against fake flash and otadata and
   counts every boot selection and restart.
+- A slot check that overlapped the write (the boot-time slot refresh) can no longer leave a stale result behind that
+  hides the stored copy and lets the next update replace it without asking.
 
 ### Safety fixes
 
@@ -89,8 +106,11 @@ the section moves under the release's tag. Released versions and their notes are
 
 ### Docs and repository
 
-- Rollback timing everywhere: permanent after 10 minutes with Wi-Fi and the web UI up, back to the previous version
-  if that hasn't happened in 30 minutes or after 3 crashes.
+- Rollback timing everywhere: permanent after 10 minutes in a row with Wi-Fi and the web UI up, back to the previous
+  version if no such stretch has started within 30 minutes of a boot, or after 3 crashes.
+- Release notes from CI are plain lines: no table, no heading that repeats the release name, and full URLs instead of
+  Markdown links, so every unit's Update page shows them cleanly. The install steps point to the README.
+- Browser install guide: checking for an NVS key is now an explicit stop-or-continue step before anything is written.
 - Browser install guide: an NVS check, the factory-slot path (`otadata-select-ota0.bin`, checked to equal the
   `make_otadata.py` output), where the internal USB port is, help when the unit doesn't show up on Wi-Fi, coming back
   to AxeAir after Return to Heatbit firmware, and a warning that a USB install replaces the Heatbit copy in that slot.

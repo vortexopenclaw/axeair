@@ -1,8 +1,8 @@
 #!/bin/sh
 # Host unit tests for the Bitair purifier logic, the fuse-safe power limiter,
 # the update policy and the chip lock check (no ESP-IDF required). Then the
-# power management loop harness, the fuzzers, and the update and settings
-# harnesses.
+# power management loop harness, the fuzzers, the update and settings harnesses,
+# and the release-notes and docs checks.
 #   STRICT=0    report harness violations without failing
 #   FUZZ_SCALE  fuzz iteration counts in percent (default 10, 100 = full run)
 #   CJSON_DIR   directory with cJSON.c/cJSON.h (default: managed_components)
@@ -76,3 +76,13 @@ cc -std=c11 -O1 $SAN -Wall -Wextra -Werror \
    "$HERE/nvs_harness/harness.c" "${OUT}_cjson.o" -lm -o "${OUT}_nvs_harness"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_nvs_harness"
 
+# The mock API used for UI work reports the right model for both board modes.
+echo
+echo "== mock_api: tools/mock_api/bitair_mock_api.py"
+PYTHON=${PYTHON:-python3}
+"$PYTHON" -I "$ROOT/tools/mock_api/test_bitair_mock_api.py"
+
+# Release notes from build.yml and docs statements that no unit test reaches.
+echo
+echo "== check_docs: release notes, trial timing, install guide, preset migration"
+sh "$HERE/check_docs.sh"

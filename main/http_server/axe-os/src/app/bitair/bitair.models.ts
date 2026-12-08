@@ -474,3 +474,24 @@ export function bitairDashboardPower(info?: Partial<BitairInfo> | null): BitairD
 export function bitairChipLimitC(info?: Partial<BitairInfo> | null): number {
   return info?.ocChipLimitC && info.ocChipLimitC > 0 ? info.ocChipLimitC : 67;
 }
+
+// Beyond Heatbit's chip spec, the same rule as bitair_core_pair_beyond_spec()
+// in bitair_logic.c: nominal core power (13.8 W at 600 MHz / 1150 mV, scaled
+// by f * V^2) above the 17 W chip spec, or a frequency above Max (675 MHz).
+// The Max preset is beyond spec by this rule. The firmware refuses such a
+// manual pair without ocBeyondSpecAck.
+export const BITAIR_REF_CORE_W = 13.8;
+export const BITAIR_SPEC_CHIP_W = 17;
+export const BITAIR_MAX_PRESET_MHZ = 675;
+export function bitairPairBeyondSpec(mhz: number, mv: number, specChipW = BITAIR_SPEC_CHIP_W,
+                                     maxMhz = BITAIR_MAX_PRESET_MHZ): boolean {
+  const f = Number(mhz), v = Number(mv);
+  if (!(f > 0) || !(v > 0)) return false;
+  if (f > maxMhz + 0.5) return true;
+  const k = v / 1150;
+  return BITAIR_REF_CORE_W * (f / 600) * k * k > specChipW;
+}
+export function bitairNominalCoreW(mhz: number, mv: number): number {
+  const k = Number(mv) / 1150;
+  return BITAIR_REF_CORE_W * (Number(mhz) / 600) * k * k;
+}

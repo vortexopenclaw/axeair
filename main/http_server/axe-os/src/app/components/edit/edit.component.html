@@ -41,6 +41,12 @@
           </div>
         }
       </div>
+      @if (beyondSpec) {
+        <small class="block mb-4 text-orange-500" data-testid="beyond-spec-note">
+          {{ form.controls['frequency'].value }} MHz at {{ form.controls['coreVoltage'].value }} mV is beyond Heatbit's
+          {{ specChipW }} W chip spec (about {{ selectedCoreW | number:'1.1-1' }} W core). Save asks for a confirmation, like the Max preset.
+        </small>
+      }
       @if (form.get('overheat_mode')?.value === 1) {
         <div class="mt-4">
           <button type="button" class="btn btn-danger w-full text-center" (click)="disableOverheatMode()">
@@ -60,9 +66,13 @@
               <span class="md:hidden mr-1">Temp target setpoint:</span>{{form.controls['temptarget'].value}} °C
             </label>
             <app-slider [min]="35" [max]="66" formControlName="temptarget"></app-slider>
-            <small class="block mt-1 text-secondary">
+            <small class="block mt-1 text-secondary" data-testid="temp-target-hint">
               Used only by the Temp target fan mode. The fan mode itself is set on the
-              <a routerLink="/air" class="text-primary">Air page</a>.
+              @if (uri) {
+                <a [href]="remoteAirUrl" target="_blank" rel="noopener" class="text-primary">Air page of that unit</a>.
+              } @else {
+                <a routerLink="/air" class="text-primary">Air page</a>.
+              }
             </small>
           </div>
         </div>
@@ -191,9 +201,25 @@
     </div>
     @if (isBitair) {
       <small class="block mt-5 text-secondary" data-testid="save-covers">
-        Save stores Frequency, Core Voltage, the Temp target setpoint, and Data Logging. Presets, limits, and the fan
-        mode save on their own.
+        @if (uri) {
+          Save stores Frequency, Core Voltage, the Temp target setpoint, and Data Logging on that unit. Its presets,
+          limits, and fan mode are on its own Settings and Air pages.
+        } @else {
+          Save stores Frequency, Core Voltage, the Temp target setpoint, and Data Logging. Presets, limits, and the fan
+          mode save on their own.
+        }
       </small>
+    }
+    @if (pendingBeyondSpec) {
+      <div class="mt-3 p-4 rounded border border-orange-500" data-testid="beyond-spec-confirm">
+        <div class="font-medium mb-1">{{ form.controls['frequency'].value }} MHz at {{ form.controls['coreVoltage'].value }} mV
+          runs beyond Heatbit's {{ specChipW }} W chip spec</div>
+        <p class="text-sm mt-0 mb-2">More heat and noise, at your own risk. Step-down and the input limit still apply.</p>
+        <div class="flex gap-2">
+          <button type="button" class="btn btn-danger" (click)="confirmBeyondSpec()" data-testid="beyond-spec-yes">Save anyway</button>
+          <button type="button" class="btn btn-secondary" (click)="pendingBeyondSpec = false" data-testid="beyond-spec-cancel">Cancel</button>
+        </div>
+      </div>
     }
     <div class="flex gap-3" [class.mt-5]="!isBitair" [class.mt-2]="isBitair">
       <button [disabled]="!form.dirty || form.invalid" (click)="updateSystem()"
