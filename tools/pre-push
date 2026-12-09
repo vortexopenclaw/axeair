@@ -1,0 +1,32 @@
+#!/bin/sh
+# Git pre-push hook for AxeAir: runs the checks that most often fail in CI.
+# Install: cp tools/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+# Only acts on pushes to the axeair repository. Skip once with SKIP_AXEAIR_HOOK=1.
+set -eu
+case "${2:-}" in
+    *vortexopenclaw/axeair*) ;;
+    *) exit 0 ;;
+esac
+[ "${SKIP_AXEAIR_HOOK:-0}" = 1 ] && exit 0
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+echo "pre-push: privacy check"
+bash tools/privacy_check.sh
+# Linux host tests only when C sources, host tests or their tooling changed.
+changed=0
+while read -r _lref lsha _rref rsha; do
+    [ "$lsha" = 0000000000000000000000000000000000000000 ] && continue
+    case "$rsha" in 0000000000000000000000000000000000000000) range="$lsha" ;; *) range="$rsha..$lsha" ;; esac
+    if git diff --name-only "$range" -- '*.c' '*.h' 'test/' 'tools/' '.github/' | grep -q .; then
+        changed=1
+    fi
+done
+if [ "$changed" = 1 ]; then
+    if docker info >/dev/null 2>&1; then
+        echo "pre-push: Linux host tests (gcc/glibc, like CI)"
+        sh tools/linux_host_tests.sh
+    else
+        echo "pre-push: Docker is not running, cannot run Linux host tests" >&2
+        exit 1
+    fi
+fi
