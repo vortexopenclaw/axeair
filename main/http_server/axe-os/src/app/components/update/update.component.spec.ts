@@ -143,15 +143,18 @@ describe('UpdateComponent on Bitair builds', () => {
       http = TestBed.inject(HttpTestingController);
     });
 
-    // Findings A-2: the deadline is for the start of a healthy stretch, counted from each boot
-    // (bitair_trial_tick), not a hard cutoff 30 minutes after the update starts.
+    // Findings A-2: counted from each boot, not a hard cutoff 30 minutes after the update starts.
+    // bitair_trial_tick rolls back at any moment past 30 minutes of uptime while no healthy
+    // stretch is under way (a stretch that started earlier and then broke doesn't count).
     it('states the trial timing the firmware uses', () => {
       fixture.detectChanges();
       const el: HTMLElement = fixture.nativeElement;
       const t = (el.querySelector('[data-testid="trial-rule"]')?.textContent ?? '').replace(/\s+/g, ' ');
       expect(t).toContain('10 minutes in a row with Wi-Fi and the web UI up');
-      expect(t).toContain('If no such stretch has started within 30 minutes of a boot');
+      expect(t).toContain('Once a boot is 30 minutes old, the device returns to the previous version on its own ' +
+        'whenever no such stretch is under way. It also returns after 3 crashes.');
       expect(t).not.toContain('30 minutes after it starts');
+      expect(t).not.toContain('has started within 30 minutes');
     });
 
     it('uses the repository the firmware reports, upstream otherwise', () => {
