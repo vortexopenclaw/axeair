@@ -6,7 +6,7 @@ import { provideToastr } from 'ngx-toastr';
 import { provideRouter } from '@angular/router';
 import { FormControl, FormGroup } from '@angular/forms';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { of } from 'rxjs';
+import { BehaviorSubject, Observable, of } from 'rxjs';
 import { LiveDataService } from 'src/app/services/live-data.service';
 import { SystemApiService } from 'src/app/services/system.service';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
@@ -56,13 +56,13 @@ describe('EditComponent on a Bitair', () => {
     defaultVoltage: 1200, voltageOptions: [1150, 1175, 1200, 1225, 1250],
   };
 
-  async function load(info: any, opts: { uri?: string; asic?: any } = {}):
+  async function load(info: any, opts: { uri?: string; asic?: any; info$?: Observable<any> } = {}):
       Promise<{ fixture: ComponentFixture<EditComponent>; el: HTMLElement }> {
     TestBed.configureTestingModule({
       imports: [EditComponent],
       providers: [
         provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([]), provideNoopAnimations(),
-        { provide: LiveDataService, useValue: { info$: of(info) } },
+        { provide: LiveDataService, useValue: { info$: opts.info$ ?? of(info) } },
       ],
     });
     const fixture = TestBed.createComponent(EditComponent);
@@ -79,7 +79,9 @@ describe('EditComponent on a Bitair', () => {
   function pick(fixture: ComponentFixture<EditComponent>, mhz: number, mv: number): void {
     const form = fixture.componentInstance.form;
     form.patchValue({ frequency: mhz, coreVoltage: mv });
-    form.markAsDirty();
+    // Like choosing in the dropdowns.
+    form.controls['frequency'].markAsDirty();
+    form.controls['coreVoltage'].markAsDirty();
     fixture.detectChanges();
   }
 
@@ -150,6 +152,28 @@ describe('EditComponent on a Bitair', () => {
     fixture.componentInstance.updateSystem();
     expect(patch).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.pendingBeyondSpec).toBeFalse();
+  });
+
+  // The unit lowers its own pair while Settings is open (overheat recovery
+  // saves 525/1175 as Custom): saving another field must not resend the pair
+  // read at load, which the firmware refuses without ocBeyondSpecAck.
+  it('leaves the pair out when only other fields changed after the unit lowered it', async () => {
+    const info$ = new BehaviorSubject<any>({ ...INFO, frequency: 675, coreVoltage: 1225 });
+    const { fixture } = await load(INFO, { asic: ASIC_FULL, info$ });
+    expect(fixture.componentInstance.form.controls['frequency'].value).toBe(675);
+    info$.next({ ...INFO, frequency: 525, coreVoltage: 1175 });
+    const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+    const temp = fixture.componentInstance.form.controls['temptarget'];
+    temp.setValue(58);
+    temp.markAsDirty();
+    fixture.componentInstance.updateSystem();
+    expect(fixture.componentInstance.pendingBeyondSpec).toBeFalse();
+    expect(patch).toHaveBeenCalledTimes(1);
+    const body = patch.calls.mostRecent().args[1];
+    expect(body.temptarget).toBe(58);
+    expect('frequency' in body).toBeFalse();
+    expect('coreVoltage' in body).toBeFalse();
+    expect(body.ocBeyondSpecAck).toBeUndefined();
   });
 
   // Findings C-4: in the Swarm modal the Air page link goes to that unit.

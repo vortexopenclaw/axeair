@@ -287,9 +287,17 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     return bitairNominalCoreW(this.form?.controls['frequency'].value, this.form?.controls['coreVoltage'].value);
   }
 
+  // Bitair: the pair is only sent when the user changed it here. The unit may
+  // have lowered its own setting since the page opened (overheat recovery),
+  // and resending the pair read at load would undo that or be refused.
+  get sendsPair(): boolean {
+    if (!this.isBitair || !this.form) return true;
+    return this.form.controls['frequency'].dirty || this.form.controls['coreVoltage'].dirty;
+  }
+
   // Saving moves to a different pair that is beyond spec: needs the confirmation.
   get needsBeyondSpecAck(): boolean {
-    if (!this.beyondSpec) return false;
+    if (!this.beyondSpec || !this.sendsPair) return false;
     const f = Number(this.form.controls['frequency'].value);
     const v = Number(this.form.controls['coreVoltage'].value);
     return Math.abs(f - this.savedFrequency) >= 0.5 || v !== this.savedVoltage;
@@ -320,6 +328,11 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
       delete form.stratumPassword;
     }
 
+    if (!this.sendsPair) {
+      delete form.frequency;
+      delete form.coreVoltage;
+    }
+
     if (this.needsBeyondSpecAck) {
       if (!beyondSpecAck) {
         this.pendingBeyondSpec = true;
@@ -343,8 +356,10 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
           }
           this.toastr.success(successMessage);
           this.form.markAsPristine();
-          this.savedFrequency = Number(form.frequency);
-          this.savedVoltage = Number(form.coreVoltage);
+          if (form.frequency !== undefined) {
+            this.savedFrequency = Number(form.frequency);
+            this.savedVoltage = Number(form.coreVoltage);
+          }
           this.savedChanges = restartAlreadyPending || restartRequired;
         },
         error: (err: HttpErrorResponse) => {

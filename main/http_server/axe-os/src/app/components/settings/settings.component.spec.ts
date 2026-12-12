@@ -76,8 +76,9 @@ describe('SettingsComponent on a Bitair after a preset tile', () => {
     expect(edit.pendingBeyondSpec).toBeFalse();
     expect(patch).toHaveBeenCalledTimes(1);
     const body = patch.calls.mostRecent().args[1];
-    expect(body.frequency).toBe(675);
-    expect(body.coreVoltage).toBe(1225);
+    // The pair wasn't touched in the form: it stays out, the firmware keeps 675/1225.
+    expect('frequency' in body).toBeFalse();
+    expect('coreVoltage' in body).toBeFalse();
     expect(body.temptarget).toBe(58);
     expect(body.ocBeyondSpecAck).toBeUndefined();
     discardPeriodicTasks();
@@ -88,7 +89,8 @@ describe('SettingsComponent on a Bitair after a preset tile', () => {
     const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
     fixture.componentInstance.onPresetApplied(STOCK);   // the firmware holds 600/1200 now
     edit.form.patchValue({ frequency: 675, coreVoltage: 1225 });
-    edit.form.markAsDirty();
+    edit.form.controls['frequency'].markAsDirty();   // like choosing in the dropdowns
+    edit.form.controls['coreVoltage'].markAsDirty();
     edit.updateSystem();
     expect(edit.pendingBeyondSpec).toBeTrue();
     expect(patch).not.toHaveBeenCalled();
