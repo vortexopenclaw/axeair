@@ -78,7 +78,8 @@ The unit stores that the migration is done (schema 2 in the NVS key `oc_preset_m
 once the update is permanent: when the update trial passes, or right away on an install without a trial (USB or
 browser). A unit that stored schema 1 (a build with Quiet 525/1175) runs the step once more on this update. Boots during the trial run the step again, which
 changes nothing once the values have moved. After that, later boots never change the setting, and 525/1150 or
-600/1150 picked by hand stays as it is.
+600/1150 picked by hand stays as it is. A power cut during the first boot after the update, while the new values are
+being saved, can leave the setting labelled Custom: pick Stock to fix it.
 
 If the trial rolls back, or the unit is downgraded to air.6 or older later, the older firmware may store an old pair
 again (its own Quiet and Stock, or its overheat recovery). The next update then moves the two old pairs again. A
