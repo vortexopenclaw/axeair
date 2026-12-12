@@ -483,15 +483,13 @@ export function bitairChipLimitC(info?: Partial<BitairInfo> | null): number {
 export const BITAIR_REF_CORE_W = 13.8;
 export const BITAIR_SPEC_CHIP_W = 17;
 export const BITAIR_MAX_PRESET_MHZ = 675;
-export function bitairPairBeyondSpec(mhz: number, mv: number, specChipW = BITAIR_SPEC_CHIP_W,
-                                     maxMhz = BITAIR_MAX_PRESET_MHZ): boolean {
-  const f = Number(mhz), v = Number(mv);
-  if (!(f > 0) || !(v > 0)) return false;
-  if (f > maxMhz + 0.5) return true;
-  const k = v / 1150;
-  return BITAIR_REF_CORE_W * (f / 600) * k * k > specChipW;
-}
 export function bitairNominalCoreW(mhz: number, mv: number): number {
   const k = Number(mv) / 1150;
   return BITAIR_REF_CORE_W * (Number(mhz) / 600) * k * k;
+}
+export function bitairPairBeyondSpec(mhz: number, mv: number): boolean {
+  const f = Number(mhz), v = Number(mv);
+  if (!(f > 0) || !(v > 0)) return false;
+  if (f > BITAIR_MAX_PRESET_MHZ + 0.5) return true;
+  return bitairNominalCoreW(f, v) > BITAIR_SPEC_CHIP_W;
 }
