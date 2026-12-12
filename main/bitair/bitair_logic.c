@@ -594,6 +594,43 @@ bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool
     return trial_pending ? BITAIR_PRESET_SCHEMA_ON_COMMIT : BITAIR_PRESET_SCHEMA_NOW;
 }
 
+void bitair_mig_marker_step(bitair_mig_step_t step, const bitair_mig_in_t *in, bitair_mig_state_t *st,
+                            bitair_mig_out_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    switch (step) {
+        case BITAIR_MIG_LINEAGE: {
+            st->foreign = bitair_fw_foreign_between(in->prev_fp, in->current_fp, in->seen_fp);
+            if (st->foreign && in->stored_schema != 0) {
+                out->write_schema = true;
+                out->schema = 0;
+            }
+            const char *cur = in->current_fp;
+            out->write_fw = cur != NULL && cur[0] != '\0' && (in->seen_fp == NULL || strcmp(in->seen_fp, cur) != 0);
+            break;
+        }
+        case BITAIR_MIG_BOOT:
+            out->boot_schema = st->foreign ? 0 : in->stored_schema;
+            out->store = bitair_preset_schema_when(out->boot_schema, in->trial_pending);
+            if (out->store == BITAIR_PRESET_SCHEMA_NOW) {
+                out->write_schema = true;
+                out->schema = BITAIR_PRESET_MIGRATION_SCHEMA;
+            } else if (out->store == BITAIR_PRESET_SCHEMA_ON_COMMIT) {
+                st->on_commit = true;
+            }
+            break;
+        case BITAIR_MIG_POLL:
+            if (st->on_commit && !in->trial_pending) {
+                st->on_commit = false;
+                out->write_schema = true;
+                out->schema = BITAIR_PRESET_MIGRATION_SCHEMA;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
                                uint16_t core_voltage_mv, bool settled, bitair_preset_poll_t *out)
 {

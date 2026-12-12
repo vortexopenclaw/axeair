@@ -384,6 +384,48 @@ typedef enum {
 } bitair_preset_schema_when_t;
 bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool trial_pending);
 
+// The migration marker writes (oc_preset_mig, oc_preset_fw), decided in one
+// place. bitair.c calls this at three points of a boot and only does the NVS
+// reads and writes:
+//  - LINEAGE (bitair_fw_lineage_check, early boot): prev_fp, current_fp,
+//    seen_fp and stored_schema. Sets st->foreign (bitair_fw_foreign_between).
+//    A foreign build clears a nonzero stored schema at once, kept also if this
+//    boot never reaches presets_boot. Records current_fp in oc_preset_fw when
+//    it differs.
+//  - BOOT (presets_boot): stored_schema and trial_pending. out->boot_schema is
+//    the schema the preset boot step migrates from (0 after a foreign build:
+//    the stored value may still be the old one, queued write). out->store says
+//    when the new schema is stored (bitair_preset_schema_when): NOW writes it
+//    (after the preset writes), ON_COMMIT sets st->on_commit.
+//  - POLL (bitair task, after the trial poll): trial_pending. The trial
+//    committed while st->on_commit: write the schema, once.
+// stored_schema is 0 when the key is missing. seen_fp is NULL when missing.
+typedef enum {
+    BITAIR_MIG_LINEAGE = 0,
+    BITAIR_MIG_BOOT,
+    BITAIR_MIG_POLL,
+} bitair_mig_step_t;
+typedef struct {
+    const char *prev_fp;
+    const char *current_fp;
+    const char *seen_fp;
+    uint16_t stored_schema;
+    bool trial_pending;
+} bitair_mig_in_t;
+typedef struct {
+    bool foreign;      // an older build ran in between (LINEAGE)
+    bool on_commit;    // store the schema once the update trial commits (BOOT)
+} bitair_mig_state_t;
+typedef struct {
+    bool write_schema;                  // write oc_preset_mig = schema
+    uint16_t schema;
+    bool write_fw;                      // write oc_preset_fw = current_fp
+    uint16_t boot_schema;               // BOOT: schema for bitair_preset_boot_resolve
+    bitair_preset_schema_when_t store;  // BOOT: when the new schema is stored
+} bitair_mig_out_t;
+void bitair_mig_marker_step(bitair_mig_step_t step, const bitair_mig_in_t *in, bitair_mig_state_t *st,
+                            bitair_mig_out_t *out);
+
 // One pass of the runtime preset check (bitair.c presets_poll).
 //  id_stored: the oc_preset key exists in NVS. While it doesn't, the cached
 //    value is only the default and says nothing about the user's choice, so

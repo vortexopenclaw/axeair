@@ -1506,7 +1506,8 @@ static void test_off_pause_ownership(void)
 
 // Findings FX-3: the migration marker across rollbacks and downgrades. A unit
 // model of NVS that mirrors SYSTEM_check_firmware_migration (last_fw_fp),
-// bitair_fw_lineage_check, presets_boot and presets_mig_commit_poll.
+// bitair_fw_lineage_check, presets_boot and presets_mig_commit_poll. The
+// marker writes come from bitair_mig_marker_step, as in bitair.c.
 typedef struct {
     char id[16];
     bool id_set;
@@ -1517,7 +1518,13 @@ typedef struct {
     char seen_fp[32];      // oc_preset_fw
     bool seen_set;
     bool on_commit;        // RAM of the running build
+    bitair_mig_state_t mig;
 } unit_t;
+
+static void unit_mig_apply(unit_t *u, const bitair_mig_out_t *o)
+{
+    if (o->write_schema) u->schema = o->schema;
+}
 
 static void unit_set(unit_t *u, const char *id, uint16_t mhz, uint16_t mv)
 {
@@ -1536,13 +1543,20 @@ static void unit_boot(unit_t *u, const char *fp, bool trial)
     char prev[32];
     snprintf(prev, sizeof(prev), "%s", u->last_fp);
     if (strcmp(u->last_fp, fp) != 0) snprintf(u->last_fp, sizeof(u->last_fp), "%s", fp);
-    bool foreign = bitair_fw_foreign_between(prev, fp, u->seen_set ? u->seen_fp : NULL);
-    if (foreign) u->schema = 0;
-    if (!u->seen_set || strcmp(u->seen_fp, fp) != 0) {
+    memset(&u->mig, 0, sizeof(u->mig));             // a new boot: RAM starts clear
+    bitair_mig_in_t in = {.prev_fp = prev, .current_fp = fp, .seen_fp = u->seen_set ? u->seen_fp : NULL,
+                          .stored_schema = u->schema};
+    bitair_mig_out_t o;
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &u->mig, &o);
+    unit_mig_apply(u, &o);
+    if (o.write_fw) {
         snprintf(u->seen_fp, sizeof(u->seen_fp), "%s", fp);
         u->seen_set = true;
     }
-    uint16_t schema = foreign ? 0 : u->schema;
+    bitair_mig_in_t bin = {.stored_schema = u->schema, .trial_pending = trial};
+    bitair_mig_out_t bo;
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &bin, &u->mig, &bo);
+    uint16_t schema = bo.boot_schema;
     int idx = -9;
     bitair_preset_boot_t act =
         bitair_preset_boot_resolve(u->id_set ? u->id : NULL, u->core_set, schema, (float)u->mhz, u->mv, &idx);
@@ -1563,19 +1577,23 @@ static void unit_boot(unit_t *u, const char *fp, bool trial)
         default:
             break;
     }
-    u->on_commit = false;
-    switch (bitair_preset_schema_when(schema, trial)) {
-        case BITAIR_PRESET_SCHEMA_NOW: u->schema = BITAIR_PRESET_MIGRATION_SCHEMA; break;
-        case BITAIR_PRESET_SCHEMA_ON_COMMIT: u->on_commit = true; break;
-        case BITAIR_PRESET_SCHEMA_NONE:
-        default: break;
-    }
+    unit_mig_apply(u, &bo);                         // after the preset writes
+    u->on_commit = u->mig.on_commit;
 }
 
+// The trial commits: the next bitair task pass (POLL with no trial pending).
 static void unit_commit(unit_t *u)
 {
-    if (u->on_commit) u->schema = BITAIR_PRESET_MIGRATION_SCHEMA;
-    u->on_commit = false;
+    bitair_mig_in_t in = {.trial_pending = true};
+    bitair_mig_out_t o;
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &u->mig, &o);   // still in the trial: nothing
+    CHECK(!o.write_schema);
+    in.trial_pending = false;
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &u->mig, &o);
+    unit_mig_apply(u, &o);
+    u->on_commit = u->mig.on_commit;
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &u->mig, &o);   // once only
+    CHECK(!o.write_schema);
 }
 
 // A boot of air.6 or older: writes last_fw_fp, knows nothing about the marker.
@@ -1583,6 +1601,7 @@ static void unit_boot_old(unit_t *u, const char *fp)
 {
     snprintf(u->last_fp, sizeof(u->last_fp), "%s", fp);
     u->on_commit = false;
+    memset(&u->mig, 0, sizeof(u->mig));
 }
 
 static unit_t unit_on_air6(const char *id, uint16_t mhz, uint16_t mv)
@@ -1608,6 +1627,7 @@ static void unit_boot_pre7(unit_t *u)
     u->seen_set = true;
     if (u->schema < 1) u->schema = 1;
     u->on_commit = false;
+    memset(&u->mig, 0, sizeof(u->mig));
 }
 
 static unit_t unit_on_pre7(const char *id, uint16_t mhz, uint16_t mv)
@@ -1617,6 +1637,77 @@ static unit_t unit_on_pre7(const char *id, uint16_t mhz, uint16_t mv)
     unit_set(&u, id, mhz, mv);
     unit_boot_pre7(&u);
     return u;
+}
+
+// The marker writes of bitair_mig_marker_step, step by step (what bitair.c
+// writes to NVS at each point of a boot).
+static void test_mig_marker_step(void)
+{
+    const uint16_t M = BITAIR_PRESET_MIGRATION_SCHEMA;
+    bitair_mig_state_t st;
+    bitair_mig_out_t o;
+
+    // Update trial that commits: air.6 -> air7, nothing stored yet.
+    memset(&st, 0, sizeof(st));
+    bitair_mig_in_t in = {.prev_fp = "air6", .current_fp = "air7", .seen_fp = NULL, .stored_schema = 0};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(!st.foreign && !o.write_schema && o.write_fw);
+    in = (bitair_mig_in_t){.stored_schema = 0, .trial_pending = true};
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &in, &st, &o);
+    CHECK(o.boot_schema == 0 && o.store == BITAIR_PRESET_SCHEMA_ON_COMMIT && !o.write_schema && st.on_commit);
+    in = (bitair_mig_in_t){.trial_pending = true};
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &st, &o);       // trial still running
+    CHECK(!o.write_schema && st.on_commit);
+    in.trial_pending = false;
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &st, &o);       // committed
+    CHECK(o.write_schema && o.schema == M && !st.on_commit);
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &st, &o);       // only once
+    CHECK(!o.write_schema);
+
+    // Restart after the commit: same build, marker kept, nothing written.
+    memset(&st, 0, sizeof(st));
+    in = (bitair_mig_in_t){.prev_fp = "air7", .current_fp = "air7", .seen_fp = "air7", .stored_schema = M};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(!st.foreign && !o.write_schema && !o.write_fw);
+    in = (bitair_mig_in_t){.stored_schema = M, .trial_pending = false};
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &in, &st, &o);
+    CHECK(o.boot_schema == M && o.store == BITAIR_PRESET_SCHEMA_NONE && !o.write_schema && !st.on_commit);
+
+    // Downgrade to air.6 after the commit, then an update to air8 (trial).
+    // air.6 left last_fw_fp = air6, oc_preset_fw still says air7.
+    memset(&st, 0, sizeof(st));
+    in = (bitair_mig_in_t){.prev_fp = "air6", .current_fp = "air8", .seen_fp = "air7", .stored_schema = M};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(st.foreign && o.write_schema && o.schema == 0 && o.write_fw);
+    // presets_boot may still read the old schema (queued write): it migrates from 0.
+    in = (bitair_mig_in_t){.stored_schema = M, .trial_pending = true};
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &in, &st, &o);
+    CHECK(o.boot_schema == 0 && o.store == BITAIR_PRESET_SCHEMA_ON_COMMIT && !o.write_schema && st.on_commit);
+    in = (bitair_mig_in_t){.trial_pending = false};
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &st, &o);
+    CHECK(o.write_schema && o.schema == M);
+    // Same downgrade, then the new build over USB (no trial): stored at boot.
+    memset(&st, 0, sizeof(st));
+    in = (bitair_mig_in_t){.prev_fp = "air6", .current_fp = "air8", .seen_fp = "air7", .stored_schema = M};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(st.foreign && o.write_schema && o.schema == 0);
+    in = (bitair_mig_in_t){.stored_schema = 0, .trial_pending = false};
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &in, &st, &o);
+    CHECK(o.boot_schema == 0 && o.store == BITAIR_PRESET_SCHEMA_NOW && o.write_schema && o.schema == M);
+    CHECK(!st.on_commit);
+    // A foreign build with no schema stored: nothing to clear.
+    memset(&st, 0, sizeof(st));
+    in = (bitair_mig_in_t){.prev_fp = "air6", .current_fp = "air7", .seen_fp = "air7", .stored_schema = 0};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(st.foreign && !o.write_schema && !o.write_fw);
+    // No current fingerprint: oc_preset_fw isn't written.
+    memset(&st, 0, sizeof(st));
+    in = (bitair_mig_in_t){.prev_fp = "air7", .current_fp = "", .seen_fp = "air7", .stored_schema = M};
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(!o.write_fw);
+    in.current_fp = NULL;
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &st, &o);
+    CHECK(!o.write_fw);
 }
 
 static void test_preset_migration_lineage(void)
@@ -1810,6 +1901,7 @@ int main(void)
     test_led();
     test_presets();
     test_preset_boot_migration();
+    test_mig_marker_step();
     test_preset_migration_lineage();
     test_preset_poll();
     test_beyond_spec_pairs();

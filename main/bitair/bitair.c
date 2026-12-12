@@ -488,8 +488,17 @@ static void history_poll(int64_t now)
 // ---------------------------------------------------------------------------
 static char s_preset_seen[16];         // ocPreset value last handled
 static int64_t s_preset_applied_us;
-static bool s_fw_foreign;              // an older build ran since the last one that kept oc_preset_mig
-static bool s_preset_mig_on_commit;    // store the migration schema once the update trial commits
+static bitair_mig_state_t s_mig;       // migration marker state of this boot (bitair_mig_marker_step)
+
+static uint16_t preset_schema_stored(void)
+{
+    return nvs_config_has_key(NVS_CONFIG_OC_PRESET_SCHEMA) ? nvs_config_get_u16(NVS_CONFIG_OC_PRESET_SCHEMA) : 0;
+}
+
+static void preset_schema_write(const bitair_mig_out_t *o)
+{
+    if (o->write_schema) nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, o->schema);
+}
 
 static void preset_apply(int idx, const char *why)
 {
@@ -517,14 +526,16 @@ void bitair_fw_lineage_check(void)
     const char *cur = NULL;
     SYSTEM_firmware_fingerprints(&prev, &cur);
     char *seen = nvs_config_has_key(NVS_CONFIG_OC_PRESET_FW) ? nvs_config_get_string(NVS_CONFIG_OC_PRESET_FW) : NULL;
-    s_fw_foreign = bitair_fw_foreign_between(prev, cur, seen);
-    if (s_fw_foreign && nvs_config_has_key(NVS_CONFIG_OC_PRESET_SCHEMA) && nvs_config_get_u16(NVS_CONFIG_OC_PRESET_SCHEMA) != 0) {
+    bitair_mig_in_t in = {.prev_fp = prev, .current_fp = cur, .seen_fp = seen, .stored_schema = preset_schema_stored()};
+    bitair_mig_out_t o;
+    bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &s_mig, &o);
+    if (o.write_schema) {
         // Kept until the migration is stored again, also if this boot never
         // reaches presets_boot.
         ESP_LOGW(TAG, "An older firmware ran since the preset migration: it runs again");
-        nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, 0);
+        preset_schema_write(&o);
     }
-    if (cur != NULL && cur[0] != '\0' && (seen == NULL || strcmp(seen, cur) != 0)) {
+    if (o.write_fw) {
         nvs_config_set_string(NVS_CONFIG_OC_PRESET_FW, cur);
     }
     free(seen);
@@ -539,8 +550,10 @@ static void presets_boot(void)
     bool id_set = nvs_config_has_key(NVS_CONFIG_OC_PRESET);
     char *id = id_set ? nvs_config_get_string(NVS_CONFIG_OC_PRESET) : NULL;
     bool core_set = nvs_config_has_key(NVS_CONFIG_ASIC_FREQUENCY) || nvs_config_has_key(NVS_CONFIG_ASIC_VOLTAGE);
-    uint16_t schema = nvs_config_has_key(NVS_CONFIG_OC_PRESET_SCHEMA) ? nvs_config_get_u16(NVS_CONFIG_OC_PRESET_SCHEMA) : 0;
-    if (s_fw_foreign) schema = 0;   // the stored value may still be the old one (queued write)
+    bitair_mig_in_t mig_in = {.stored_schema = preset_schema_stored(), .trial_pending = bitair_ota_trial_pending()};
+    bitair_mig_out_t mig;
+    bitair_mig_marker_step(BITAIR_MIG_BOOT, &mig_in, &s_mig, &mig);
+    uint16_t schema = mig.boot_schema;
     float freq = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     uint16_t mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     int idx = BITAIR_PRESET_CUSTOM;
@@ -577,15 +590,14 @@ static void presets_boot(void)
     // During an update trial only once it commits, so a rollback (or a later
     // downgrade, see bitair_fw_lineage_check) followed by a new update still
     // migrates the old pairs.
-    switch (bitair_preset_schema_when(schema, bitair_ota_trial_pending())) {
+    switch (mig.store) {
         case BITAIR_PRESET_SCHEMA_NOW:
             ESP_LOGI(TAG, "Preset migration schema %u -> %u", schema, BITAIR_PRESET_MIGRATION_SCHEMA);
-            nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, BITAIR_PRESET_MIGRATION_SCHEMA);
+            preset_schema_write(&mig);
             break;
         case BITAIR_PRESET_SCHEMA_ON_COMMIT:
             ESP_LOGI(TAG, "Preset migration schema %u -> %u once the update trial commits", schema,
                      BITAIR_PRESET_MIGRATION_SCHEMA);
-            s_preset_mig_on_commit = true;
             break;
         case BITAIR_PRESET_SCHEMA_NONE:
         default:
@@ -611,10 +623,13 @@ static void presets_boot(void)
 // restarts inside bitair_ota_trial_poll), store the migration schema.
 static void presets_mig_commit_poll(void)
 {
-    if (!s_preset_mig_on_commit || bitair_ota_trial_pending()) return;
-    s_preset_mig_on_commit = false;
+    if (!s_mig.on_commit) return;
+    bitair_mig_in_t in = {.trial_pending = bitair_ota_trial_pending()};
+    bitair_mig_out_t o;
+    bitair_mig_marker_step(BITAIR_MIG_POLL, &in, &s_mig, &o);
+    if (!o.write_schema) return;
     ESP_LOGI(TAG, "Update trial committed: preset migration schema %u stored", BITAIR_PRESET_MIGRATION_SCHEMA);
-    nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, BITAIR_PRESET_MIGRATION_SCHEMA);
+    preset_schema_write(&o);
 }
 
 static void presets_poll(int64_t now)
