@@ -114,7 +114,9 @@ if [ "$aborted" = 0 ]; then
     case "$ORIG_PRESET" in
         stock|performance) patch "{\"ocPreset\":\"$ORIG_PRESET\"}" ;;
         max) patch '{"ocPreset":"max","ocBeyondSpecAck":1}' ;;
-        *) patch "{\"frequency\":$ORIG_FREQ,\"coreVoltage\":$ORIG_MV}" ;;
+        # The unit ran this pair before the test: the ack covers a Custom pair
+        # beyond spec, which the firmware refuses without it.
+        *) patch "{\"frequency\":$ORIG_FREQ,\"coreVoltage\":$ORIG_MV,\"ocBeyondSpecAck\":1}" ;;
     esac
     echo "done, restored: preset $ORIG_PRESET ($ORIG_FREQ MHz, $ORIG_MV mV)"
 fi
