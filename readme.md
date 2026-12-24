@@ -5,7 +5,7 @@ miner. It's a fork of [ESP-Miner](https://github.com/bitaxeorg/ESP-Miner) (AxeOS
 adds purifier controls, indoor and outdoor air pages, fuse-safe power limits, performance presets, safe updates from
 this project's releases, and an optional link to the official Heatbit phone app.
 
-> Unofficial and provided as is, without support. See [Support](#support).
+> Unofficial side project, and contributions are welcome. See [Support and contributing](#support-and-contributing).
 >
 > Not affiliated with or endorsed by Heatbit Inc. or the Bitaxe project. "Heatbit" and "Bitair" are trademarks of
 > Heatbit Inc. and are used here only to describe compatibility. See [TRADEMARKS.md](TRADEMARKS.md).
@@ -257,10 +257,11 @@ How the fork is organized and kept in sync with upstream: [docs/patch-layout.md]
 [MAINTAINING.md](MAINTAINING.md). The project name and update repository are build settings. Every place the name
 appears is listed in [docs/naming.md](docs/naming.md).
 
-## Support
+## Support and contributing
 
-This project is provided **as is, with no support and no warranty**. Issues and pull requests may not be read or
-answered. If you need a change, fork the repository. Forks are encouraged. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Pull requests are welcome. If you want to add a feature or fix a bug, go for it. This is a side project, so it may take
+a while to get to them, and there's no dedicated support. See [CONTRIBUTING.md](CONTRIBUTING.md). Like other GPL-3.0
+software, it comes without a warranty.
 
 ## License
 

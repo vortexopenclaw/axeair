@@ -1,13 +1,13 @@
 # Contributing
 
-AxeAir is provided **as is**. There is no support and no roadmap.
+AxeAir is open source, and contributions are welcome. If you want to add a feature or fix a bug, go for it.
 
-- Issues and pull requests may never be read, answered, reviewed, or merged.
+- Pull requests are welcome. This is a side project, so it may take a while to get to them.
 - Issues and Discussions are turned off. Security reports go through [SECURITY.md](SECURITY.md).
-- **Forks are encouraged.** If you need a change, fork the repository and change it. The GPL-3.0 license lets you do
+- You can also fork the repository and build your own version. The GPL-3.0 license lets you do
   that, as long as you keep the license and notices and publish your source with your binaries.
 
-If you send a pull request anyway:
+When you send a pull request:
 
 - Keep Bitair code in `main/bitair/`, `main/heatbit_cloud/`, and `main/http_server/axe-os/src/app/bitair/`, with
   small hooks in upstream files (see [docs/patch-layout.md](docs/patch-layout.md)).
