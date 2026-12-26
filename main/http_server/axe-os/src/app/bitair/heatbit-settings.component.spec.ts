@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testin
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
-import { provideToastr } from 'ngx-toastr';
+import { ToastrService, provideToastr } from 'ngx-toastr';
 import { HEATBIT_PATTERNS, HeatbitSettingsComponent, otaLike } from './heatbit-settings.component';
 
 describe('HeatbitSettingsComponent', () => {
@@ -292,6 +292,44 @@ describe('HeatbitSettingsComponent', () => {
       expect(req.request.body).toEqual({ heatbitMqtt: 0 });
       req.flush(null);
       http.match('/api/bitair/heatbit').forEach(r => r.flush({ ...base, heatbitEndpointsEditableS: 0 }));
+    });
+
+    it('says so when a save leaves out endpoint edits because the window closed', () => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      const toastr = TestBed.inject(ToastrService);
+      const warning = spyOn(toastr, 'warning');
+      const success = spyOn(toastr, 'success');
+      c.form!.get('heatbitApiUrl')!.setValue('https://late.example.invalid');
+      c.form!.get('heatbitApiUrl')!.markAsDirty();
+      c.info = { ...c.info, uptimeSeconds: 700 };
+
+      // Only the endpoint was edited: nothing to send.
+      c.save();
+      http.expectNone(r => r.method === 'PATCH');
+      expect(warning).toHaveBeenCalledOnceWith(jasmine.stringMatching('endpoint changes were not saved'));
+      expect(success).not.toHaveBeenCalled();
+
+      // With a switch: that one is saved, and the message doesn't claim more.
+      click('heatbitMqtt');
+      c.save();
+      const req = patch();
+      expect(req.request.body).toEqual({ heatbitMqtt: 0 });
+      req.flush(null);
+      http.match('/api/bitair/heatbit').forEach(r => r.flush({ ...base, heatbitEndpointsEditableS: 0 }));
+      expect(warning).toHaveBeenCalledTimes(2);
+      expect(success).toHaveBeenCalledOnceWith('Other Heatbit app link settings saved');
+
+      // The edit is still there after the unit was plugged in again, and can be saved then.
+      c.info = { ...c.info, uptimeSeconds: 8 };
+      http.expectOne('/api/bitair/heatbit').flush({ ...base, heatbitEndpointsEditableS: 591 });
+      expect(c.form!.dirty).toBeTrue();
+      c.save();
+      const again = patch();
+      expect(again.request.body.heatbitApiUrl).toBe('https://late.example.invalid');
+      again.flush(null);
+      flushStale();
+      expect(warning).toHaveBeenCalledTimes(2);
+      expect(success.calls.mostRecent().args[0]).toBe('Heatbit app link settings saved');
     });
   });
 });

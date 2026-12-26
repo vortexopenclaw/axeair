@@ -327,8 +327,14 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
     if (form.get('heatbitReportedVersion')?.dirty) body['heatbitReportedVersion'] = (v.heatbitReportedVersion ?? '').trim();
     if (form.get('heatbitMqtt')?.dirty) body['heatbitMqtt'] = v.heatbitMqtt ? 1 : 0;
     if (form.get('heatbitPoolSync')?.dirty) body['heatbitPoolSync'] = v.heatbitPoolSync ? 1 : 0;
+    // The edit window closed with unsaved endpoint edits. They stay in the form.
+    const leftOut = !this.endpointsEditable && HeatbitSettingsComponent.ENDPOINT_KEYS.some(k => form.get(k)?.dirty);
+    if (leftOut) {
+      this.toastr.warning('The endpoint changes were not saved. Unplug the unit, plug it back in, and save within 10 minutes.');
+      if (!Object.keys(body).length) return;
+    }
     const sent = Object.keys(form.controls).filter(k => form.get(k)?.enabled);
-    this.send(body, 'Heatbit app link settings saved', () => {
+    this.send(body, leftOut ? 'Other Heatbit app link settings saved' : 'Heatbit app link settings saved', () => {
       // Keep the saved values: the unit can still report the old ones for a moment.
       for (const k of sent) {
         if (form.get(k)?.value === v[k]) form.get(k)?.markAsPristine();
