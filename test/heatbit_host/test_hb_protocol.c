@@ -515,6 +515,11 @@ static void sim_apply_power_state(sim_t *s, bool from_command)
     if (a == HB_PAUSE_CLEAR) s->mining_paused = false;
 }
 
+static const char *sim_app_reported_fan(const sim_t *s)
+{
+    return s->power ? hb_app_fan_mode(s->mode) : "off";
+}
+
 static void sim_app_fan(sim_t *s, const char *fan)
 {
     if (strcmp(fan, "off") == 0) {
@@ -522,15 +527,11 @@ static void sim_app_fan(sim_t *s, const char *fan)
         sim_apply_power_state(s, true);
         snprintf(s->mode, sizeof(s->mode), "off");
     } else {
+        bool was_on = strcmp(sim_app_reported_fan(s), "off") != 0;
         snprintf(s->mode, sizeof(s->mode), "%s", fan);
         s->power = true;
-        sim_apply_power_state(s, true);
+        sim_apply_power_state(s, !was_on);
     }
-}
-
-static const char *sim_app_reported_fan(const sim_t *s)
-{
-    return s->power ? hb_app_fan_mode(s->mode) : "off";
 }
 
 /* One second: the cloud task (sync_local_power) and the Bitair fan task. */

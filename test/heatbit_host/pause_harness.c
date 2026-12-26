@@ -266,7 +266,7 @@ static void test_api_pause_while_purifier_off(void)
     app_off(); user_pause();
     purifier("auto"); sync_local_power(true);
     CHECK(s_power && SYS.mining_paused);
-    app_on();
+    app_off(); app_on();
     CHECK(!SYS.mining_paused && !SYS.user_paused);
 }
 
@@ -311,6 +311,22 @@ static void test_resume_after_app_off(void)
     CHECK(s_power && !SYS.mining_paused);
 }
 
+/* B-3: another fan speed in the app is not an On. */
+static void test_app_fan_speed_keeps_owner_pause(void)
+{
+    reset();
+    user_pause(); app_fan("silent"); app_fan("turbo");
+    CHECK(SYS.mining_paused && SYS.user_paused);
+    app_cmd("{\"work_mode\":\"heater\"}");
+    CHECK(!SYS.mining_paused && !SYS.user_paused);
+    reset();                            /* the app shows a local Off as off, so this is an On */
+    user_pause(); purifier("off"); app_fan("silent");
+    CHECK(!SYS.mining_paused && !SYS.user_paused);
+    reset();                            /* a speed during a switch: still paused after it */
+    user_pause(); app_pool(); app_fan("turbo"); stratum_stops(); pool_try_finish();
+    CHECK(new_pool_live() && SYS.mining_paused && SYS.user_paused);
+}
+
 /* L4-2, L5-1: the power state changed while the switch was running. */
 static void test_on_during_pool_switch(void)
 {
@@ -324,7 +340,7 @@ static void test_on_during_pool_switch(void)
         CHECK(s_st.restart_required == (timeout == 1));
         /* owner pause first: the app's On still counts once the switch ends */
         reset();
-        user_pause(); app_pool(); app_on();
+        user_pause(); app_pool(); app_off(); app_on();
         if (timeout) t_us += POOL_STOP_TIMEOUT_US + 1; else stratum_stops();
         pool_try_finish();
         CHECK(!SYS.mining_paused);
@@ -447,6 +463,7 @@ int main(void)
     test_api_pause_while_purifier_off();
     test_owner_pause_stays();
     test_resume_after_app_off();
+    test_app_fan_speed_keeps_owner_pause();
     test_on_during_pool_switch();
     test_link_off_during_switch();
     test_endpoints_cleared();

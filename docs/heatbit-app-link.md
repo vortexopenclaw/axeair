@@ -115,15 +115,16 @@ UI. That is expected.
 
 | App action | Effect |
 |---|---|
-| Fan Light, Medium, Turbo | purifier fan mode Light, Medium, or Turbo, mining on |
+| Fan Light, Medium, Turbo | purifier fan mode Light, Medium, or Turbo. Turning the unit on this way starts mining |
 | Fan Off | unit off: mining pauses, then the fan stops |
 | Heater mode | mining runs |
 | Air purifier mode | mining pauses, the fan keeps running |
 
 Manual and Temp target modes set in the web UI show as Medium in the app.
 
-If you paused mining yourself with POST `/api/system/pause`, only POST `/api/system/resume` or an app command that
-turns mining on ends that pause. A pool change from the app or turning the link off leaves it in place.
+If you paused mining yourself with POST `/api/system/pause`, the pause ends with POST `/api/system/resume`, or when the
+app turns the unit on or picks heater mode. Another fan speed in the app, a pool change from the app, or turning the
+link off leaves it in place.
 
 ## Turning it off
 

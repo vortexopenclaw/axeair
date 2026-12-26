@@ -948,9 +948,12 @@ static void handle_backend_message(const char *json, size_t len)
             apply_power_state(true);
             set_fan_mode("off");
         } else {
+            /* Only turning the unit on ends the owner's pause, not another speed.
+             * It counts as off after a local Off too (what the app shows). */
+            bool was_on = app_power_pin();
             set_fan_mode(cmd.fan_mode);
             set_power(true);
-            apply_power_state(true);
+            apply_power_state(!was_on);
         }
     }
 
