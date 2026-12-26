@@ -25,7 +25,8 @@ the GitHub Releases page.
 - While a new version is on trial, no other install or upload is accepted. The other slot is the way back, so it stays
   untouched. The page shows this reason and no longer suggests a manual upload that would be refused too.
 - An update is not installed when the unit can't save its trial record, because it would have no way back.
-- A new version that hangs before Wi-Fi is up now goes back to the previous version after 30 minutes too.
+- A new version that hangs, before or after Wi-Fi is up, now goes back to the previous version once the 30-minute trial
+  limit has passed.
 - After a rollback because of crashes, the Update page says that the update was rolled back.
 - An older release is offered as **Downgrade to**, with a note. This also works on development builds.
 - The page shows next to Browse whether the selected file was checked against SHA256SUMS. The result of an earlier file
@@ -43,7 +44,8 @@ the GitHub Releases page.
 - With an active temperature limit, the power limiter lowers the frequency from that limit, so it takes effect sooner.
 - The reason shown for a limit is the one that caused it.
 - A fan fault during startup only delays mining. It starts once the fault clears.
-- Selecting the active preset again applies it, also after you changed the frequency or voltage by hand.
+- Selecting the active preset again applies it, also after you changed the frequency or voltage by hand. The last
+  choice wins, and a preset wins over a frequency or voltage sent in the same request.
 
 ### Settings and Air page
 
@@ -63,8 +65,9 @@ the GitHub Releases page.
 - A pause set with `POST /api/system/pause` stays when you change the purifier mode, turn the link off, or the app
   changes the pool. It ends with `POST /api/system/resume` or when the app turns mining on.
 - Turning the unit on or off in the app during a pool change now takes effect.
-- A pool change from the app is used without a restart only when that is safe. Otherwise it is saved and the unit asks
-  for a restart.
+- A pool change from the app is used without a restart when the primary pool runs on Stratum V1, also when the old pool
+  is dead. With Stratum V2 it is saved and the unit asks for a restart. The restart notice clears after a later change
+  is used without one.
 - Very deeply nested JSON is refused, so it can't crash the unit.
 
 ### For developers
