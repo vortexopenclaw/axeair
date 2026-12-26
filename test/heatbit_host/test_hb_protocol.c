@@ -473,6 +473,7 @@ typedef struct {
     bool link;
     char mode[16];           /* AxeOS purifierFanMode */
     bool mining_paused;
+    bool user_paused;
     bool hashing;
     bitair_off_t off;
     int64_t t;
@@ -493,7 +494,7 @@ static void sim_init(sim_t *s)
 static void sim_apply_power_state(sim_t *s, bool from_command)
 {
     hb_pause_action_t a = hb_power_pause_eval(hb_cloud_wants_pause(s->power, s->work_mode), s->mining_paused,
-                                              from_command, true, &s->app_we_paused);
+                                              from_command, true, &s->user_paused, &s->app_we_paused);
     if (a == HB_PAUSE_SET) s->mining_paused = true;
     if (a == HB_PAUSE_CLEAR) s->mining_paused = false;
 }
@@ -522,12 +523,12 @@ static void sim_tick(sim_t *s)
     s->t += 1000000LL;
     if (hb_app_power_restore(s->power, s->mode)) {
         s->power = true;
-        if (s->link) sim_apply_power_state(s, true);
+        if (s->link) sim_apply_power_state(s, false);
     }
     bitair_off_in_t in = {
         .now_us = s->t, .mode_off = strcmp(s->mode, "off") == 0, .mining_paused = s->mining_paused,
         .asic_hashing = s->hashing, .chip_temp = s->hashing ? 44.0f : -1.0f, .vr_temp = 48.0f,
-        .keep_paused = s->link && hb_cloud_wants_pause(s->power, s->work_mode),
+        .keep_paused = s->user_paused || (s->link && hb_cloud_wants_pause(s->power, s->work_mode)),
     };
     bitair_off_event_t ev;
     bitair_off_action_t a = bitair_off_update(&s->off, &in, &ev);

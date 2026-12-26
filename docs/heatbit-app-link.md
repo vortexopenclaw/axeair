@@ -120,10 +120,14 @@ UI. That is expected.
 
 Manual and Temp target modes set in the web UI show as Medium in the app.
 
+If you paused mining yourself with POST `/api/system/pause`, only POST `/api/system/resume` or an app command that
+turns mining on ends that pause. A pool change from the app or turning the link off leaves it in place.
+
 ## Turning it off
 
 Untick **Link**, or PATCH `{"heatbitLink":0}`. The connections close at once and a mining pause set by the app is
-released. **Clear all** in Settings removes the server settings too. They stay cleared after a restart until you use
+released. If a pool change from the app is in progress, it finishes first, which takes 2 minutes at most. Clearing a
+required server setting releases the pause the same way. **Clear all** in Settings removes the server settings too. They stay cleared after a restart until you use
 **Detect from stock firmware** or enter them again.
 
 ## Safety

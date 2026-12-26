@@ -361,11 +361,14 @@ typedef enum {
     HB_PAUSE_CLEAR,   /* clear it */
 } hb_pause_action_t;
 
-/* from_command: an app command may resume a pause set elsewhere. Otherwise
- * only a pause this link set (*we_paused) is released, and never while a
- * pool switch holds its own pause (pool_idle false). Updates *we_paused. */
+/* *user_paused: the owner paused mining (POST /api/system/pause). Only an app
+ * command that turns mining on (from_command) clears it here, and the link
+ * never claims that pause. *we_paused: the link holds the pause. It also takes
+ * over a pause of the purifier Off state, which lets go of it when the fan
+ * mode changes. Nothing is released during a pool switch (pool_idle false):
+ * the caller evaluates again when the switch ends. */
 hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool from_command, bool pool_idle,
-                                      bool *we_paused);
+                                      bool *user_paused, bool *we_paused);
 
 /* The app's Off always sets the AxeOS fan mode to off too. When the local
  * fan mode is anything else (AxeOS, the purifier buttons, or a restart after

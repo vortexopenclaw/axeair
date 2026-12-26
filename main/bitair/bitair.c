@@ -1128,7 +1128,9 @@ static void purifier_off_poll(GlobalState *g, bitair_fan_mode_t mode, int64_t no
         .chip_temp = pm->chip_temp_avg,
         .vr_temp = pm->vr_temp,
 #ifdef CONFIG_HEATBIT_CLOUD
-        .keep_paused = heatbit_cloud_holds_pause(),
+        .keep_paused = sys->user_paused || heatbit_cloud_holds_pause(),
+#else
+        .keep_paused = sys->user_paused,
 #endif
     };
     bitair_off_event_t ev;

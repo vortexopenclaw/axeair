@@ -76,8 +76,10 @@ If the unit restarts while the purifier is Off (a power cut, an update), mining 
 the ASIC start at boot. Picking a fan mode later starts the ASIC and mining as usual.
 
 Picking any other fan mode, from any of the three places, resumes mining. Off only releases a pause that it set
-itself. A pause from POST `/api/system/pause`, or the app's fan-only work mode, stays in place. While the purifier is
-Off, mining stays paused even if another pause is released. Pick a fan mode to resume.
+itself. A pause from the app's fan-only work mode stays in place. A pause from POST `/api/system/pause` also stays in
+place, whether it was sent before or during Off. It ends with POST `/api/system/resume`, or when the Heatbit app turns
+the unit on or picks heater mode. While the purifier is Off, mining stays paused even if another pause is released.
+Pick a fan mode to resume.
 
 Safety rules still win during and after the cooldown: overheat protection and the 65 °C rule run the fan at Turbo,
 and an input power trip keeps it at Medium or more until the cooldown is done. After that the chip is off, so the fan

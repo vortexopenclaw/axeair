@@ -726,20 +726,21 @@ static bool cloud_wants_pause(void)
 
 /* Uses the AxeOS pause path (SYSTEM_MODULE.mining_paused, as POST
  * /api/system/pause). from_command: an app command may resume mining that was
- * paused locally; otherwise only a pause set by this link is released. */
+ * paused locally; otherwise only a pause set by this link is released. With
+ * the link off nothing is wanted from here any more. */
 static void apply_power_state(bool from_command)
 {
     SystemModule *sys = &s_gs->SYSTEM_MODULE;
     bool we = s_we_paused;
-    hb_pause_action_t act = hb_power_pause_eval(cloud_wants_pause(), sys->mining_paused, from_command,
-                                                s_pool_state == POOL_IDLE, &we);
+    hb_pause_action_t act = hb_power_pause_eval(heatbit_cloud_holds_pause(), sys->mining_paused, from_command,
+                                                s_pool_state == POOL_IDLE, &sys->user_paused, &we);
     s_we_paused = we;
     if (act == HB_PAUSE_SET) {
         sys->mining_paused = true;
         ESP_LOGI(TAG, "mining paused by the Heatbit app");
     } else if (act == HB_PAUSE_CLEAR) {
         sys->mining_paused = false;
-        ESP_LOGI(TAG, "mining resumed by the Heatbit app");
+        ESP_LOGI(TAG, "mining resumed by the Heatbit app link");
     }
 }
 
@@ -757,7 +758,7 @@ static void sync_local_power(bool link_on)
     set_power(true);
     ESP_LOGI(TAG, "unit turned on locally (fan mode %s): app power flag back on", m);
     if (link_on) {
-        apply_power_state(true);
+        apply_power_state(false);   /* a local change, not an app command: a POST pause stays */
     }
 }
 
@@ -766,15 +767,12 @@ bool heatbit_cloud_holds_pause(void)
     return s_gs != NULL && s_link_active && cloud_wants_pause();
 }
 
+/* Link off: lets go of the link's own pause. A pool switch in progress keeps
+ * mining paused until pool_try_finish ends it. */
 static void release_pause(void)
 {
-    if (s_we_paused || s_pool_paused) {
-        s_gs->SYSTEM_MODULE.mining_paused = false;
-        ESP_LOGI(TAG, "Heatbit app link off: releasing its mining pause");
-    }
-    s_we_paused = false;
-    s_pool_paused = false;
-    s_pool_state = POOL_IDLE;
+    s_link_active = false;
+    apply_power_state(false);
 }
 
 static const char *reported_version(char *buf, size_t len)
@@ -1347,6 +1345,22 @@ static void apply_app_pool(const hb_pool_config_t *p)
     pool_try_finish();
 }
 
+/* The switch hands its pause to the link, and the power state is evaluated
+ * again: it may have changed while the switch was running. */
+static void pool_finish(const char *state, bool restart_required)
+{
+    s_pool_state = POOL_IDLE;
+    if (s_pool_paused) {
+        s_we_paused = true;
+    }
+    s_pool_paused = false;
+    st_lock();
+    if (restart_required) s_st.restart_required = true;
+    snprintf(s_st.pool_state, sizeof(s_st.pool_state), "%s", state);
+    st_unlock();
+    apply_power_state(false);
+}
+
 static void pool_try_finish(void)
 {
     if (s_pool_state != POOL_WAIT_STOP) {
@@ -1355,25 +1369,10 @@ static void pool_try_finish(void)
     bool stopped = !s_gs->ASIC_initalized && s_gs->transport == NULL;
     if (stopped) {
         SYSTEM_load_pool_from_nvs(s_gs, s_gs->SYSTEM_MODULE.primary_pool_index);
-        s_pool_state = POOL_IDLE;
-        if (s_pool_paused && !cloud_wants_pause()) {
-            s_gs->SYSTEM_MODULE.mining_paused = false;
-        }
-        s_pool_paused = false;
-        st_lock();
-        snprintf(s_st.pool_state, sizeof(s_st.pool_state), "applied live");
-        st_unlock();
+        pool_finish("applied live", false);
         ESP_LOGI(TAG, "pool from the Heatbit app applied without restart");
     } else if (now_us() > s_pool_deadline_us) {
-        s_pool_state = POOL_IDLE;
-        if (s_pool_paused && !cloud_wants_pause()) {
-            s_gs->SYSTEM_MODULE.mining_paused = false;
-        }
-        s_pool_paused = false;
-        st_lock();
-        s_st.restart_required = true;
-        snprintf(s_st.pool_state, sizeof(s_st.pool_state), "saved, restart to apply");
-        st_unlock();
+        pool_finish("saved, restart to apply", true);
         ESP_LOGW(TAG, "stratum did not stop in time: pool saved, restart to apply");
     }
 }
@@ -1635,6 +1634,7 @@ static void heatbit_cloud_task(void *arg)
         track_counters();
         sync_local_power(link_was_on);
         s_link_active = link_was_on;
+        pool_try_finish();   /* here, so a switch also ends with the link off or no Wi-Fi */
         if (now_us() >= next_reload) {
             next_reload = now_us() + ENDPOINT_RELOAD_US;
             if (endpoints_reload() && link_was_on) {
@@ -1652,7 +1652,6 @@ static void heatbit_cloud_task(void *arg)
                 teardown_network();
                 release_pause();
                 link_was_on = false;
-                s_link_active = false;
             }
             set_status("disabled");
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -1660,6 +1659,10 @@ static void heatbit_cloud_task(void *arg)
         }
         if (!hb_endpoints_configured(&s_ep)) {
             teardown_network();
+            if (link_was_on) {
+                release_pause();   /* no app connection: same as link off */
+                link_was_on = false;
+            }
             set_status("not configured (no endpoints found in the stock firmware, set them in Settings)");
             vTaskDelay(pdMS_TO_TICKS(5000));
             continue;
@@ -1717,7 +1720,6 @@ static void heatbit_cloud_task(void *arg)
             next_mqtt = t + MQTT_PERIOD_US;
             mqtt_publish_telemetry();
         }
-        pool_try_finish();
     }
 }
 

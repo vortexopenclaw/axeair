@@ -1053,20 +1053,29 @@ bool hb_cloud_wants_pause(bool app_power_on, const char *work_mode)
 }
 
 hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool from_command, bool pool_idle,
-                                      bool *we_paused)
+                                      bool *user_paused, bool *we_paused)
 {
     if (want_pause) {
-        *we_paused = true;
+        if (!*user_paused) {
+            *we_paused = true;
+        }
         return mining_paused ? HB_PAUSE_KEEP : HB_PAUSE_SET;
     }
-    if (mining_paused && (from_command || *we_paused) && pool_idle) {
-        *we_paused = false;
-        return HB_PAUSE_CLEAR;
+    if (from_command) {
+        *user_paused = false;
     }
-    if (!mining_paused) {
+    if (!mining_paused || *user_paused) {
         *we_paused = false;
+        return HB_PAUSE_KEEP;
     }
-    return HB_PAUSE_KEEP;
+    if (from_command) {
+        *we_paused = true;
+    }
+    if (!*we_paused || !pool_idle) {
+        return HB_PAUSE_KEEP;
+    }
+    *we_paused = false;
+    return HB_PAUSE_CLEAR;
 }
 
 bool hb_app_power_restore(bool app_power_on, const char *axeos_mode)

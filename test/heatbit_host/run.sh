@@ -28,6 +28,9 @@ cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \
 ASAN_OPTIONS=detect_leaks=${DETECT_LEAKS:-0} "$OUT" "$TOKENS"
 "$PYTHON" -I "$HERE/verify_fernet.py" "$TOKENS"
 
+# Who may pause and resume mining, and the app's pool switch.
+CJSON_DIR="$CJSON_DIR" OPENSSL_DIR="$OPENSSL_DIR" sh "$HERE/pause_harness.sh"
+
 # Finding the endpoints in a stock image (hb_stock_scan.c), then the same
 # images through tools/extract_heatbit_endpoints.py: both must agree.
 cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \

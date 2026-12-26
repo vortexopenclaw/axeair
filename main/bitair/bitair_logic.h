@@ -241,7 +241,7 @@ typedef struct {
     bool asic_hashing;       // ASIC initialized (chip temperature readable)
     float chip_temp;
     float vr_temp;
-    bool keep_paused;        // another owner (the Heatbit app link) still wants mining paused
+    bool keep_paused;        // another owner (POST pause, the Heatbit app link) still wants mining paused
 } bitair_off_in_t;
 
 void bitair_off_init(bitair_off_t *s);

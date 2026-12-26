@@ -107,6 +107,7 @@ typedef struct SystemModule
     char pool_connection_info[64];
     bool overheat_mode;
     bool mining_paused;
+    bool user_paused; // mining_paused was asked for by POST /api/system/pause
     bool pools_unavailable;
     uint16_t power_fault;
     uint32_t lastClockSync;

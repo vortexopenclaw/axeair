@@ -1346,6 +1346,7 @@ static esp_err_t POST_mining_pause(httpd_req_t * req)
         return ESP_OK;
     }
 
+    GLOBAL_STATE->SYSTEM_MODULE.user_paused = true;
     GLOBAL_STATE->SYSTEM_MODULE.mining_paused = true;
     ESP_LOGI(TAG, "Mining paused by API request");
 
@@ -1372,6 +1373,7 @@ static esp_err_t POST_mining_resume(httpd_req_t * req)
         return ESP_OK;
     }
 
+    GLOBAL_STATE->SYSTEM_MODULE.user_paused = false;
     GLOBAL_STATE->SYSTEM_MODULE.mining_paused = false;
     ESP_LOGI(TAG, "Mining resumed by API request");
 

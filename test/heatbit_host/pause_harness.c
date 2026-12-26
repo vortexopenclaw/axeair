@@ -1,0 +1,361 @@
+/* Mining pause ownership and the app's pool switch. run.sh extracts the real
+ * functions from the firmware sources into pause_ext_*.inc (heatbit_cloud.c
+ * with its task loop, bitair.c, http_server.c, system.c). This file supplies
+ * the state they use and stubs for the network, NVS and FreeRTOS. The ASIC and
+ * the stratum task are modelled by a few flags. */
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bitair_logic.h"
+#include "cJSON.h"
+#include "hb_protocol.h"
+
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGD(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define CONFIG_HEATBIT_CLOUD 1
+
+static int checks, failures;
+#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __func__, __LINE__, #c); } } while (0)
+
+/* --- types from global_state.h, only the fields used here --- */
+#define MAX_POOLS 8
+#define STRATUM_V1 "SV1"
+#define STRATUM_V2 "SV2"
+typedef enum { STRATUM_PROTOCOL_UNKNOWN = -1, STRATUM_PROTOCOL_V1 = 0, STRATUM_PROTOCOL_V2 } stratum_protocol_t;
+typedef int sv2_channel_type_t;
+typedef struct {
+    stratum_protocol_t protocol;
+    char *url;
+    uint16_t port;
+    char *user;
+    char *pass;
+    uint16_t difficulty;
+    bool extranonce_subscribe;
+    uint16_t tls;
+    char *cert;
+    bool decode_coinbase_tx;
+    sv2_channel_type_t sv2_channel_type;
+    char *sv2_authority_pubkey;
+    bool sv2_require_auth;
+} PoolConfig;
+typedef struct {
+    PoolConfig pools[MAX_POOLS];
+    uint16_t primary_pool_index;
+    bool is_using_fallback;
+    bool mining_paused;
+    bool user_paused;
+    bool pools_unavailable;
+    bool hardware_fault;
+    bool overheat_mode;
+} SystemModule;
+typedef struct { float chip_temp_avg, vr_temp; } PowerManagementModule;
+typedef struct {
+    SystemModule SYSTEM_MODULE;
+    PowerManagementModule POWER_MANAGEMENT_MODULE;
+    bool ASIC_initalized;
+    bool stratum_idle;
+    void *transport;
+    stratum_protocol_t stratum_protocol;
+} GlobalState;
+static GlobalState gs, *s_gs = &gs, *GLOBAL_STATE = &gs;
+
+/* --- settings: a write reaches the cache after `nvs_delay` task delays --- */
+typedef enum { NVS_CONFIG_POOL, NVS_CONFIG_HEATBIT_POOL_SYNC, NVS_CONFIG_HEATBIT_LINK } NvsConfigKey;
+static char nvs_pool[1024], nvs_pending[1024];
+static int nvs_delay, nvs_wait;
+static bool nvs_link = true;
+static bool nvs_config_get_bool(NvsConfigKey k) { return k == NVS_CONFIG_HEATBIT_LINK ? nvs_link : true; }
+static char *nvs_config_get_string_indexed(NvsConfigKey k, int i) { (void)k; return strdup(i == 0 ? nvs_pool : ""); }
+static void nvs_config_set_string_indexed(NvsConfigKey k, int i, const char *v)
+{
+    (void)k; (void)i;
+    snprintf(nvs_pending, sizeof(nvs_pending), "%s", v);
+    nvs_wait = nvs_delay;
+    if (nvs_wait == 0) memcpy(nvs_pool, nvs_pending, sizeof(nvs_pool));
+}
+
+/* --- FreeRTOS, HTTP server, clock --- */
+typedef int esp_err_t;
+typedef struct { int unused; } httpd_req_t;
+#define ESP_OK 0
+#define HTTPD_401_UNAUTHORIZED 401
+#define HTTPD_500_INTERNAL_SERVER_ERROR 500
+#define pdMS_TO_TICKS(ms) (ms)
+static int api_common_prebuffer_len;
+static esp_err_t is_network_allowed(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t set_cors_headers(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t httpd_resp_send_err(httpd_req_t *r, int c, const char *m) { (void)r; (void)c; (void)m; return ESP_OK; }
+static esp_err_t httpd_resp_send_500(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t) { (void)r; (void)t; return ESP_OK; }
+static esp_err_t HTTP_send_json(httpd_req_t *r, cJSON *j, int *l) { (void)r; (void)j; (void)l; return ESP_OK; }
+
+static int64_t t_us;
+static int64_t now_us(void) { return t_us; }
+static jmp_buf loop_exit;
+static bool in_loop;
+static int loop_step;
+static void (*loop_script)(int step);
+static void step(int ms)
+{
+    t_us += ms * 1000LL;
+    if (nvs_wait > 0 && --nvs_wait == 0) memcpy(nvs_pool, nvs_pending, sizeof(nvs_pool));
+    if (in_loop) loop_script(++loop_step);
+}
+static void vTaskDelay(int ms) { step(ms); }
+
+/* --- heatbit_cloud.c state and the parts of its task that are not under test --- */
+typedef enum { POOL_IDLE = 0, POOL_WAIT_STOP } pool_state_t;
+#define POOL_STOP_TIMEOUT_US (120LL * 1000 * 1000)
+#define DETECT_RETRY_US      (60LL * 1000 * 1000)
+#define ENDPOINT_RELOAD_US   (5LL * 1000 * 1000)
+#define WS_STATUS_PERIOD_US  (10LL * 1000 * 1000)
+#define REST_PERIOD_US       (30LL * 1000 * 1000)
+#define MQTT_PERIOD_US       (30LL * 1000 * 1000)
+static struct {
+    char app_pool_url[160], app_pool_user[HB_POOL_WORKER_MAX], pool_state[64];
+    int app_psu_limit;
+    bool restart_required;
+} s_st;
+static hb_endpoints_t s_ep;
+static bool s_we_paused, s_pool_paused, s_power = true, s_link_active, s_have_id = true, s_ws_connected;
+static bool s_detect_request;
+static char s_wm[24] = "heater", axe_mode[16] = "auto";
+static pool_state_t s_pool_state;
+static int64_t s_pool_deadline_us, s_ws_next_attempt_us;
+static hb_backoff_t s_ws_backoff = HB_BACKOFF_INIT(5000, 30000);
+static void st_lock(void) {}
+static void st_unlock(void) {}
+static bool app_power_on(void) { return s_power; }
+static void set_power(bool on) { s_power = on; }
+static void current_work_mode(char *o, size_t n) { snprintf(o, n, "%s", s_wm); }
+static void axeos_fan_mode(char *o, size_t n) { snprintf(o, n, "%s", axe_mode); }
+static bool detect_at_boot(void) { return false; }
+static void detect_run(bool o) { (void)o; }
+static void track_counters(void) {}
+static bool endpoints_reload(void) { return false; }
+static void teardown_network(void) {}
+static void set_status(const char *s) { (void)s; }
+static bool wifi_up = true;
+static bool wifi_is_connected(void) { return wifi_up; }
+static void mqtt_ensure(void) {}
+static void mqtt_publish_telemetry(void) {}
+static int ws_connect(void) { return -1; }
+static void ws_poll(int ms) { (void)ms; }
+static void ws_keepalive(void) {}
+static void publish_ws_status(void) {}
+static void rest_cycle(void) {}
+static uint32_t esp_random(void) { return 0; }
+
+/* --- bitair.c state --- */
+static bitair_off_t s_off = {.last_chip = -1.0f, .last_vr = -1.0f};
+static struct { bitair_off_phase_t off_phase; bool off_paused; } s_state;
+
+bool heatbit_cloud_holds_pause(void);
+void SYSTEM_load_pool_from_nvs(GlobalState *g, int i);
+static void pool_try_finish(void);
+static stratum_protocol_t stratum_protocol_from_string(const char *s)
+{
+    return strcmp(s, STRATUM_V2) == 0 ? STRATUM_PROTOCOL_V2 : STRATUM_PROTOCOL_V1;
+}
+static sv2_channel_type_t sv2_channel_type_from_string(const char *s) { (void)s; return 0; }
+#define SV2_CHANNEL_EXTENDED 0
+#define SV2_CHANNEL_UNKNOWN (-1)
+#define CONFIG_STRATUM_URL "default.example.invalid"
+#define CONFIG_STRATUM_PORT 3333
+#define CONFIG_STRATUM_USER "default"
+#define CONFIG_STRATUM_PW "x"
+#define CONFIG_STRATUM_DIFFICULTY 0
+#define CONFIG_STRATUM_TLS 0
+#include "pause_ext_system.inc"
+#include "pause_ext_http.inc"
+#include "pause_ext_cloud.inc"
+#include "pause_ext_bitair.inc"
+
+/* --- the test's own moves --- */
+#define SYS gs.SYSTEM_MODULE
+static int dummy;
+static void stratum_running(void) { gs.ASIC_initalized = true; gs.transport = &dummy; gs.stratum_idle = false; }
+static void stratum_stops(void) { gs.ASIC_initalized = false; gs.transport = NULL; gs.stratum_idle = true; }
+static void reset(void)
+{
+    memset(&s_st, 0, sizeof(s_st));
+    SYS.mining_paused = SYS.user_paused = SYS.pools_unavailable = SYS.is_using_fallback = false;
+    SYS.hardware_fault = SYS.overheat_mode = false;
+    s_we_paused = s_pool_paused = false;
+    s_power = s_link_active = nvs_link = wifi_up = true;
+    s_pool_state = POOL_IDLE;
+    gs.stratum_protocol = STRATUM_PROTOCOL_V1;
+    nvs_delay = nvs_wait = 0;
+    in_loop = false;
+    loop_step = 0;
+    t_us = 1000000000LL;
+    snprintf(s_wm, sizeof(s_wm), "heater");
+    snprintf(axe_mode, sizeof(axe_mode), "auto");
+    snprintf(nvs_pool, sizeof(nvs_pool),
+             "{\"stratumURL\":\"old.example.invalid\",\"stratumPort\":3333,\"stratumUser\":\"old\",\"stratumPassword\":\"x\"}");
+    bitair_off_init(&s_off);
+    s_ep = (hb_endpoints_t){.api_url = "https://api.example.invalid", .metrics_path = "/m", .pool_config_path = "/p",
+                            .ws_url = "wss://ws.example.invalid/x"};
+    stratum_running();
+    SYSTEM_load_pool_from_nvs(&gs, 0);
+}
+static void user_pause(void) { httpd_req_t r; POST_mining_pause(&r); }
+static void user_resume(void) { httpd_req_t r; POST_mining_resume(&r); }
+static void purifier(const char *mode)
+{
+    snprintf(axe_mode, sizeof(axe_mode), "%s", mode);
+    t_us += 1000000;
+    purifier_off_poll(&gs, strcmp(mode, "off") == 0 ? BITAIR_FAN_OFF : BITAIR_FAN_AUTO, t_us);
+}
+static void app_off(void) { s_power = false; apply_power_state(true); snprintf(axe_mode, sizeof(axe_mode), "off"); }
+static void app_on(void) { snprintf(axe_mode, sizeof(axe_mode), "auto"); s_power = true; apply_power_state(true); }
+static void app_pool(void)
+{
+    hb_pool_config_t p = {.has_pool = true, .has_worker = true, .port = 3333};
+    snprintf(p.host, sizeof(p.host), "new.example.invalid");
+    snprintf(p.worker, sizeof(p.worker), "new");
+    apply_app_pool(&p);
+}
+static bool new_pool_live(void) { return SYS.pools[0].url != NULL && strcmp(SYS.pools[0].url, "new.example.invalid") == 0; }
+static void run_loop(void (*script)(int))
+{
+    loop_script = script;
+    in_loop = true;
+    if (setjmp(loop_exit) == 0) heatbit_cloud_task(NULL);
+    in_loop = false;
+}
+
+/* L1-01: Off, then POST pause, then another fan mode. */
+static void test_api_pause_while_purifier_off(void)
+{
+    reset(); s_link_active = false;
+    purifier("off"); user_pause(); purifier("auto");
+    CHECK(SYS.mining_paused);
+    user_resume();
+    CHECK(!SYS.mining_paused);
+    reset(); s_link_active = false;
+    purifier("off"); user_pause(); user_resume(); purifier("off");
+    CHECK(SYS.mining_paused);          /* Off asserts its own pause again */
+    purifier("auto");
+    CHECK(!SYS.mining_paused);
+    /* the app's Off, POST pause, then a local fan mode: not an app command */
+    reset();
+    app_off(); user_pause();
+    purifier("auto"); sync_local_power(true);
+    CHECK(s_power && SYS.mining_paused);
+    app_on();
+    CHECK(!SYS.mining_paused && !SYS.user_paused);
+}
+
+/* L4-5, L5-2: the link and a pool switch leave the owner's pause alone. */
+static void test_owner_pause_stays(void)
+{
+    reset();
+    app_pool(); user_pause(); stratum_stops(); pool_try_finish();
+    CHECK(new_pool_live() && SYS.mining_paused);
+    reset();
+    user_pause(); app_off(); release_pause();
+    CHECK(SYS.mining_paused);
+    reset();
+    user_pause(); snprintf(s_wm, sizeof(s_wm), "air_purifier"); apply_power_state(true);
+    CHECK(!s_we_paused);
+    release_pause();
+    CHECK(SYS.mining_paused);
+    reset();                            /* the link's own pause is released */
+    app_off(); release_pause();
+    CHECK(!SYS.mining_paused);
+    /* the link takes over a purifier Off pause, and still releases it */
+    reset();
+    purifier("off"); snprintf(s_wm, sizeof(s_wm), "air_purifier"); apply_power_state(true); purifier("auto");
+    CHECK(SYS.mining_paused);
+    release_pause();
+    CHECK(!SYS.mining_paused);
+    /* fault flags are never touched */
+    reset();
+    SYS.hardware_fault = SYS.overheat_mode = true;
+    app_off(); app_on(); release_pause(); user_resume();
+    CHECK(SYS.hardware_fault && SYS.overheat_mode);
+}
+
+/* L4-2, L5-1: the power state changed while the switch was running. */
+static void test_on_during_pool_switch(void)
+{
+    for (int timeout = 0; timeout < 2; timeout++) {
+        reset();
+        app_off(); app_pool(); app_on();
+        CHECK(SYS.mining_paused && s_pool_state == POOL_WAIT_STOP);
+        if (timeout) t_us += POOL_STOP_TIMEOUT_US + 1; else stratum_stops();
+        pool_try_finish();
+        CHECK(s_pool_state == POOL_IDLE && !SYS.mining_paused);
+        CHECK(s_st.restart_required == (timeout == 1));
+        /* owner pause first: the app's On still counts once the switch ends */
+        reset();
+        user_pause(); app_pool(); app_on();
+        if (timeout) t_us += POOL_STOP_TIMEOUT_US + 1; else stratum_stops();
+        pool_try_finish();
+        CHECK(!SYS.mining_paused);
+        /* Off during the switch stays paused */
+        reset();
+        app_pool(); app_off();
+        if (timeout) t_us += POOL_STOP_TIMEOUT_US + 1; else stratum_stops();
+        pool_try_finish();
+        CHECK(SYS.mining_paused && s_we_paused);
+    }
+}
+
+/* L4-1: link off during a switch, through the real task loop. */
+static void link_off_script(int n)
+{
+    if (n == 2) app_pool();
+    if (n == 3) nvs_link = false;
+    if (n == 6) { CHECK(SYS.mining_paused); stratum_stops(); }
+    if (n == 9) longjmp(loop_exit, 1);
+}
+static void test_link_off_during_switch(void)
+{
+    reset();
+    run_loop(link_off_script);
+    CHECK(new_pool_live() || s_st.restart_required);
+    CHECK(strcmp(s_st.pool_state, "switching") != 0);
+    CHECK(!SYS.mining_paused);
+}
+
+/* L4-6: endpoints cleared with the link still on. */
+static void cleared_script(int n)
+{
+    if (n == 2) { app_off(); CHECK(SYS.mining_paused); }
+    if (n == 3) s_ep.api_url = "";
+    if (n == 6) longjmp(loop_exit, 1);
+}
+static void cleared_switch_script(int n)
+{
+    if (n == 2) app_pool();
+    if (n == 3) s_ep.api_url = "";
+    if (n == 40) longjmp(loop_exit, 1);
+}
+static void test_endpoints_cleared(void)
+{
+    reset();
+    run_loop(cleared_script);
+    CHECK(!SYS.mining_paused);
+    reset();                            /* stratum never stops: the 120 s limit still applies */
+    run_loop(cleared_switch_script);
+    CHECK(!SYS.mining_paused && s_st.restart_required);
+}
+
+int main(void)
+{
+    test_api_pause_while_purifier_off();
+    test_owner_pause_stays();
+    test_on_during_pool_switch();
+    test_link_off_during_switch();
+    test_endpoints_cleared();
+    printf("pause and pool switch harness: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}
