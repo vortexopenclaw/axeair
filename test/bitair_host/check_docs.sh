@@ -16,6 +16,8 @@
 #  5. Quiet is gone: three presets (Stock, Performance, Max), the removed id
 #     is refused, the second migration moves Quiet to Stock, and overheat
 #     recovery and the trip cap name the internal recovery point.
+#  6. The settings PATCH signals a picked preset.
+#  7. No page tells users to write a factory image at 0x0.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -125,6 +127,18 @@ done
 # 6. Selecting the active preset again applies it (test_preset_poll). The signal
 # comes from the PATCH handler (nvs_harness runs it).
 check "http_server.c: PATCH signals the picked preset" has "$ROOT/main/http_server/http_server.c" "bitair_patch_preset("
+
+# 7. The inherited flashing page told users to write a Bitaxe factory image at 0x0.
+F="$ROOT/flashing.md"
+check "flashing.md: warns about 0x0" has "$F" "Don't write a merged or factory image at \`0x0\` on a Bitair"
+check "flashing.md: points to the README install steps" has "$F" "(readme.md#install)"
+check "flashing.md: points to the browser guide" has "$F" "(docs/web-install.md)"
+check "ours.txt: an upstream sync keeps flashing.md" grep -qxF flashing.md "$ROOT/.github/bitair/ours.txt"
+for f in "$ROOT"/*.md "$ROOT"/docs/*.md; do
+    n=${f#"$ROOT/"}
+    check "$n: no Bitaxe factory image steps" sh -c \
+        '! grep -qiE "esp-miner-factory|\[factory images?\]\(|set the flash address to .?0x0|esptool-js" "$1"' _ "$f"
+done
 
 echo "check_docs: $checks checks, $fail failures"
 [ "$fail" -eq 0 ]
