@@ -159,14 +159,35 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { (void)s; return 1; }
 void vTaskDelay(TickType_t t) { (void)t; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 0; }
 static int g_task_creates;
+static bool g_task_ok;            // xTaskCreate works: the task is kept in g_task_fn
+static void (*g_task_fn)(void *);
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, UBaseType_t prio, TaskHandle_t *h)
 {
-    (void)fn; (void)name; (void)stack; (void)arg; (void)prio; (void)h;
+    (void)name; (void)stack; (void)arg; (void)prio; (void)h;
     g_task_creates++;
-    return 0;
+    if (!g_task_ok) return 0;
+    g_task_fn = fn;
+    return pdPASS;
 }
 void vTaskDelete(TaskHandle_t t) { (void)t; }
-int64_t esp_timer_get_time(void) { return 1000000; }
+static int64_t g_now = 1000000;
+int64_t esp_timer_get_time(void) { return g_now; }
+// One timer. run_until fires it when due and then runs the task it created.
+struct harness_timer { esp_timer_create_args_t args; int64_t due; };
+static struct harness_timer g_timer;
+static bool g_in_timer;          // no flash or NVS writes from a timer callback
+static int g_timer_writes;
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out)
+{
+    g_timer = (struct harness_timer){.args = *args};
+    *out = &g_timer;
+    return ESP_OK;
+}
+esp_err_t esp_timer_start_once(esp_timer_handle_t t, uint64_t timeout_us)
+{
+    t->due = g_now + (int64_t)timeout_us;
+    return ESP_OK;
+}
 static esp_reset_reason_t g_reset = ESP_RST_POWERON;
 esp_reset_reason_t esp_reset_reason(void) { return g_reset; }
 static int g_restarts;
@@ -313,9 +334,12 @@ esp_err_t esp_ota_abort(esp_ota_handle_t h)
     return ESP_OK;
 }
 
+static void (*g_set_boot_hook)(void);   // another task, while the boot slot is selected
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 {
     g_set_boot++;
+    if (g_in_timer) g_timer_writes++;
+    if (g_set_boot_hook != NULL) g_set_boot_hook();
     int i = part_index(p);
     if (i < 0 || !slot_image_ok(i, NULL)) return ESP_ERR_OTA_VALIDATE_FAILED;
     g_boot = p;
@@ -349,7 +373,8 @@ esp_err_t esp_ota_get_partition_description(const esp_partition_t *p, esp_app_de
 // ---------------------------------------------------------------------------
 static wifi_mode_t g_wifi_mode = WIFI_MODE_STA;
 esp_err_t esp_wifi_get_mode(wifi_mode_t *m) { *m = g_wifi_mode; return ESP_OK; }
-bool wifi_is_connected(void) { return true; }
+static bool g_wifi_up = true;
+bool wifi_is_connected(void) { return g_wifi_up; }
 
 static bitair_lock_t g_lock = {.state = BITAIR_LOCK_UNLOCKED};
 const bitair_lock_t *bitair_lock_get(void) { return &g_lock; }
@@ -388,6 +413,7 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t le
 {
     (void)h;
     if (strcmp(key, TRIAL_KEY) != 0 || len != sizeof(g_nvs_trial)) return ESP_ERR_INVALID_ARG;
+    if (g_in_timer) g_timer_writes++;
     if (g_nvs_set_err != ESP_OK) return g_nvs_set_err;
     memcpy(g_nvs_trial, v, len);
     g_nvs_trial_set = true;
@@ -872,6 +898,10 @@ static void reboot_unit(esp_reset_reason_t why, bool nvs_up)
     for (volatile int i = 0; i < 4; i++) {
         g_running = g_boot;
         g_reset = why;
+        g_now = 1000000;
+        memset(&g_timer, 0, sizeof(g_timer));
+        g_task_fn = NULL;
+        s_http_up = false;
         s_trial_active = false;
         memset(&s_trial, 0, sizeof(s_trial));
         memset(&s_trial_rt, 0, sizeof(s_trial_rt));
@@ -1004,6 +1034,126 @@ static void test_trial_save_fails(void)
     g_nvs_set_err = ESP_OK;
 }
 
+// Findings OTA-4: a trial that ends around an install.
+static bool g_hook_running, g_hook_pending;
+static void hook_trial_state(void)
+{
+    g_hook_running = trial_running();
+    g_hook_pending = bitair_ota_trial_pending();
+}
+
+static void test_trial_end_and_install(void)
+{
+    // The hold ends right after an install was tried: the install never took
+    // the other slot, so the commit belongs to the running build.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    s_http_up = true;
+    bitair_ota_trial_poll();
+    httpd_req_t r;
+    upload(&r, &AIR_OLD, NULL, AIR_OLD.hex);
+    g_now += BITAIR_TRIAL_HEALTHY_HOLD_US;
+    bitair_ota_trial_poll();
+    bitair_trial_rec_t rec;
+    memcpy(&rec, g_nvs_trial, sizeof(rec));
+    CHECK(g_boot == &P_OTA0 && slot_holds(&P_OTA1, &AIR_NEW));
+    CHECK(rec.state == BITAIR_TRIAL_COMMITTED && strcmp(rec.next, "ota_0") == 0);
+    // While a failed trial selects the previous slot it still counts as
+    // running: no install erases that slot, and nobody sees a commit.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    g_wifi_up = false;
+    g_now = BITAIR_TRIAL_DEADLINE_US;
+    g_hook_running = g_hook_pending = false;
+    g_set_boot_hook = hook_trial_state;
+    bitair_ota_trial_poll();
+    g_set_boot_hook = NULL;
+    g_wifi_up = true;
+    CHECK(g_hook_running && g_hook_pending);
+    CHECK(g_boot == &P_OTA1);
+}
+
+// Lets the clock reach t: the timer fires when due, then its task runs.
+// True when the unit restarted.
+static bool run_until(int64_t t)
+{
+    static jmp_buf jb;
+    if (setjmp(jb) != 0) {
+        g_restart_jmp = NULL;
+        return true;
+    }
+    g_restart_jmp = &jb;
+    while (g_timer.due != 0 && g_timer.due <= t) {
+        g_now = g_timer.due;
+        g_timer.due = 0;
+        g_in_timer = true;
+        g_timer.args.callback(g_timer.args.arg);
+        g_in_timer = false;
+        if (g_task_fn != NULL) {
+            void (*fn)(void *) = g_task_fn;
+            g_task_fn = NULL;
+            fn(NULL);
+        }
+    }
+    g_now = t;
+    g_restart_jmp = NULL;
+    return false;
+}
+
+// Findings OTA-5: the deadline doesn't depend on the bitair task.
+static void test_deadline_without_bitair_task(void)
+{
+    const int64_t MIN = 60LL * 1000 * 1000;
+    g_task_ok = true;
+    // app_main returned early: nothing polls, no Wi-Fi.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    CHECK(!run_until(29 * MIN) && g_boot == &P_OTA0 && s_trial_active);
+    CHECK(run_until(31 * MIN) && g_boot == &P_OTA1);
+    reboot_unit(ESP_RST_SW, true);
+    CHECK(g_running == &P_OTA1 && s_trial.state == BITAIR_TRIAL_ROLLED_BACK && strcmp(s_trial.reason, "not-healthy") == 0);
+    // No memory for the task at first: tried again.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    g_task_ok = false;
+    CHECK(!run_until(31 * MIN));
+    g_task_ok = true;
+    CHECK(run_until(32 * MIN) && g_boot == &P_OTA1);
+    // The bitair task follows a healthy stretch past the deadline: it decides.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    s_http_up = true;
+    g_now = 25 * MIN;
+    bitair_ota_trial_poll();
+    CHECK(!run_until(34 * MIN) && s_trial_active && g_boot == &P_OTA0);
+    g_now = 35 * MIN;
+    bitair_ota_trial_poll();
+    CHECK(!s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    // Committed before the deadline: the timer does nothing.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    s_http_up = true;
+    bitair_ota_trial_poll();
+    g_now = 11 * MIN;
+    bitair_ota_trial_poll();
+    CHECK(!s_trial_active);
+    g_task_creates = 0;
+    CHECK(!run_until(60 * MIN) && g_task_creates == 0 && g_boot == &P_OTA0 && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    // The previous slot is unusable: closed once, keeps running.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    memset(g_flash[2], 0xff, 4096);
+    CHECK(!run_until(60 * MIN) && !s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    CHECK(strcmp(s_trial.reason, "no-previous") == 0 && g_boot == &P_OTA0);
+    // No trial: no timer.
+    unit_reset();
+    reboot_unit(ESP_RST_SW, true);
+    CHECK(g_timer.due == 0);
+    CHECK(g_timer_writes == 0);
+    g_task_ok = false;
+    g_now = 1000000;
+}
+
 static void test_logic(void)
 {
     bitair_upload_mode_t m;
@@ -1069,6 +1219,8 @@ int main(void)
     test_crash_rollback_reason();
     test_no_install_during_trial();
     test_trial_save_fails();
+    test_trial_end_and_install();
+    test_deadline_without_bitair_task();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

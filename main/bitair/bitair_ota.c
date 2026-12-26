@@ -338,6 +338,10 @@ static bitair_trial_rec_t s_trial;
 static bool s_trial_active;
 static bitair_trial_rt_t s_trial_rt;
 static volatile bool s_http_up;
+// Ends the trial once: the bitair task (trial_poll) or the deadline task.
+static SemaphoreHandle_t s_trial_lock;
+static StaticSemaphore_t s_trial_lock_buf;
+static void trial_deadline_start(void);
 
 static bool trial_load(bitair_trial_rec_t *r)
 {
@@ -430,7 +434,9 @@ void bitair_ota_boot_check(void)
             ESP_LOGW(TAG, "Trial of %s: becomes permanent after %d min with Wi-Fi and the web server up (crash resets so far: %u)",
                      r.version, (int)(BITAIR_TRIAL_HEALTHY_HOLD_US / 60000000LL), r.crashes);
             trial_save(&r);
+            s_trial_lock = xSemaphoreCreateMutexStatic(&s_trial_lock_buf);
             s_trial_active = true;
+            trial_deadline_start();
             break;
         case BITAIR_TRIAL_ACT_ROLLBACK:
             ESP_LOGE(TAG, "Trial of %s: %u crash resets, returning to %s", r.version, r.crashes, r.prev);
@@ -459,37 +465,87 @@ void bitair_ota_set_http_up(void)
     s_http_up = true;
 }
 
+// Caller holds s_trial_lock. s_trial_active stays set until the restart: no
+// install may erase the previous slot meanwhile, and the bitair task must not
+// take the end of the trial for a commit.
+static void trial_rollback(void)
+{
+    ESP_LOGE(TAG, "Trial failed: Wi-Fi and the web server were not up for %d min within %d min",
+             (int)(BITAIR_TRIAL_HEALTHY_HOLD_US / 60000000LL), (int)(BITAIR_TRIAL_DEADLINE_US / 60000000LL));
+    early_disarm();
+    if (boot_previous(s_trial.prev)) {
+        s_trial.state = BITAIR_TRIAL_ROLLED_BACK;
+        strlcpy(s_trial.reason, "not-healthy", sizeof(s_trial.reason));
+        trial_save(&s_trial);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
+    s_trial.state = BITAIR_TRIAL_COMMITTED;
+    strlcpy(s_trial.reason, "no-previous", sizeof(s_trial.reason));
+    trial_save(&s_trial);
+    s_trial_active = false;
+}
+
 void bitair_ota_trial_poll(void)
 {
     if (!s_trial_active) return;
-    bool healthy = s_http_up && wifi_is_connected();
-    bitair_trial_tick_t t = bitair_trial_tick(&s_trial_rt, healthy, esp_timer_get_time());
-    if (t == BITAIR_TRIAL_TICK_COMMIT) {
-        s_trial.state = BITAIR_TRIAL_COMMITTED;
-        s_trial.reason[0] = '\0';
-        trial_save(&s_trial);
-        s_trial_active = false;
-        early_disarm();
-#ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-        esp_ota_mark_app_valid_cancel_rollback();
-#endif
-        ESP_LOGI(TAG, "Trial passed: %s is now permanent", s_trial.version);
-    } else if (t == BITAIR_TRIAL_TICK_ROLLBACK) {
-        ESP_LOGE(TAG, "Trial failed: Wi-Fi and the web server were not up for %d min within %d min",
-                 (int)(BITAIR_TRIAL_HEALTHY_HOLD_US / 60000000LL), (int)(BITAIR_TRIAL_DEADLINE_US / 60000000LL));
-        s_trial_active = false;
-        early_disarm();
-        s_trial.state = BITAIR_TRIAL_ROLLED_BACK;
-        strlcpy(s_trial.reason, "not-healthy", sizeof(s_trial.reason));
-        if (boot_previous(s_trial.prev)) {
+    xSemaphoreTake(s_trial_lock, portMAX_DELAY);
+    if (s_trial_active) {
+        bool healthy = s_http_up && wifi_is_connected();
+        bitair_trial_tick_t t = bitair_trial_tick(&s_trial_rt, healthy, esp_timer_get_time());
+        if (t == BITAIR_TRIAL_TICK_COMMIT) {
+            s_trial.state = BITAIR_TRIAL_COMMITTED;
+            s_trial.reason[0] = '\0';
             trial_save(&s_trial);
-            vTaskDelay(pdMS_TO_TICKS(500));
-            esp_restart();
+            early_disarm();
+            s_trial_active = false;
+#ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+            esp_ota_mark_app_valid_cancel_rollback();
+#endif
+            ESP_LOGI(TAG, "Trial passed: %s is now permanent", s_trial.version);
+        } else if (t == BITAIR_TRIAL_TICK_ROLLBACK) {
+            trial_rollback();
         }
-        s_trial.state = BITAIR_TRIAL_COMMITTED;
-        strlcpy(s_trial.reason, "no-previous", sizeof(s_trial.reason));
-        trial_save(&s_trial);
     }
+    xSemaphoreGive(s_trial_lock);
+}
+
+// The deadline without the bitair task: app_main returned early, or the task
+// could not be created. Then nothing ever set healthy_since_us. While the
+// bitair task runs it acts first (the timer is a little later), and a healthy
+// stretch that it follows past the deadline is left to it.
+#define DEADLINE_MARGIN_US (5LL * 1000 * 1000)
+#define DEADLINE_RETRY_US  (10LL * 1000 * 1000)
+static esp_timer_handle_t s_deadline_timer;
+
+static void trial_deadline_task(void *arg)
+{
+    (void)arg;
+    xSemaphoreTake(s_trial_lock, portMAX_DELAY);
+    if (s_trial_active && s_trial_rt.healthy_since_us == 0) trial_rollback();
+    xSemaphoreGive(s_trial_lock);
+    vTaskDelete(NULL);
+}
+
+// Runs in the esp_timer task: no flash work here (it would hold up every other
+// timer, on a small stack). A task with an internal stack does it.
+static void trial_deadline_cb(void *arg)
+{
+    (void)arg;
+    if (!s_trial_active) return;
+    if (xTaskCreate(trial_deadline_task, "bitair_trial", 5120, NULL, 4, NULL) != pdPASS) {
+        esp_timer_start_once(s_deadline_timer, DEADLINE_RETRY_US);
+    }
+}
+
+static void trial_deadline_start(void)
+{
+    const esp_timer_create_args_t args = {.callback = trial_deadline_cb, .name = "bitair_trial"};
+    esp_err_t err = esp_timer_create(&args, &s_deadline_timer);
+    if (err == ESP_OK) {
+        err = esp_timer_start_once(s_deadline_timer, BITAIR_TRIAL_DEADLINE_US + DEADLINE_MARGIN_US - esp_timer_get_time());
+    }
+    if (err != ESP_OK) ESP_LOGE(TAG, "Trial deadline timer: %s", esp_err_to_name(err));
 }
 
 static void add_trial_json(cJSON *o)

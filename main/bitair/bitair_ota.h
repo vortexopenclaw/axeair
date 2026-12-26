@@ -32,7 +32,8 @@ bool bitair_ota_boot_allowed(const esp_partition_t *p, char *msg, size_t msg_len
 // May switch back to the previous slot and restart (crash loop).
 void bitair_ota_boot_check(void);
 
-// Bitair task, once per second: commits or rolls back a running trial.
+// Bitair task, once per second: commits or rolls back a running trial. A timer
+// from bitair_ota_boot_check covers the deadline when that task never runs.
 void bitair_ota_trial_poll(void);
 
 // This boot runs an update trial that hasn't committed yet. False on a boot

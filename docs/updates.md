@@ -217,6 +217,8 @@ runs a **software trial** after every update:
   break**. If no such stretch has started within **30 minutes** of a boot, it returns to the previous slot. A stretch
   that started before the 30 minutes may still finish, so a trial can commit up to about 40 minutes after a boot. If
   Wi-Fi or the web server drops after the 30 minutes and before the commit, it returns at that moment.
+- The 30 minute deadline has its own timer, started early in the boot once settings storage is up. A build that never
+  gets as far as Wi-Fi or its background tasks, but doesn't crash, returns to the previous slot too.
 - The 30 minutes count from each boot (uptime). A restart during the trial that isn't a crash starts them again.
 - If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
 - After a rollback for crashes the previous version closes the record as `rolled-back` with the reason `crashes`, also
