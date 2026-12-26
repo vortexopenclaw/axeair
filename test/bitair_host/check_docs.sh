@@ -17,7 +17,8 @@
 #     is refused, the second migration moves Quiet to Stock, and overheat
 #     recovery and the trip cap name the internal recovery point.
 #  6. The settings PATCH signals a picked preset.
-#  7. No page tells users to write a factory image at 0x0.
+#  7. No page tells users to write a factory image at 0x0, or to run an idf.py
+#     flash target (bootloader, partition table and factory slot).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -138,7 +139,13 @@ for f in "$ROOT"/*.md "$ROOT"/docs/*.md; do
     n=${f#"$ROOT/"}
     check "$n: no Bitaxe factory image steps" sh -c \
         '! grep -qiE "esp-miner-factory|\[factory images?\]\(|set the flash address to .?0x0|esptool-js" "$1"' _ "$f"
+    check "$n: no idf.py flash command" sh -c '! grep -qE "^[[:space:]]*idf\.py [^#]*flash" "$1"' _ "$f"
 done
+A="$ROOT/AGENTS.md"
+check "AGENTS.md: warns about the default flash targets" has "$A" "Never run \`idf.py flash\` or any other \`idf.py\` flash target on a Bitair"
+check "AGENTS.md: warns about merged images" has "$A" "never write a merged or factory image to it"
+check "AGENTS.md: points to the README install steps" has "$A" "(readme.md#install)"
+check "ours.txt: an upstream sync keeps AGENTS.md" grep -qxF AGENTS.md "$ROOT/.github/bitair/ours.txt"
 
 echo "check_docs: $checks checks, $fail failures"
 [ "$fail" -eq 0 ]

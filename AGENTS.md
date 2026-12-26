@@ -36,10 +36,14 @@ The project uses the standard ESP-IDF build system. Ensure you are using ESP-IDF
 
 # Build the project (automatically builds Axe-OS and generates binaries)
 idf.py build
-
-# Flash to device
-idf.py build flash
 ```
+
+**Never run `idf.py flash` or any other `idf.py` flash target on a Bitair,
+and never write a merged or factory image to it.** `idf.py flash` writes the bootloader, the partition table and the
+factory slot, which holds the Heatbit firmware. A merged image at `0x0` also erases the unit's settings and identity.
+If the unit already runs AxeAir, install `build/esp-miner.bin` on the Update page of the web UI. Otherwise follow the
+[install steps in the README](readme.md#install).
+
 *Note: The Axe-OS frontend is automatically built, gzipped, and embedded directly into the firmware (`esp-miner.bin`) as static C arrays as part of the main `idf.py build` process. The default build no longer generates a separate `www.bin` file.*
 
 ### 2. Axe-OS (Frontend)

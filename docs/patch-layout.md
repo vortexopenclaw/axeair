@@ -17,7 +17,7 @@ only small hooks in upstream files.
 | `docs/`, `TRADEMARKS.md`, `CONTRIBUTING.md`, `MAINTAINING.md`, `UPSTREAM_VERSION` | documentation and sync metadata |
 | `.github/workflows/`, `.github/bitair/` | this fork's CI (upstream's workflows are removed) |
 
-`readme.md`, `flashing.md`, `NOTICE`, `UPSTREAM_VERSION`, `SECURITY.md`, `.github/workflows/*`, and
+`readme.md`, `flashing.md`, `AGENTS.md`, `NOTICE`, `UPSTREAM_VERSION`, `SECURITY.md`, `.github/workflows/*`, and
 `.github/ISSUE_TEMPLATE/*` are listed in `.github/bitair/ours.txt`: on a sync conflict the fork's version wins
 automatically. The fork removes upstream's issue templates, because Issues are off.
 

@@ -2,6 +2,7 @@
 # keeps the fork's version without asking (bash glob patterns, one per line).
 readme.md
 flashing.md
+AGENTS.md
 NOTICE
 UPSTREAM_VERSION
 .github/workflows/*
