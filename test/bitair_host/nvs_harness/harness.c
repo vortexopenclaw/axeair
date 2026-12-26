@@ -442,11 +442,70 @@ static void test_patch_preset_and_values(void)
     CHECK(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY) == 550.0f);
 }
 
+// Findings FR-A1: frequency or coreVoltage set after a preset pick win, also
+// when the poll hasn't applied the pick yet.
+static void test_patch_manual_after_pick(void)
+{
+    for (int k = 0; k <= 4; k++) {
+        // The active preset is picked again, then values are set by hand.
+        unit_on("stock", 600, 1200);
+        CHECK(patch("{\"ocPreset\":\"stock\"}"));
+        drain_n(k);
+        CHECK(patch("{\"frequency\":525,\"coreVoltage\":1175}"));
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("custom", 525, 1175));
+        // Another preset: its id is stored (or still queued), never applied.
+        unit_on("custom", 500, 1175);
+        CHECK(patch("{\"ocPreset\":\"stock\"}"));
+        drain_n(k);
+        CHECK(patch("{\"frequency\":525}"));
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("custom", 525, 1175));
+        unit_on("performance", 650, 1200);
+        CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
+        drain_n(k);
+        CHECK(patch("{\"coreVoltage\":1175}"));
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("custom", 650, 1175));
+        // Overheat recovery cancels a pick the same way.
+        unit_on("custom", 610, 1210);
+        CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
+        drain_n(k);
+        CHECK(bitair_overheat_recovery());
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("custom", 525, 1175));
+    }
+    // The poll applied the pick first: the values change the preset's pair.
+    unit_on("custom", 500, 1175);
+    CHECK(patch("{\"ocPreset\":\"stock\"}"));
+    drain();
+    poll_once();
+    drain();
+    CHECK(patch("{\"frequency\":525}"));
+    CHECK(ends_on("custom", 525, 1200));
+    // A refused request and other settings leave the pick alone.
+    unit_on("custom", 500, 1175);
+    CHECK(patch("{\"ocPreset\":\"stock\"}"));
+    CHECK(!patch("{\"frequency\":900}"));
+    CHECK(patch("{\"ocChipLimitC\":60}"));
+    CHECK(ends_on("stock", 600, 1200));
+    // The last pick wins over values set before it.
+    CHECK(patch("{\"frequency\":525}"));
+    drain();
+    CHECK(patch("{\"ocPreset\":\"performance\"}"));
+    CHECK(ends_on("performance", 650, 1200));
+}
+
 int main(void)
 {
     test_set_string_default_persists();
     test_migration_schema_key();
     test_patch_preset_and_values();
+    test_patch_manual_after_pick();
     printf("nvs_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

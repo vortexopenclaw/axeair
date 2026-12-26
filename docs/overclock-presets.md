@@ -4,7 +4,8 @@ Bitair only. **Settings > Performance** offers three presets. Each sets the ASIC
 Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
 Changing them by hand switches the preset to **Custom**, and the setting then stays Custom, even when the values equal
 a preset. The one exception is the one-time update step for the two old preset pairs (see Updating from an older
-version). Selecting a preset always applies it, also when it is the preset you just changed by hand.
+version). Selecting a preset always applies it, also when it is the preset you just changed by hand. The last change
+wins: a frequency or voltage set by hand right after a preset replaces it, also before the preset took effect.
 Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |

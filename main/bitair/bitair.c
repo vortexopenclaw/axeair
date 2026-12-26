@@ -1558,7 +1558,13 @@ bool bitair_validate_patch(const cJSON *root)
 bool bitair_patch_preset(const cJSON *root)
 {
     const cJSON *i = cJSON_GetObjectItem(root, "ocPreset");
-    if (i == NULL) return false;
+    if (i == NULL) {
+        // Values set by hand win over a preset picked before them.
+        if (cJSON_GetObjectItem(root, "frequency") != NULL || cJSON_GetObjectItem(root, "coreVoltage") != NULL) {
+            bitair_preset_pick("custom");
+        }
+        return false;
+    }
     bitair_preset_pick(i->valuestring);
     // Other boards have no preset poll: there the values count.
     return s_global != NULL && s_global->DEVICE_CONFIG.bitair && bitair_preset_index(i->valuestring) >= 0;

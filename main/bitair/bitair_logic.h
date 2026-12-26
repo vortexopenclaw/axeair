@@ -443,21 +443,24 @@ void bitair_mig_marker_step(bitair_mig_step_t step, const bitair_mig_in_t *in, b
 //  id_stored: the oc_preset key exists in NVS. While it doesn't, the cached
 //    value is only the default and says nothing about the user's choice, so
 //    nothing is applied or relabelled.
-//  seen: the id handled last. A new preset id applies that preset.
+//  seen: the id handled last.
 //  settled: the last preset apply is old enough that the values must match.
 typedef struct {
     bool update_seen;     // store id as the new seen value
-    bool apply;           // apply preset *active (newly selected)
+    bool apply;           // apply preset *active (picked)
     bool to_custom;       // values no longer match the stored preset: store "custom"
     bool set_active;      // active holds the preset in effect (or BITAIR_PRESET_CUSTOM)
     int active;
 } bitair_preset_poll_t;
 //  picked: preset index from bitair_preset_pick_take(), applied even when it is
-//    the id handled last and only the values changed. Negative = none.
+//    the id handled last and only the values changed. Negative = none. Only a
+//    pick applies a preset. A stored preset id whose values don't match turns
+//    Custom, because values set after the pick win.
 void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
                                uint16_t core_voltage_mv, bool settled, int picked, bitair_preset_poll_t *out);
 // Explicit preset selection. The PATCH handler sets it whenever the body has
-// ocPreset, presets_poll takes it once. "custom" cancels a pending one.
+// ocPreset, presets_poll takes it once. "custom" cancels a pending one, and so
+// does a PATCH with frequency or coreVoltage and no ocPreset.
 void bitair_preset_pick(const char *id);
 int bitair_preset_pick_take(void);
 

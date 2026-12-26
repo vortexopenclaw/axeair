@@ -780,9 +780,15 @@ static void test_preset_poll(void)
     // Key missing: the default reads "stock", the boot step queued "custom".
     bitair_preset_poll_decide(false, "stock", "custom", 610, 1210, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && !d.update_seen && !d.set_active);
-    // Once the key is stored, a new preset id applies it.
+    // A new preset id without a pick (cancelled by a later manual value, or by
+    // overheat recovery) never applies: the values stay, as Custom.
     bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, true, BITAIR_PRESET_CUSTOM, &d);
-    CHECK(d.apply && d.active == bitair_preset_index("stock") && d.update_seen);
+    CHECK(!d.apply && d.update_seen && d.to_custom && d.active == BITAIR_PRESET_CUSTOM);
+    bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, false, BITAIR_PRESET_CUSTOM, &d);
+    CHECK(!d.apply && d.update_seen && !d.to_custom);
+    // With the pick it applies.
+    bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, true, bitair_preset_index("stock"), &d);
+    CHECK(d.apply && d.active == bitair_preset_index("stock") && !d.to_custom);
     // Same id, values still settling after the apply: wait.
     bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, false, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && !d.set_active);

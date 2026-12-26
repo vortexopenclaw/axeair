@@ -666,15 +666,9 @@ void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen,
     // A missing key reads as the default: not a choice, never applied.
     if (!id_stored || id == NULL) return;
     int idx = bitair_preset_index(id);
-    if (seen == NULL || strcmp(id, seen) != 0) {
-        out->update_seen = true;
-        if (idx >= 0) {
-            out->apply = true;
-            out->active = idx;
-            out->set_active = true;
-            return;
-        }
-    }
+    // A new id alone applies nothing: its pick was cancelled by a later manual
+    // value or by overheat recovery, or the boot step wrote it.
+    out->update_seen = seen == NULL || strcmp(id, seen) != 0;
     int match = bitair_preset_match(frequency_mhz, core_voltage_mv);
     if (idx >= 0 && match != idx) {
         // Frequency or voltage changed outside the preset (by hand, or by the
