@@ -125,7 +125,8 @@ feature, and recommended for a release that only fixes bugs.
 3. **Tests:** `sh test/bitair_host/run.sh`, `sh test/heatbit_host/run.sh`, `npm run test:ci` in
    `main/http_server/axe-os`, and `tools/check_cap_callsites.sh`. On macOS, also run
    `tools/linux_host_tests.sh` (Docker): CI builds the host tests with gcc and glibc, which reject code that
-   clang on macOS accepts. `tools/pre-push` runs it and the privacy check before every push to this repository.
+   clang on macOS accepts. `tools/pre-push` runs it and the privacy check on the pushed commits before every push
+   to this repository.
    Install it with `cp tools/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"`.
 4. **Build:** `idf.py build` with `sdkconfig.defaults` only, and no warnings from the project's own sources.
 5. **Privacy:** `tools/privacy_check.sh`, and check that neither the repository nor the built `esp-miner.bin`

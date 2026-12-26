@@ -67,6 +67,37 @@ for r in "$(git rev-parse v1)" "$Z" 1234567890123456789012345678901234567890; do
     push "$(git rev-parse main)" "$r" >/dev/null
     ok "pre-push: host tests run, remote at $r" 1 "$(ran)"
 done
+# The host tests run on the pushed commit, in a worktree that is gone afterwards.
+repo; mkdir -p managed_components/espressif__cjson; echo c > managed_components/espressif__cjson/c.c
+cat > tools/linux_host_tests.sh <<'P'
+[ -f managed_components/espressif__cjson/c.c ] || { echo NO COMPONENTS; exit 1; }
+[ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] || { echo WRONG TREE; exit 1; }
+! grep -q STOP a.c || { kill -TERM $PPID; exit 0; }
+! grep -q BROKEN a.c || { echo HOST TESTS FAIL; exit 1; }
+echo LINUX TESTS RAN
+P
+commit tests
+for b in BROKEN STOP; do git checkout -q -b $b main; echo $b > a.c; commit $b; done
+git checkout -q main; echo wip > a.c; echo new > wip.txt
+state() { git symbolic-ref HEAD; git rev-parse HEAD; git status --porcelain; cat a.c; git worktree list; ls .git .git/worktrees 2>/dev/null; }
+before=$(state)
+ok "pre-push: broken branch that isn't checked out" 1 "$(push "$(git rev-parse BROKEN)" "$Z")"
+ok "pre-push: its own host tests failed" 1 "$(grep -c 'HOST TESTS FAIL' "$T/out")"
+ok "pre-push: checkout unchanged after a failure" "$before" "$(state)"
+ok "pre-push: stopped by a signal" 143 "$(push "$(git rev-parse STOP)" "$Z")"
+ok "pre-push: checkout unchanged after a signal" "$before" "$(state)"
+echo BROKEN > a.c
+before=$(state)
+ok "pre-push: a broken uncommitted edit isn't pushed" "0 1" "$(push "$(git rev-parse main)" "$Z") $(ran)"
+ok "pre-push: checkout unchanged after a pass" "$before" "$(state)"
+# As a real hook, in a linked worktree (git sets GIT_DIR there), two refs with one commit.
+mkdir "$T/vortexopenclaw"; git init -q --bare "$T/vortexopenclaw/axeair.git"
+cp tools/pre-push .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+git worktree add -q -b linked "$T/linked" main; cp -R managed_components "$T/linked/"
+hook() { PATH="$T/bin:$PATH" git -C "$T/linked" push "$T/vortexopenclaw/axeair.git" "$@" >"$T/out" 2>&1; echo $?; }
+ok "pre-push: git push from a linked worktree, one run per commit" "0 1" "$(hook linked main) $(ran)"
+ok "pre-push: git push of a broken branch" 1 "$(hook BROKEN)"
+ok "pre-push: no worktree left" 2 "$(git worktree list | grep -c .)"
 
 # Upstream sync: a patch upstream already has, and finishing by hand.
 repo; echo fix > a.c; commit 'our fix'; echo two > b.c; commit 'second'
