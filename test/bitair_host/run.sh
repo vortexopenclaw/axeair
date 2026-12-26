@@ -69,7 +69,7 @@ ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"
 
 # The real settings cache (main/nvs_config.c) against a fake NVS store and
 # save queue: a write of a missing key's default value must store the key.
-# patch_functions.inc holds the settings PATCH and the preset poll, cut out of
+# patch_functions.inc holds the settings PATCH, the pool delete and the preset poll, cut out of
 # their files unchanged (neither file compiles on the host as a whole).
 echo
 echo "== nvs_harness: nvs_config.c settings cache"
@@ -81,7 +81,10 @@ mkdir -p "${OUT}_inc"
     for f in str_in bitair_validate_patch bitair_patch_preset preset_apply presets_poll bitair_overheat_recovery; do
         cut_fn "$ROOT/main/bitair/bitair.c" "$f"
     done
-    cut_fn "$ROOT/main/http_server/http_server.c" check_settings_and_update
+    for f in add_string_field_default add_number_field_default add_bool_field_default update_pool_nvs load_saved_pools \
+             check_settings_and_update DELETE_system_pool; do
+        cut_fn "$ROOT/main/http_server/http_server.c" "$f"
+    done
 } > "${OUT}_inc/patch_functions.inc"
 cc -std=c11 -O1 $SAN -Wall -Wextra -Werror \
    -D_DEFAULT_SOURCE -I"$HERE/nvs_harness/stubs" -I"$ROOT/main" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \

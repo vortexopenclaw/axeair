@@ -29,7 +29,7 @@ upstream's issue templates, because Issues are off.
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
 | `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch, MQTT, reported version) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
-| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, a string write of a missing key's default value that really stores the key, and setters that don't skip a value while an older write of the same setting is still queued |
+| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, a string write of a missing key's default value that really stores the key, and setters that don't skip a value while an older write of the same setting is still queued, `nvs_config_wait_current()` |
 | `main/main.c` | update trial check right after NVS init; `bitair_fw_lineage_check()` right after the firmware fingerprint check; start the Bitair task and the Heatbit app link on Bitair boards |
 | `main/system.c`, `main/system.h` | `SYSTEM_firmware_fingerprints()`: the previous and the current firmware fingerprint, for the preset migration marker |
 | `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
@@ -37,7 +37,7 @@ upstream's issue templates, because Issues are off.
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
 | `main/thermal/*`, `main/tasks/fan_controller_task.c`, `main/display.c` | Bitair fan path, EMC2101 fan cap, ASIC diode grace time, no display |
-| `main/http_server/http_server.c`, `http_server.h` | `bitair_validate_patch()` and `bitair_patch_preset()` in PATCH `/api/system` (a preset wins over `frequency` and `coreVoltage` in the same request), register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported |
+| `main/http_server/http_server.c`, `http_server.h` | `bitair_validate_patch()` and `bitair_patch_preset()` in PATCH `/api/system` (a preset wins over `frequency` and `coreVoltage` in the same request), register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported, a saved or deleted pool is loaded once the settings cache has it |
 | `main/http_server/system_api_json.c` | add `projectName`/`updateRepo` (all boards) and the Bitair and Heatbit fields to `/api/system/info` |
 | `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |

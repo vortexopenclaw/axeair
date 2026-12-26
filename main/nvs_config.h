@@ -180,6 +180,9 @@ void nvs_config_set_float(NvsConfigKey key, float value);
 bool nvs_config_get_bool(NvsConfigKey key);
 void nvs_config_set_bool(NvsConfigKey key, bool value);
 bool nvs_config_has_key(NvsConfigKey key);
+// The setters only queue: waits until the getters return what was set for this
+// key. False if that takes longer than timeout_ms. Not from nvs_task.
+bool nvs_config_wait_current(NvsConfigKey key, uint32_t timeout_ms);
 Settings *nvs_config_get_settings(NvsConfigKey key);
 
 #endif // MAIN_NVS_CONFIG_H

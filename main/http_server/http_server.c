@@ -825,8 +825,17 @@ static void update_pool_nvs(const cJSON *pool_item, int i) {
     }
     cJSON_Delete(p_obj);
     if (old_pass) free(old_pass);
+}
 
-    SYSTEM_load_pool_from_nvs(GLOBAL_STATE, i);
+// Loads the pools in the bit mask into RAM. Their writes are only queued: wait
+// for the settings cache first (once for all of them), or the old pool comes back.
+static void load_saved_pools(uint32_t mask) {
+    if (mask != 0 && !nvs_config_wait_current(NVS_CONFIG_POOL, 2000)) {
+        ESP_LOGW(TAG, "Pool settings not stored yet: restart to use them");
+    }
+    for (int i = 0; i < MAX_POOLS; i++) {
+        if (mask & (1u << i)) SYSTEM_load_pool_from_nvs(GLOBAL_STATE, i);
+    }
 }
 
 bool check_settings_and_update(const cJSON * const root, char **redirect_url)
@@ -1012,6 +1021,7 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
         // Save pools array to NVS
         if (pools_item && cJSON_IsArray(pools_item)) {
             int size = cJSON_GetArraySize(pools_item);
+            uint32_t saved = 0;
             for (int i = 0; i < size; i++) {
                 cJSON *pool_item = cJSON_GetArrayItem(pools_item, i);
                 cJSON *id_item = cJSON_GetObjectItem(pool_item, "id");
@@ -1019,9 +1029,11 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
                     int idx = id_item->valueint;
                     if (idx >= 0 && idx < MAX_POOLS) {
                         update_pool_nvs(pool_item, idx);
+                        saved |= 1u << idx;
                     }
                 }
             }
+            load_saved_pools(saved);
         }
     }
 
@@ -1283,6 +1295,7 @@ static esp_err_t PUT_system_pool(httpd_req_t *req)
     }
 
     update_pool_nvs(root, idx);
+    load_saved_pools(1u << idx);
     cJSON_Delete(root);
 
     cJSON *resp = cJSON_CreateObject();
@@ -1325,7 +1338,7 @@ static esp_err_t DELETE_system_pool(httpd_req_t *req)
     nvs_config_set_string_indexed(NVS_CONFIG_POOL, idx, "");
 
     // Reload in global state memory
-    SYSTEM_load_pool_from_nvs(GLOBAL_STATE, idx);
+    load_saved_pools(1u << idx);
 
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "message", "Pool cleared successfully");

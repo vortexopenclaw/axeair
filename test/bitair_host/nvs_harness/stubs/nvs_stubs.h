@@ -66,6 +66,8 @@ typedef struct harness_sem *SemaphoreHandle_t;
 #define pdFALSE 0
 #define pdPASS 1
 #define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+void vTaskDelay(TickType_t ticks);
 QueueHandle_t xQueueCreate(unsigned n, unsigned item_size);
 BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait);
 BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait);

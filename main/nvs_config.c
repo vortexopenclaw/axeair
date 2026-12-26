@@ -732,6 +732,16 @@ static bool nvs_cache_is_current(NvsConfigKey key)
     return atomic_load(&nvs_pending[key]) == 0;
 }
 
+bool nvs_config_wait_current(NvsConfigKey key, uint32_t timeout_ms)
+{
+    if (!nvs_config_get_settings(key)) return false;
+    for (uint32_t waited = 0; !nvs_cache_is_current(key); waited += 10) {
+        if (waited >= timeout_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+
 static bool nvs_string_is_current(NvsConfigKey key, const char *cached, const char *value)
 {
     return nvs_cache_is_current(key) && cached && strcmp(cached, value) == 0;

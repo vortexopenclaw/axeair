@@ -254,6 +254,16 @@ static void drain_n(int n)
     g_receive_max = -1;
 }
 
+// Another task sleeps: nvs_task gets one update done, or none when the flash hangs.
+static uint32_t g_slept_ms;
+static bool g_flash_hangs;
+void vTaskDelay(TickType_t ticks)
+{
+    CHECK(ticks > 0);
+    g_slept_ms += ticks;
+    if (!g_flash_hangs) drain_n(1);
+}
+
 // A fresh boot: free the cache and load it again from the fake NVS.
 static void boot(void)
 {
@@ -443,12 +453,29 @@ static int64_t s_preset_applied_us;
 static int64_t g_now;
 #define PRESET_SETTLE_US (5LL * 1000 * 1000)
 static int64_t esp_timer_get_time(void) { return g_now; }
-// What the handler calls for hostname, display and pools (not in these tests).
+// What the handler calls for hostname and display (not in these tests).
 static void normalize_hostname(char *h, size_t n) { (void)h; (void)n; }
 static void update_mdns_hostname(const char *h, harness_global_t *g) { (void)h; (void)g; }
 static const void *get_display_config(const char *name) { return name; }
 static bool validate_pool_json(const cJSON *pool, int i) { (void)pool; (void)i; return true; }
-static void update_pool_nvs(const cJSON *pool, int i) { (void)pool; (void)i; }
+// system.c: the pool in RAM comes from the settings cache.
+static char *g_pool_ram[MAX_POOLS];
+static void SYSTEM_load_pool_from_nvs(harness_global_t *g, int i)
+{
+    (void)g;
+    free(g_pool_ram[i]);
+    g_pool_ram[i] = nvs_config_get_string_indexed(NVS_CONFIG_POOL, i);
+}
+// esp_http_server.h, for the pool delete handler.
+typedef struct { const char *uri; } httpd_req_t;
+enum { HTTPD_400_BAD_REQUEST, HTTPD_401_UNAUTHORIZED };
+static int api_common_prebuffer_len;
+static esp_err_t is_network_allowed(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t set_cors_headers(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t httpd_resp_send_500(httpd_req_t *r) { (void)r; return ESP_OK; }
+static esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t) { (void)r; (void)t; return ESP_OK; }
+static esp_err_t httpd_resp_send_err(httpd_req_t *r, int code, const char *m) { (void)r; (void)code; (void)m; return ESP_FAIL; }
+static esp_err_t HTTP_send_json(httpd_req_t *r, const cJSON *j, int *n) { (void)r; (void)j; (void)n; return ESP_OK; }
 #define strlcpy(d, s, n) snprintf(d, n, "%s", s)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -612,6 +639,50 @@ static void test_patch_manual_after_pick(void)
     CHECK(ends_on("performance", 650, 1200));
 }
 
+static bool pool_ram_has(int i, const char *text)
+{
+    return g_pool_ram[i] != NULL && strstr(g_pool_ram[i], text) != NULL;
+}
+
+// Findings N-2: a saved pool was loaded into RAM from the cache right after its
+// write was queued, so the old pool could come back.
+static void test_pool_save_loads_new_pool(void)
+{
+    unit_on("stock", 600, 1200);
+    for (int i = 0; i < MAX_POOLS; i++) SYSTEM_load_pool_from_nvs(GLOBAL_STATE, i);
+    nvs_config_set_u16(NVS_CONFIG_OC_CHIP_LIMIT, 60);   // something else is queued before it
+    CHECK(patch("{\"pools\":[{\"id\":0,\"stratumURL\":\"new.example\",\"stratumPassword\":\"secret\"},"
+                "{\"id\":7,\"stratumURL\":\"last.example\"}]}"));
+    CHECK(pool_ram_has(0, "new.example") && pool_ram_has(0, "secret"));
+    CHECK(pool_ram_has(7, "last.example"));
+    // The next save sees the stored password, not an older one.
+    CHECK(patch("{\"pools\":[{\"id\":0,\"stratumURL\":\"next.example\",\"stratumPassword\":\"*****\"}]}"));
+    CHECK(pool_ram_has(0, "next.example") && pool_ram_has(0, "secret"));
+    // Delete: the slot is empty in RAM too.
+    nvs_config_set_u16(NVS_CONFIG_PRIMARY_POOL_INDEX, 0);
+    nvs_config_set_u16(NVS_CONFIG_SECONDARY_POOL_INDEX, 1);
+    drain();
+    httpd_req_t req = {.uri = "/api/system/pools/7"};
+    CHECK(DELETE_system_pool(&req) == ESP_OK);
+    CHECK(g_pool_ram[7] != NULL && !pool_ram_has(7, "last.example"));
+    // Nothing to wait for: no delay. A PATCH without pools doesn't wait either.
+    g_slept_ms = 0;
+    CHECK(patch("{\"ocChipLimitC\":61}"));
+    CHECK(patch("{\"pools\":[]}"));
+    CHECK(g_slept_ms == 0);
+    // The flash hangs: the web server goes on after 2 s, however many pools.
+    g_flash_hangs = true;
+    CHECK(patch("{\"pools\":[{\"id\":0,\"stratumURL\":\"a.example\"},{\"id\":1,\"stratumURL\":\"b.example\"},"
+                "{\"id\":2,\"stratumURL\":\"c.example\"}]}"));
+    CHECK(g_slept_ms <= 2000);
+    g_flash_hangs = false;
+    drain();
+    for (int i = 0; i < MAX_POOLS; i++) {
+        free(g_pool_ram[i]);
+        g_pool_ram[i] = NULL;
+    }
+}
+
 int main(void)
 {
     test_set_string_default_persists();
@@ -619,6 +690,7 @@ int main(void)
     test_set_back_while_queued();
     test_patch_preset_and_values();
     test_patch_manual_after_pick();
+    test_pool_save_loads_new_pool();
     printf("nvs_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
