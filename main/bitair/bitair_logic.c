@@ -631,10 +631,28 @@ void bitair_mig_marker_step(bitair_mig_step_t step, const bitair_mig_in_t *in, b
     }
 }
 
+static _Atomic int s_preset_pick = BITAIR_PRESET_CUSTOM;
+
+void bitair_preset_pick(const char *id)
+{
+    atomic_store(&s_preset_pick, bitair_preset_index(id));
+}
+
+int bitair_preset_pick_take(void)
+{
+    return atomic_exchange(&s_preset_pick, BITAIR_PRESET_CUSTOM);
+}
+
 void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
-                               uint16_t core_voltage_mv, bool settled, bitair_preset_poll_t *out)
+                               uint16_t core_voltage_mv, bool settled, int picked, bitair_preset_poll_t *out)
 {
     memset(out, 0, sizeof(*out));
+    if (bitair_preset_get(picked) != NULL) {
+        out->apply = true;
+        out->active = picked;
+        out->set_active = true;
+        return;
+    }
     out->active = BITAIR_PRESET_CUSTOM;
     // A missing key reads as the default: not a choice, never applied.
     if (!id_stored || id == NULL) return;

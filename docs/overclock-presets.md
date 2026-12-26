@@ -4,7 +4,7 @@ Bitair only. **Settings > Performance** offers three presets. Each sets the ASIC
 Manual frequency and core voltage stay available in the regular AxeOS form below the presets, exactly as in AxeOS.
 Changing them by hand switches the preset to **Custom**, and the setting then stays Custom, even when the values equal
 a preset. The one exception is the one-time update step for the two old preset pairs (see Updating from an older
-version).
+version). Selecting a preset always applies it, also when it is the preset you just changed by hand.
 Stock is the default.
 
 | Preset | Frequency | Core voltage | Fan at least | Expected hashrate | Power in AxeOS | Input current (est.) |
@@ -166,7 +166,7 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 
 | Field | Where | Meaning |
 |---|---|---|
-| `ocPreset` | PATCH `/api/system`, info | selected preset: `stock`, `performance`, `max`, or `custom` |
+| `ocPreset` | PATCH `/api/system`, info | selected preset: `stock`, `performance`, `max`, or `custom`. A PATCH applies the preset, also over a `frequency` or `coreVoltage` in the same request |
 | `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec, or to set `frequency` and `coreVoltage` to a different pair beyond spec |
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
 | `ocPowerLimit` | PATCH, info | Power Limit (AxeOS) in W, compared with AxeOS power (measured core power plus 5 W), 15 to 30 |

@@ -640,10 +640,14 @@ static void presets_poll(int64_t now)
     bitair_preset_poll_t d;
     bitair_preset_poll_decide(stored, id, s_preset_seen, nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY),
                               nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE), now - s_preset_applied_us > PRESET_SETTLE_US,
-                              &d);
+                              bitair_preset_pick_take(), &d);
     if (d.update_seen) snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id);
     free(id);
     if (d.apply) {
+        // A picked preset may differ from the stored id (overwritten by "custom" meanwhile).
+        const char *picked_id = bitair_preset_get(d.active)->id;
+        snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", picked_id);
+        nvs_config_set_string(NVS_CONFIG_OC_PRESET, picked_id);
         preset_apply(d.active, "selected");
         return;
     }
@@ -840,6 +844,8 @@ bool bitair_overheat_recovery(void)
     }
     // The recovery point is below every preset (host tested), so the setting
     // is then Custom. A lower frequency or voltage than the point is kept.
+    // A preset selection that is still pending must not undo it.
+    bitair_preset_pick("custom");
     nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
     return true;
 }

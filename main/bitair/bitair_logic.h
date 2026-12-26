@@ -439,8 +439,14 @@ typedef struct {
     bool set_active;      // active holds the preset in effect (or BITAIR_PRESET_CUSTOM)
     int active;
 } bitair_preset_poll_t;
+//  picked: preset index from bitair_preset_pick_take(), applied even when it is
+//    the id handled last and only the values changed. Negative = none.
 void bitair_preset_poll_decide(bool id_stored, const char *id, const char *seen, float frequency_mhz,
-                               uint16_t core_voltage_mv, bool settled, bitair_preset_poll_t *out);
+                               uint16_t core_voltage_mv, bool settled, int picked, bitair_preset_poll_t *out);
+// Explicit preset selection. The PATCH handler sets it whenever the body has
+// ocPreset, presets_poll takes it once. "custom" cancels a pending one.
+void bitair_preset_pick(const char *id);
+int bitair_preset_pick_take(void);
 
 // Beyond the Heatbit chip spec: nominal core power (the preset model, f * V^2
 // from the 600 MHz / 1150 mV reference) above BITAIR_SPEC_CHIP_W, or a

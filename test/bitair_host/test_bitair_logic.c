@@ -778,31 +778,52 @@ static void test_preset_poll(void)
 {
     bitair_preset_poll_t d;
     // Key missing: the default reads "stock", the boot step queued "custom".
-    bitair_preset_poll_decide(false, "stock", "custom", 610, 1210, true, &d);
+    bitair_preset_poll_decide(false, "stock", "custom", 610, 1210, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && !d.update_seen && !d.set_active);
     // Once the key is stored, a new preset id applies it.
-    bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, true, &d);
+    bitair_preset_poll_decide(true, "stock", "custom", 610, 1210, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(d.apply && d.active == bitair_preset_index("stock") && d.update_seen);
     // Same id, values still settling after the apply: wait.
-    bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, false, &d);
+    bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, false, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && !d.set_active);
     // Settled and still different: a hand edit, now Custom.
-    bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, true, &d);
+    bitair_preset_poll_decide(true, "stock", "stock", 610, 1210, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && d.to_custom && d.set_active && d.active == BITAIR_PRESET_CUSTOM);
     // Matching values: the preset is active.
-    bitair_preset_poll_decide(true, "max", "max", 675, 1225, true, &d);
+    bitair_preset_poll_decide(true, "max", "max", 675, 1225, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && d.set_active && d.active == bitair_preset_index("max"));
     // Custom equal to a preset stays Custom (findings B-M2).
-    bitair_preset_poll_decide(true, "custom", "custom", 600, 1200, true, &d);
+    bitair_preset_poll_decide(true, "custom", "custom", 600, 1200, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.to_custom && d.set_active && d.active == BITAIR_PRESET_CUSTOM);
     // A new Custom id: seen updates, nothing applies.
-    bitair_preset_poll_decide(true, "custom", "stock", 600, 1200, true, &d);
+    bitair_preset_poll_decide(true, "custom", "stock", 600, 1200, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(d.update_seen && !d.apply && d.active == BITAIR_PRESET_CUSTOM);
-    bitair_preset_poll_decide(true, NULL, "stock", 600, 1200, true, &d);
+    bitair_preset_poll_decide(true, NULL, "stock", 600, 1200, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(!d.apply && !d.set_active);
     // The removed quiet id (an older build wrote it) never applies anything at runtime.
-    bitair_preset_poll_decide(true, "quiet", "custom", 525, 1175, true, &d);
+    bitair_preset_poll_decide(true, "quiet", "custom", 525, 1175, true, BITAIR_PRESET_CUSTOM, &d);
     CHECK(d.update_seen && !d.apply && !d.to_custom && d.active == BITAIR_PRESET_CUSTOM);
+
+    // Performance is active, 550 MHz was set by hand and Performance is picked
+    // again before the poll relabelled the setting: the pick applies it.
+    int perf = bitair_preset_index("performance");
+    bitair_preset_pick("performance");
+    bitair_preset_poll_decide(true, "performance", "performance", 550, 1200, true, bitair_preset_pick_take(), &d);
+    CHECK(d.apply && d.set_active && d.active == perf && !d.to_custom);
+    // The poll wrote "custom" just as the pick came in: the pick still wins.
+    bitair_preset_poll_decide(true, "custom", "custom", 550, 1200, true, perf, &d);
+    CHECK(d.apply && d.active == perf && !d.to_custom);
+    // The pick counts once. Without one the same values are a hand edit.
+    CHECK(bitair_preset_pick_take() == BITAIR_PRESET_CUSTOM);
+    bitair_preset_poll_decide(true, "performance", "performance", 550, 1200, true, bitair_preset_pick_take(), &d);
+    CHECK(!d.apply && d.to_custom);
+    // Custom (also from overheat recovery) cancels a pending pick, an unknown id is none.
+    bitair_preset_pick("max");
+    bitair_preset_pick("custom");
+    CHECK(bitair_preset_pick_take() < 0);
+    bitair_preset_pick("quiet");
+    bitair_preset_poll_decide(true, "custom", "custom", 550, 1200, true, bitair_preset_pick_take(), &d);
+    CHECK(!d.apply && !d.to_custom);
 }
 
 // Findings C-1: a manual pair beyond the chip spec needs the Max

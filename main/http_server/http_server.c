@@ -1004,6 +1004,10 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
             }
         }
 
+        // Bitair: a preset in the request is a new selection, even the same one
+        cJSON *preset_item = cJSON_GetObjectItem(root, "ocPreset");
+        if (preset_item) bitair_preset_pick(preset_item->valuestring);
+
         // Save pools array to NVS
         if (pools_item && cJSON_IsArray(pools_item)) {
             int size = cJSON_GetArraySize(pools_item);
