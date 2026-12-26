@@ -294,6 +294,7 @@ void bitair_ota_refresh_slots(void)
 // ---------------------------------------------------------------------------
 RTC_NOINIT_ATTR static bitair_early_rec_t s_early;
 static uint32_t s_early_boots;      // copy for the API
+static bool s_early_rolled_back;    // the guard returned to this slot on the last boot
 
 void bitair_ota_early_boot_guard(void)
 {
@@ -301,6 +302,7 @@ void bitair_ota_early_boot_guard(void)
     esp_reset_reason_t why = esp_reset_reason();
     bool crash = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT ||
                  why == ESP_RST_BROWNOUT;
+    s_early_rolled_back = bitair_early_rolled_back(&s_early, running ? running->label : NULL);
     bitair_early_action_t act = bitair_early_on_boot(&s_early, running ? running->label : NULL, crash);
     s_early_boots = act == BITAIR_EARLY_ACT_CONTINUE ? s_early.boots : 0;
     if (act != BITAIR_EARLY_ACT_ROLLBACK) return;
@@ -308,17 +310,19 @@ void bitair_ota_early_boot_guard(void)
     // holds a build of this firmware, otherwise keep running (never brick).
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, s_early.prev);
     esp_app_desc_t d;
-    bitair_early_disarm(&s_early);
     if (p == NULL || p == running || esp_ota_get_partition_description(p, &d) != ESP_OK ||
         strcmp(d.project_name, BITAIR_OUR_PROJECT) != 0) {
+        bitair_early_disarm(&s_early);
         ESP_EARLY_LOGE(TAG, "Early trial: previous slot unusable, staying");
         return;
     }
     if (set_boot_locked(p) == ESP_OK) {
         ESP_EARLY_LOGE(TAG, "Early trial: %d resets before the update was confirmed, booting %s again",
                        BITAIR_EARLY_MAX_RESETS, p->label);
+        // The record stays (not armed): it tells the previous slot why.
         esp_restart();
     }
+    bitair_early_disarm(&s_early);
 }
 
 static void early_disarm(void)
@@ -412,12 +416,14 @@ void bitair_ota_boot_check(void)
         return;
     }
     const esp_partition_t *running = esp_ota_get_running_partition();
+    // The guard counted the crashes, also the ones before NVS was up.
+    if (s_early_rolled_back) r.crashes = BITAIR_EARLY_MAX_RESETS;
     bitair_trial_action_t act = bitair_trial_on_boot(&r, running ? running->label : "", crash_reset());
     switch (act) {
         case BITAIR_TRIAL_ACT_NONE:
             break;
         case BITAIR_TRIAL_ACT_SAVE:
-            ESP_LOGW(TAG, "Update to %s did not boot (running %s); trial closed", r.version, running ? running->label : "?");
+            ESP_LOGW(TAG, "Update to %s: %s, running %s; trial closed", r.version, r.reason, running ? running->label : "?");
             trial_save(&r);
             break;
         case BITAIR_TRIAL_ACT_CONTINUE:

@@ -5,6 +5,7 @@
 // the trial record, the early-boot guard), so the tests prove that
 // POST /api/system/OTA?storeStockCopy=1 never makes the unit boot the Heatbit
 // image it stores.
+#include <setjmp.h>
 #include <stdarg.h>
 #include "ota_stubs.h"
 #include "bitair_ota.c"   // statics (trial, early guard) are visible to the tests
@@ -167,7 +168,12 @@ int64_t esp_timer_get_time(void) { return 1000000; }
 static esp_reset_reason_t g_reset = ESP_RST_POWERON;
 esp_reset_reason_t esp_reset_reason(void) { return g_reset; }
 static int g_restarts;
-void esp_restart(void) { g_restarts++; }
+static jmp_buf *g_restart_jmp;   // set: esp_restart doesn't return, like on the device
+void esp_restart(void)
+{
+    g_restarts++;
+    if (g_restart_jmp != NULL) longjmp(*g_restart_jmp, 1);
+}
 void *heap_caps_calloc(size_t n, size_t size, uint32_t caps) { (void)caps; return calloc(n, size); }
 
 // ---------------------------------------------------------------------------
@@ -853,6 +859,76 @@ static void test_other_modes_unchanged(void)
     CHECK(g_set_boot == 1 && g_boot == &P_OTA0 && g_restarts == 1 && bitair_early_armed(&s_early));
 }
 
+// A restart: RAM is lost, RTC memory (s_early) and NVS stay, and the slot that
+// otadata selects boots. nvs_up: the build gets past NVS init. Follows the
+// restart that a rollback makes.
+static void reboot_unit(esp_reset_reason_t why, bool nvs_up)
+{
+    static jmp_buf jb;
+    for (volatile int i = 0; i < 4; i++) {
+        g_running = g_boot;
+        g_reset = why;
+        s_trial_active = false;
+        memset(&s_trial, 0, sizeof(s_trial));
+        memset(&s_trial_rt, 0, sizeof(s_trial_rt));
+        memset(&G, 0, sizeof(G));
+        verify_cache_drop();
+        if (setjmp(jb) == 0) {
+            g_restart_jmp = &jb;
+            bitair_ota_early_boot_guard();
+            if (nvs_up) bitair_ota_boot_check();
+            g_restart_jmp = NULL;
+            return;
+        }
+        g_restart_jmp = NULL;
+        why = ESP_RST_SW;
+        nvs_up = true;          // back on the previous build
+    }
+    CHECK(!"no restart loop");
+}
+
+static void install_new(void)
+{
+    httpd_req_t r;
+    unit_reset();
+    CHECK(upload(&r, &AIR_NEW, NULL, AIR_NEW.hex) == ESP_OK);
+    CHECK(g_boot == &P_OTA0);
+}
+
+// Findings OTA-1: the early guard and the NVS trial chained over reboots.
+static void test_crash_rollback_reason(void)
+{
+    // Three panics after NVS is up, RTC memory intact.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    CHECK(g_running == &P_OTA0 && s_trial_active);
+    for (int i = 0; i < 3; i++) reboot_unit(ESP_RST_PANIC, true);
+    CHECK(g_running == &P_OTA1);
+    CHECK(s_trial.state == BITAIR_TRIAL_ROLLED_BACK && strcmp(s_trial.reason, "crashes") == 0 && s_trial.crashes == 3);
+    reboot_unit(ESP_RST_SW, true);                  // stays closed
+    CHECK(g_running == &P_OTA1 && s_trial.state == BITAIR_TRIAL_ROLLED_BACK && !bitair_early_armed(&s_early));
+    // Three panics before NVS is up: only the RTC record knows.
+    install_new();
+    reboot_unit(ESP_RST_SW, false);
+    for (int i = 0; i < 3; i++) reboot_unit(ESP_RST_PANIC, false);
+    CHECK(g_running == &P_OTA1);
+    CHECK(s_trial.state == BITAIR_TRIAL_ROLLED_BACK && strcmp(s_trial.reason, "crashes") == 0 && s_trial.crashes == 3);
+    // RTC memory lost after every crash: the NVS trial rolls back itself.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    for (int i = 0; i < 3; i++) {
+        memset(&s_early, 0xa5, sizeof(s_early));
+        reboot_unit(ESP_RST_PANIC, true);
+    }
+    CHECK(g_running == &P_OTA1);
+    CHECK(s_trial.state == BITAIR_TRIAL_ROLLED_BACK && strcmp(s_trial.reason, "crashes") == 0);
+    // The bootloader never ran the new image: still "not booted".
+    install_new();
+    g_boot = &P_OTA1;
+    reboot_unit(ESP_RST_SW, true);
+    CHECK(s_trial.state == BITAIR_TRIAL_NOT_BOOTED && strcmp(s_trial.reason, "not-booted") == 0 && s_trial.crashes == 0);
+}
+
 static void test_logic(void)
 {
     bitair_upload_mode_t m;
@@ -912,6 +988,7 @@ int main(void)
     test_store_slot_policy();
     test_store_during_slot_refresh();
     test_other_modes_unchanged();
+    test_crash_rollback_reason();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -212,6 +212,8 @@ runs a **software trial** after every update:
   Wi-Fi or the web server drops after the 30 minutes and before the commit, it returns at that moment.
 - The 30 minutes count from each boot (uptime). A restart during the trial that isn't a crash starts them again.
 - If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
+- After a rollback for crashes the previous version closes the record as `rolled-back` with the reason `crashes`, also
+  when the early boot guard below did the switch.
 - The previous slot must still hold an AxeAir build. Otherwise the trial is closed and the new version keeps running.
 - **Early boot guard.** The steps above need NVS, so a build that crashes or hangs (watchdog) before NVS is up would
   loop forever. The upload therefore also arms a small record in RTC memory, which survives software and crash

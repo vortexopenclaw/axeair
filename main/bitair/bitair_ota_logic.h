@@ -233,6 +233,10 @@ void bitair_early_arm(bitair_early_rec_t *r, const char *prev, const char *next)
 void bitair_early_disarm(bitair_early_rec_t *r);
 // Valid magic, checksum and an armed trial.
 bool bitair_early_armed(const bitair_early_rec_t *r);
+// The record that bitair_early_on_boot leaves on ROLLBACK, seen from the
+// previous slot: the guard brought the unit back here on the last boot. Check
+// it before bitair_early_on_boot, which clears it.
+bool bitair_early_rolled_back(const bitair_early_rec_t *r, const char *running);
 // Called once per boot, first thing. crash_reset: panic, watchdog or brownout
 // (a software restart from the API doesn't count). Updates the record.
 bitair_early_action_t bitair_early_on_boot(bitair_early_rec_t *r, const char *running, bool crash_reset);

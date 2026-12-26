@@ -222,6 +222,13 @@ bitair_trial_action_t bitair_trial_on_boot(bitair_trial_rec_t *r, const char *ru
     if (r == NULL || r->state != BITAIR_TRIAL_PENDING || running == NULL) return BITAIR_TRIAL_ACT_NONE;
     r->next[sizeof(r->next) - 1] = '\0';
     if (strcmp(running, r->next) != 0) {
+        if (r->crashes > 0 && strcmp(running, r->prev) == 0) {
+            // The new image ran and crashed, and the early-boot guard already
+            // went back to the previous slot. It can't write this record.
+            r->state = BITAIR_TRIAL_ROLLED_BACK;
+            set_reason(r, "crashes");
+            return BITAIR_TRIAL_ACT_SAVE;
+        }
         // The bootloader did not run the new image (invalid image, or the
         // slot was switched by hand). Nothing to roll back.
         r->state = BITAIR_TRIAL_NOT_BOOTED;
@@ -299,6 +306,13 @@ bool bitair_early_armed(const bitair_early_rec_t *r)
     return r != NULL && r->magic == BITAIR_EARLY_MAGIC && r->armed == 1 && r->check == bitair_early_check(r) &&
            memchr(r->prev, 0, sizeof(r->prev)) != NULL && memchr(r->next, 0, sizeof(r->next)) != NULL &&
            r->prev[0] != '\0' && r->next[0] != '\0';
+}
+
+bool bitair_early_rolled_back(const bitair_early_rec_t *r, const char *running)
+{
+    return r != NULL && running != NULL && r->magic == BITAIR_EARLY_MAGIC && r->armed == 0 &&
+           r->boots >= BITAIR_EARLY_MAX_RESETS && r->check == bitair_early_check(r) &&
+           strncmp(r->prev, running, sizeof(r->prev)) == 0;
 }
 
 bitair_early_action_t bitair_early_on_boot(bitair_early_rec_t *r, const char *running, bool crash_reset)

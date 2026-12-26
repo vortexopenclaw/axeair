@@ -922,6 +922,12 @@ static void test_trial(void)
     strcpy(r2.next, "ota_1");
     CHECK(bitair_trial_on_boot(&r2, "ota_0", false) == BITAIR_TRIAL_ACT_SAVE && r2.state == BITAIR_TRIAL_NOT_BOOTED);
     CHECK(bitair_trial_on_boot(NULL, "ota_0", false) == BITAIR_TRIAL_ACT_NONE);
+    // It ran and crashed, and the early guard went back (findings OTA-1).
+    bitair_trial_rec_t r3 = {.state = BITAIR_TRIAL_PENDING, .crashes = 2};
+    strcpy(r3.prev, "ota_0");
+    strcpy(r3.next, "ota_1");
+    CHECK(bitair_trial_on_boot(&r3, "ota_0", false) == BITAIR_TRIAL_ACT_SAVE && r3.state == BITAIR_TRIAL_ROLLED_BACK);
+    CHECK(strcmp(r3.reason, "crashes") == 0);
 
     // Healthy for 10 min -> commit.
     bitair_trial_rt_t rt = {0};
@@ -1088,8 +1094,10 @@ static void test_early_guard(void)
     CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_CONTINUE && r.boots == 2);
     CHECK(bitair_early_on_boot(&r, "ota_0", true) == BITAIR_EARLY_ACT_ROLLBACK);
     CHECK(!bitair_early_armed(&r));
-    // The previous slot boots next: nothing armed any more.
+    // The previous slot boots next: it sees the rollback once, nothing armed any more.
+    CHECK(bitair_early_rolled_back(&r, "ota_1") && !bitair_early_rolled_back(&r, "ota_0") && !bitair_early_rolled_back(&r, NULL));
     CHECK(bitair_early_on_boot(&r, "ota_1", true) == BITAIR_EARLY_ACT_NONE);
+    CHECK(!bitair_early_rolled_back(&r, "ota_1") && !bitair_early_rolled_back(NULL, "ota_1"));
     // Bootloader ran another slot: disarm.
     bitair_early_arm(&r, "ota_1", "ota_0");
     CHECK(bitair_early_on_boot(&r, "ota_1", false) == BITAIR_EARLY_ACT_DISARM && !bitair_early_armed(&r));
