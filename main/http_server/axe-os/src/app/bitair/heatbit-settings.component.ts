@@ -102,7 +102,13 @@ export function otaLike(v: string): boolean {
   `,
 })
 export class HeatbitSettingsComponent implements OnInit, OnDestroy {
-  @Input() info!: BitairInfo;
+  @Input() set info(v: BitairInfo) {
+    if ((v?.uptimeSeconds ?? 0) < (this._info?.uptimeSeconds ?? 0)) this.rebooted = true;
+    this._info = v;
+    if (this.rebooted) this.reloadAfterReboot();
+    this.updateLock();
+  }
+  get info(): BitairInfo { return this._info; }
   @Input() uri = '';
 
   public open = false;
@@ -110,6 +116,10 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
   public endpoints?: HeatbitEndpoints;
   public detecting = false;
   private detectSub?: Subscription;
+  private _info!: BitairInfo;
+  private loadedUptime = 0;     // uptime when the endpoints were read
+  private rebooted = false;     // the unit restarted, endpoints not read again yet
+  private rebootSub?: Subscription;
 
   // Polling for the result of a detect request.
   public static readonly DETECT_POLL_MS = 1000;
@@ -154,15 +164,19 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
 
   // Minutes left to change the endpoints (0 when closed or not reported).
   get editableMin(): number {
+    return Math.ceil((this.editableS ?? 0) / 60);
+  }
+
+  // Seconds left, counted down with the unit's uptime since the last read.
+  private get editableS(): number | undefined {
     const s = this.endpoints?.heatbitEndpointsEditableS;
-    return s === undefined ? 0 : Math.ceil(s / 60);
+    if (s === undefined) return undefined;
+    return Math.max(0, s - Math.max(0, (this.info?.uptimeSeconds ?? 0) - this.loadedUptime));
   }
 
   // Older firmware doesn't report the lock fields: no limit there.
   get endpointsEditable(): boolean {
-    const e = this.endpoints;
-    if (!e) return true;
-    return e.heatbitEndpointsEditableS === undefined || e.heatbitEndpointsEditableS > 0;
+    return this.editableS === undefined || this.editableS > 0;
   }
 
   private static readonly ENDPOINT_KEYS = [
@@ -171,10 +185,53 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
   ];
 
   ngOnInit(): void {
+    this.load(true);
+  }
+
+  private load(fill: boolean): void {
     this.api.heatbitEndpoints(this.uri).subscribe({
-      next: e => { this.endpoints = e; this.buildForm(e); },
+      next: e => this.show(e, fill),
       error: () => this.toastr.error('Could not load the Heatbit app link settings'),
     });
+  }
+
+  // Unplugging the unit opens the edit window. Tried again with the next live
+  // data if the unit isn't ready yet.
+  private reloadAfterReboot(): void {
+    if (this.rebootSub && !this.rebootSub.closed) return;
+    this.rebootSub = this.api.heatbitEndpoints(this.uri).subscribe({
+      next: e => { this.rebooted = false; this.show(e, true); },
+      error: () => {},
+    });
+  }
+
+  private show(e: HeatbitEndpoints, fill: boolean): void {
+    this.endpoints = e;
+    this.loadedUptime = this.info?.uptimeSeconds ?? 0;
+    if (!this.form) this.buildForm(e);
+    else if (fill) this.fillEndpoints(e);
+    this.updateLock();
+  }
+
+  // Fields with unsaved edits keep them.
+  private fillEndpoints(e: Partial<HeatbitEndpoints>): void {
+    for (const k of HeatbitSettingsComponent.ENDPOINT_KEYS) {
+      const c = this.form?.get(k);
+      const v = e[k as keyof HeatbitEndpoints];
+      if (c?.pristine) c.reset(k === 'heatbitMqttPort' ? v || null : v);
+    }
+  }
+
+  // Outside the window the device refuses changes: show the values read-only.
+  private updateLock(): void {
+    const editable = this.endpointsEditable;
+    for (const k of HeatbitSettingsComponent.ENDPOINT_KEYS) {
+      const c = this.form?.get(k);
+      if (c && c.enabled !== editable) {
+        if (editable) c.enable();
+        else c.disable();
+      }
+    }
   }
 
   private noOta = (c: { value: string }) => (otaLike(String(c.value ?? '')) ? { ota: true } : null);
@@ -194,14 +251,11 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
       heatbitMqtt: [this.info?.heatbitMqtt !== 0],
       heatbitPoolSync: [this.info?.heatbitPoolSync !== 0],
     });
-    if (!this.endpointsEditable) {
-      // The device refuses changes now: show the values read-only.
-      for (const k of HeatbitSettingsComponent.ENDPOINT_KEYS) this.form.get(k)?.disable();
-    }
   }
 
   ngOnDestroy(): void {
     this.detectSub?.unsubscribe();
+    this.rebootSub?.unsubscribe();
   }
 
   // Asks the unit to find the endpoints in its stock firmware again, then
@@ -220,8 +274,7 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
         ).subscribe({
           next: e => {
             this.detecting = false;
-            this.endpoints = e;
-            this.buildForm(e);
+            this.show(e, true);
             if (e.heatbitDetectState === 'saved' || e.heatbitDetectState === 'kept') {
               this.toastr.success('Heatbit endpoints found in the stock firmware');
             } else {
@@ -249,13 +302,17 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
       heatbitLink: 0, heatbitApiUrl: '', heatbitMetricsPath: '', heatbitPoolConfigPath: '', heatbitWsUrl: '',
       heatbitMqttHost: '', heatbitMqttPort: 0, heatbitMqttTelemetryTopic: '', heatbitMqttCommandsTopic: '',
     };
-    this.send(body, 'Heatbit endpoints cleared');
+    this.send(body, 'Heatbit endpoints cleared', () => {
+      for (const k of HeatbitSettingsComponent.ENDPOINT_KEYS) this.form?.get(k)?.markAsPristine();
+      this.fillEndpoints(body);
+    });
   }
 
   save(): void {
     if (!this.form || this.form.invalid) return;
-    const v = this.form.getRawValue();
-    const body: Record<string, unknown> = {
+    const form = this.form;
+    const v = form.getRawValue();
+    const body: Record<string, unknown> = this.endpointsEditable ? {
       heatbitApiUrl: (v.heatbitApiUrl ?? '').trim(),
       heatbitMetricsPath: (v.heatbitMetricsPath ?? '').trim(),
       heatbitPoolConfigPath: (v.heatbitPoolConfigPath ?? '').trim(),
@@ -264,18 +321,27 @@ export class HeatbitSettingsComponent implements OnInit, OnDestroy {
       heatbitMqttPort: Number(v.heatbitMqttPort) || 0,
       heatbitMqttTelemetryTopic: (v.heatbitMqttTelemetryTopic ?? '').trim(),
       heatbitMqttCommandsTopic: (v.heatbitMqttCommandsTopic ?? '').trim(),
-      heatbitReportedVersion: (v.heatbitReportedVersion ?? '').trim(),
-      heatbitMqtt: v.heatbitMqtt ? 1 : 0,
-      heatbitPoolSync: v.heatbitPoolSync ? 1 : 0,
-    };
-    this.send(body, 'Heatbit app link settings saved');
+    } : {};
+    // The form can be older than the unit's settings, so send these only when
+    // they were changed here. Otherwise a save could turn a switch back on.
+    if (form.get('heatbitReportedVersion')?.dirty) body['heatbitReportedVersion'] = (v.heatbitReportedVersion ?? '').trim();
+    if (form.get('heatbitMqtt')?.dirty) body['heatbitMqtt'] = v.heatbitMqtt ? 1 : 0;
+    if (form.get('heatbitPoolSync')?.dirty) body['heatbitPoolSync'] = v.heatbitPoolSync ? 1 : 0;
+    const sent = Object.keys(form.controls).filter(k => form.get(k)?.enabled);
+    this.send(body, 'Heatbit app link settings saved', () => {
+      // Keep the saved values: the unit can still report the old ones for a moment.
+      for (const k of sent) {
+        if (form.get(k)?.value === v[k]) form.get(k)?.markAsPristine();
+      }
+    });
   }
 
-  private send(body: Record<string, unknown>, ok: string): void {
+  private send(body: Record<string, unknown>, ok: string, saved: () => void): void {
     this.api.update(body, this.uri).subscribe({
       next: () => {
         this.toastr.success(ok);
-        this.ngOnInit();
+        saved();
+        this.load(false);
       },
       error: (err: HttpErrorResponse) =>
         this.toastr.error(`Could not save (${err.status || 'no response'}). The device refuses malformed or firmware-update addresses.`),

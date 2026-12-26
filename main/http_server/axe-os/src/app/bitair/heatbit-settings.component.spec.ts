@@ -28,7 +28,7 @@ describe('HeatbitSettingsComponent', () => {
     beforeEach(() => {
       TestBed.configureTestingModule({
         imports: [HeatbitSettingsComponent],
-        providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()],
+        providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations()],
       });
       fixture = TestBed.createComponent(HeatbitSettingsComponent);
       fixture.componentInstance.info = { boardVersion: 'bitair', heatbitLink: 0, heatbitMqtt: 1, heatbitPoolSync: 1 } as any;
@@ -93,7 +93,7 @@ describe('HeatbitSettingsComponent', () => {
         providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations()],
       });
       fixture = TestBed.createComponent(HeatbitSettingsComponent);
-      fixture.componentInstance.info = { boardVersion: 'bitair', heatbitLink: 1, heatbitMqtt: 1, heatbitPoolSync: 1 } as any;
+      fixture.componentInstance.info = { boardVersion: 'bitair', heatbitLink: 1, heatbitMqtt: 1, heatbitPoolSync: 1, uptimeSeconds: 310 } as any;
       http = TestBed.inject(HttpTestingController);
       fixture.detectChanges();
       http.expectOne('/api/bitair/heatbit').flush({ ...base, ...extra });
@@ -164,6 +164,134 @@ describe('HeatbitSettingsComponent', () => {
       expect(c.endpointsEditable).toBeTrue();
       expect(c.editableMin).toBe(5);
       expect(c.form!.get('heatbitApiUrl')!.disabled).toBeFalse();
+    });
+
+    const click = (id: string) => (fixture.nativeElement.querySelector('#' + id) as HTMLInputElement).click();
+    const patch = () => http.expectOne(r => r.method === 'PATCH' && r.url === '/api/system');
+    // What the unit reports right after a save can still be the old values.
+    const flushStale = () => http.match('/api/bitair/heatbit').forEach(r => r.flush({ ...base, heatbitEndpointsEditableS: 290 }));
+
+    it('never turns MQTT telemetry or pool sync back on with a second save', () => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      click('heatbitMqtt');
+      c.save();
+      let req = patch();
+      expect(req.request.body.heatbitMqtt).toBe(0);
+      req.flush(null);
+      flushStale();
+      c.info = { ...c.info };
+      fixture.detectChanges();
+      expect(c.form!.value.heatbitMqtt).toBeFalse();
+      expect(c.form!.pristine).toBeTrue();
+
+      click('heatbitPoolSync');
+      c.save();
+      req = patch();
+      expect(req.request.body.heatbitPoolSync).toBe(0);
+      expect(req.request.body.heatbitMqtt).not.toBe(1);
+      req.flush(null);
+      flushStale();
+
+      c.form!.get('heatbitMetricsPath')!.setValue('/v2/m/');
+      c.form!.get('heatbitMetricsPath')!.markAsDirty();
+      c.save();
+      req = patch();
+      expect(req.request.body.heatbitMetricsPath).toBe('/v2/m/');
+      expect(req.request.body.heatbitMqtt).not.toBe(1);
+      expect(req.request.body.heatbitPoolSync).not.toBe(1);
+      req.flush(null);
+      flushStale();
+      expect(c.form!.value.heatbitMetricsPath).toBe('/v2/m/');
+    });
+
+    it('sends the switches only when they were changed here', () => {
+      // The page can open before live data shows that MQTT telemetry was turned off.
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      c.form!.get('heatbitReportedVersion')!.setValue('1.2.3');
+      c.form!.get('heatbitReportedVersion')!.markAsDirty();
+      c.save();
+      const req = patch();
+      expect(req.request.body.heatbitReportedVersion).toBe('1.2.3');
+      expect('heatbitMqtt' in req.request.body).toBeFalse();
+      expect('heatbitPoolSync' in req.request.body).toBeFalse();
+      req.flush(null);
+      flushStale();
+    });
+
+    it('keeps a change made while a save is running', () => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      click('heatbitMqtt');
+      c.save();
+      click('heatbitPoolSync');
+      patch().flush(null);
+      flushStale();
+      expect(c.form!.value.heatbitPoolSync).toBeFalse();
+      expect(c.form!.dirty).toBeTrue();
+      c.save();
+      const req = patch();
+      expect(req.request.body.heatbitPoolSync).toBe(0);
+      req.flush(null);
+      flushStale();
+    });
+
+    it('keeps unsaved changes when the endpoints are found again', fakeAsync(() => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      click('heatbitMqtt');
+      c.detect();
+      http.expectOne('/api/bitair/heatbit/detect').flush({ message: 'ok' });
+      tick(HeatbitSettingsComponent.DETECT_POLL_MS);
+      http.expectOne('/api/bitair/heatbit').flush({
+        ...base, heatbitMetricsPath: '/found/', heatbitEndpointsEditableS: 290, heatbitDetectState: 'saved',
+      });
+      expect(c.form!.value.heatbitMetricsPath).toBe('/found/');
+      expect(c.form!.value.heatbitMqtt).toBeFalse();
+      expect(c.form!.dirty).toBeTrue();
+    }));
+
+    it('shows cleared endpoints as empty after Clear all', () => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      spyOn(window, 'confirm').and.returnValue(true);
+      c.clear();
+      patch().flush(null);
+      flushStale();
+      expect(c.form!.value.heatbitApiUrl).toBe('');
+      expect(c.form!.pristine).toBeTrue();
+    });
+
+    it('opens the endpoints after the unit was plugged in again', () => {
+      const c = load({ heatbitEndpointsEditableS: 0 });
+      c.info = { ...c.info, uptimeSeconds: 5000 };
+      expect(c.form!.get('heatbitApiUrl')!.disabled).toBeTrue();
+      click('heatbitMqtt');
+      c.info = { ...c.info, uptimeSeconds: 8 };
+      http.expectOne('/api/bitair/heatbit').flush(null, { status: 503, statusText: 'Starting' });
+      c.info = { ...c.info, uptimeSeconds: 9 };
+      http.expectOne('/api/bitair/heatbit').flush({ ...base, heatbitEndpointsEditableS: 591 });
+      fixture.detectChanges();
+      expect(c.form!.get('heatbitApiUrl')!.disabled).toBeFalse();
+      expect(c.form!.value.heatbitMqtt).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="heatbit-endpoint-lock"]').textContent).toContain('about 10 more min');
+      c.info = { ...c.info, uptimeSeconds: 10 };
+      http.expectNone('/api/bitair/heatbit');
+    });
+
+    it('counts the edit window down and locks the endpoints at the end', () => {
+      const c = load({ heatbitEndpointsEditableS: 290 });
+      c.info = { ...c.info, uptimeSeconds: 480 };
+      expect(c.editableMin).toBe(2);
+      c.form!.get('heatbitApiUrl')!.setValue('https://late.example.invalid');
+      c.form!.get('heatbitApiUrl')!.markAsDirty();
+      c.info = { ...c.info, uptimeSeconds: 600 };
+      fixture.detectChanges();
+      expect(c.form!.get('heatbitApiUrl')!.disabled).toBeTrue();
+      expect(fixture.nativeElement.querySelector('[data-testid="heatbit-endpoint-lock"]').textContent).toContain('unplug the unit');
+      // Other settings can still be saved without the refused address.
+      click('heatbitMqtt');
+      c.save();
+      const req = patch();
+      expect(req.request.body).toEqual({ heatbitMqtt: 0 });
+      req.flush(null);
+      http.match('/api/bitair/heatbit').forEach(r => r.flush({ ...base, heatbitEndpointsEditableS: 0 }));
     });
   });
 });
