@@ -78,7 +78,7 @@ cut_fn() {   # cut_fn <file> <function>: its definition, up to the closing brace
 }
 mkdir -p "${OUT}_inc"
 {
-    for f in str_in bitair_validate_patch bitair_patch_preset preset_apply presets_poll bitair_overheat_recovery; do
+    for f in str_in bitair_validate_patch preset_store bitair_patch_preset preset_apply presets_poll bitair_overheat_recovery; do
         cut_fn "$ROOT/main/bitair/bitair.c" "$f"
     done
     for f in add_string_field_default add_number_field_default add_bool_field_default update_pool_nvs load_saved_pools \

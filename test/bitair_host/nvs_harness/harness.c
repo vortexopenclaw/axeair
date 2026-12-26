@@ -537,7 +537,7 @@ static bool ends_on(const char *id, float mhz, uint16_t mv)
 // request, wherever the poll comes in while the save queue is worked off.
 static void test_patch_preset_and_values(void)
 {
-    for (int k = 0; k <= 4; k++) {
+    for (int k = 0; k <= 6; k++) {
         unit_on("performance", 650, 1200);
         CHECK(patch("{\"ocPreset\":\"performance\",\"frequency\":550}"));
         drain_n(k);
@@ -570,6 +570,63 @@ static void test_patch_preset_and_values(void)
     CHECK(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY) == 550.0f);
 }
 
+// A restart: the next boot keeps the preset, or makes the setting Custom.
+static bool boots_as(const char *id, float mhz, uint16_t mv)
+{
+    drain();
+    boot();
+    char *have = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
+    float f = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    uint16_t v = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    int idx = BITAIR_PRESET_CUSTOM;
+    bitair_preset_boot_t act = bitair_preset_boot_resolve(have, true, BITAIR_PRESET_MIGRATION_SCHEMA, f, v, &idx);
+    bool ok = strcmp(have, id) == 0 && act == BITAIR_PRESET_BOOT_KEEP && fabsf(f - mhz) < 0.5f && v == mv;
+    if (!ok) printf("boots on %s %.0f/%u (action %d), expected %s %.0f/%u\n", have, f, v, act, id, mhz, mv);
+    free(have);
+    return ok;
+}
+
+// Findings FA-1: a restart before the next poll kept the preset's name with
+// the old values, and the boot made that Custom.
+static void test_patch_preset_then_restart(void)
+{
+    unit_on("stock", 600, 1200);
+    CHECK(patch("{\"ocPreset\":\"performance\",\"frequency\":650,\"coreVoltage\":1200}"));
+    CHECK(boots_as("performance", 650, 1200));
+    unit_on("stock", 600, 1200);
+    CHECK(patch("{\"ocPreset\":\"performance\",\"frequency\":500}"));   // the preset's pair, not the body's
+    CHECK(boots_as("performance", 650, 1200));
+    unit_on("custom", 500, 1150);
+    CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));       // the web UI sends no values
+    CHECK(boots_as("max", 675, 1225));
+    // A refused preset stores nothing.
+    unit_on("stock", 600, 1200);
+    CHECK(!patch("{\"ocPreset\":\"max\"}"));
+    CHECK(boots_as("stock", 600, 1200));
+    // The pair a single value is checked with is the preset's, also while that
+    // is still queued: 675 MHz at 1250 mV is beyond spec, 500 MHz isn't.
+    unit_on("custom", 500, 1200);
+    CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
+    CHECK(!patch("{\"coreVoltage\":1250}"));
+    CHECK(ends_on("max", 675, 1225));
+    // The same when that write hangs: refused, not checked against the old pair.
+    unit_on("custom", 500, 1200);
+    CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
+    g_flash_hangs = true;
+    CHECK(!patch("{\"coreVoltage\":1250}"));
+    g_flash_hangs = false;
+    drain();
+    // Overheat recovery wins over a preset selected during the cool-down,
+    // wherever the queue is, also from a setting below the recovery point.
+    for (int k = 0; k <= 4; k++) {
+        unit_on("custom", 500, 1150);
+        CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
+        drain_n(k);
+        CHECK(bitair_overheat_recovery());
+        CHECK(ends_on("custom", 525, 1175));
+    }
+}
+
 // Findings FR-A1: frequency or coreVoltage set after a preset pick win, also
 // when the poll hasn't applied the pick yet.
 static void test_patch_manual_after_pick(void)
@@ -583,21 +640,22 @@ static void test_patch_manual_after_pick(void)
         drain_n(k);
         poll_once();
         CHECK(ends_on("custom", 525, 1175));
-        // Another preset: its id is stored (or still queued), never applied.
+        // Another preset, not applied by the poll yet: its pair is stored with
+        // the pick, and one value set by hand changes that pair.
         unit_on("custom", 500, 1175);
         CHECK(patch("{\"ocPreset\":\"stock\"}"));
         drain_n(k);
         CHECK(patch("{\"frequency\":525}"));
         drain_n(k);
         poll_once();
-        CHECK(ends_on("custom", 525, 1175));
+        CHECK(ends_on("custom", 525, 1200));
         unit_on("performance", 650, 1200);
         CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
         drain_n(k);
         CHECK(patch("{\"coreVoltage\":1175}"));
         drain_n(k);
         poll_once();
-        CHECK(ends_on("custom", 650, 1175));
+        CHECK(ends_on("custom", 675, 1175));
         // Overheat recovery cancels a pick the same way.
         unit_on("custom", 610, 1210);
         CHECK(patch("{\"ocPreset\":\"max\",\"ocBeyondSpecAck\":1}"));
@@ -689,6 +747,7 @@ int main(void)
     test_migration_schema_key();
     test_set_back_while_queued();
     test_patch_preset_and_values();
+    test_patch_preset_then_restart();
     test_patch_manual_after_pick();
     test_pool_save_loads_new_pool();
     printf("nvs_harness: %d checks, %d failures\n", checks, failures);

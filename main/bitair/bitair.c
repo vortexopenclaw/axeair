@@ -500,12 +500,9 @@ static void preset_schema_write(const bitair_mig_out_t *o)
     if (o->write_schema) nvs_config_set_u16(NVS_CONFIG_OC_PRESET_SCHEMA, o->schema);
 }
 
-static void preset_apply(int idx, const char *why)
+// Queues the preset's frequency and voltage.
+static void preset_store(const bitair_preset_t *p)
 {
-    const bitair_preset_t *p = bitair_preset_get(idx);
-    if (p == NULL) return;
-    ESP_LOGW(TAG, "Overclock preset %s: %u MHz, %u mV, fan at least %s (%s)", p->label, p->frequency_mhz,
-             p->core_voltage_mv, bitair_fan_mode_name(p->min_fan), why);
     // The settings cache updates one queued write at a time, and the power
     // management loop may read in between: frequency first when it goes down,
     // so the chip never runs the old frequency on the new, lower voltage.
@@ -516,6 +513,15 @@ static void preset_apply(int idx, const char *why)
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, p->core_voltage_mv);
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, (float)p->frequency_mhz);
     }
+}
+
+static void preset_apply(int idx, const char *why)
+{
+    const bitair_preset_t *p = bitair_preset_get(idx);
+    if (p == NULL) return;
+    ESP_LOGW(TAG, "Overclock preset %s: %u MHz, %u mV, fan at least %s (%s)", p->label, p->frequency_mhz,
+             p->core_voltage_mv, bitair_fan_mode_name(p->min_fan), why);
+    preset_store(p);
     s_preset_applied_us = esp_timer_get_time();
     s_state.preset_active = idx;
 }
@@ -833,6 +839,9 @@ bool bitair_overheat_recovery(void)
 {
     float f = 0.0f;
     uint16_t mv = 0;
+    // A preset selected during the cool-down counts too, also if it is still queued.
+    nvs_config_wait_current(NVS_CONFIG_ASIC_FREQUENCY, 500);
+    nvs_config_wait_current(NVS_CONFIG_ASIC_VOLTAGE, 500);
     float cur_f = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     uint16_t cur_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     if (!bitair_overheat_recovery_setting(cur_f, cur_mv, &f, &mv)) {
@@ -841,6 +850,9 @@ bool bitair_overheat_recovery(void)
         return false;
     }
     ESP_LOGW(TAG, "Overheat recovery: %.0f MHz / %u mV -> %.0f MHz / %u mV (Custom)", cur_f, cur_mv, f, mv);
+    // A preset selection that is still pending must not undo it. Cancelled
+    // before the writes: bitair_patch_preset queues its pair before the pick.
+    bitair_preset_pick("custom");
     if (bitair_preset_freq_first(cur_f, f)) {
         nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);
         nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
@@ -850,8 +862,6 @@ bool bitair_overheat_recovery(void)
     }
     // The recovery point is below every preset (host tested), so the setting
     // is then Custom. A lower frequency or voltage than the point is kept.
-    // A preset selection that is still pending must not undo it.
-    bitair_preset_pick("custom");
     nvs_config_set_string(NVS_CONFIG_OC_PRESET, "custom");
     return true;
 }
@@ -1518,7 +1528,13 @@ bool bitair_validate_patch(const cJSON *root)
             ok = false;
         }
         // A manual pair beyond the chip spec needs the same acknowledgement
-        // as the Max preset.
+        // as the Max preset. One value alone is paired with the stored other
+        // one: that must be the last one set, not one from before a preset.
+        if ((fq != NULL || cv != NULL) && !(nvs_config_wait_current(NVS_CONFIG_ASIC_FREQUENCY, 2000) &&
+                                            nvs_config_wait_current(NVS_CONFIG_ASIC_VOLTAGE, 2000))) {
+            ESP_LOGW(TAG, "frequency/coreVoltage refused: the last change is not stored yet");
+            ok = false;
+        }
         const cJSON *ack = cJSON_GetObjectItem(root, "ocBeyondSpecAck");
         bool acked = cJSON_IsTrue(ack) || (cJSON_IsNumber(ack) && ack->valueint == 1);
         bool has_f = cJSON_IsNumber(fq), has_v = cJSON_IsNumber(cv);
@@ -1565,7 +1581,13 @@ bool bitair_patch_preset(const cJSON *root)
         }
         return false;
     }
-    bitair_preset_pick(i->valuestring);
     // Other boards have no preset poll: there the values count.
-    return s_global != NULL && s_global->DEVICE_CONFIG.bitair && bitair_preset_index(i->valuestring) >= 0;
+    const bitair_preset_t *p = bitair_preset_get(bitair_preset_index(i->valuestring));
+    bool wins = s_global != NULL && s_global->DEVICE_CONFIG.bitair && p != NULL;
+    // Stored right here, so a restart before the next poll keeps the preset.
+    // Before the pick: overheat recovery cancels the pick first and then
+    // queues its own values, so they always land after these.
+    if (wins) preset_store(p);
+    bitair_preset_pick(i->valuestring);
+    return wins;
 }
