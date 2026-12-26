@@ -89,6 +89,10 @@ done
 # Findings FX-3: the marker waits for the update trial, rollbacks migrate again.
 check "overclock-presets.md: marker once the update is permanent" has "$P" "once the update is permanent: when the update"
 check "overclock-presets.md: rollback or downgrade migrates again" has "$P" "The next update then moves the two old pairs again."
+# Findings L6-1: no Bitair path empties last_fw_fp, and the docs name the gap.
+check "http_server.c: slot switch keeps last_fw_fp on a Bitair" \
+    has "$ROOT/main/http_server/http_server.c" "if (GLOBAL_STATE->DEVICE_CONFIG.bitair) nvs_config_set_bool(NVS_CONFIG_USE_CUSTOM_WWW, false);"
+check "overclock-presets.md: empty fingerprint after air.7 doesn't migrate again" has "$P" "so the step **doesn't** run again"
 check "CHANGELOG.md: marker once the update is permanent" has "$ROOT/CHANGELOG.md" "once the update is permanent"
 check "overclock-presets.md: manual beyond-spec pairs need the ack" has "$P" "unless the request also has \`\"ocBeyondSpecAck\":1\`. Saving"
 check "readme.md: migration once, on the first boot" has "$ROOT/readme.md" "Once, on the first"

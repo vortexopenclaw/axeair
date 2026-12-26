@@ -423,8 +423,9 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t le
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return g_nvs_commit_err; }
 void nvs_close(nvs_handle_t h) { (void)h; }
 char *nvs_config_get_string(int key) { (void)key; return NULL; }
-static int g_www_resets;
-void SYSTEM_reset_custom_www(void) { g_www_resets++; }
+static int g_www_resets, g_fp_emptied;
+void nvs_config_set_bool(int key, bool value) { if (key == NVS_CONFIG_USE_CUSTOM_WWW && !value) g_www_resets++; }
+void SYSTEM_reset_custom_www(void) { g_www_resets++; g_fp_emptied++; }   // also empties last_fw_fp
 
 // ---------------------------------------------------------------------------
 // HTTP request
@@ -538,7 +539,7 @@ static void unit_reset(void)
     put_slot(&P_OTA1, &AIR_NEW);
     g_running = g_boot = &P_OTA1;
     g_next_override = NULL;
-    g_set_boot = g_restarts = g_erases = g_ota_begins = g_trial_writes = g_www_resets = 0;
+    g_set_boot = g_restarts = g_erases = g_ota_begins = g_trial_writes = g_www_resets = g_fp_emptied = 0;
     g_flip_read_at = -1;
     g_wifi_mode = WIFI_MODE_STA;
     g_lock = (bitair_lock_t){.state = BITAIR_LOCK_UNLOCKED};
@@ -887,6 +888,7 @@ static void test_other_modes_unchanged(void)
     unit_reset();
     CHECK(upload(&r, &AIR_NEW, NULL, AIR_NEW.hex) == ESP_OK);
     CHECK(g_set_boot == 1 && g_boot == &P_OTA0 && g_restarts == 1 && bitair_early_armed(&s_early));
+    CHECK(g_www_resets == 1 && g_fp_emptied == 0);   // last_fw_fp stays (findings L6-1)
 }
 
 // A restart: RAM is lost, RTC memory (s_early) and NVS stay, and the slot that

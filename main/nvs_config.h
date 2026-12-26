@@ -128,6 +128,8 @@ typedef enum {
     NVS_CONFIG_OC_PRESET_SCHEMA,
     // Bitair: last firmware that kept the migration schema (bitair_fw_foreign_between)
     NVS_CONFIG_OC_PRESET_FW,
+    // Bitair: last firmware that kept it and leaves last_fw_fp alone (bitair_fw_foreign_emptied)
+    NVS_CONFIG_OC_PRESET_KEEP,
     NVS_CONFIG_COUNT
 } NvsConfigKey;
 

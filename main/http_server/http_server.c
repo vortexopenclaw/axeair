@@ -1502,7 +1502,9 @@ static esp_err_t POST_system_boot(httpd_req_t *req)
     }
 
     // Reset custom WWW so the booted partition defaults to its matching embedded Web UI
-    SYSTEM_reset_custom_www();
+    // Bitair: keep last_fw_fp, the preset migration needs it (bitair_fw_foreign_emptied)
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair) nvs_config_set_bool(NVS_CONFIG_USE_CUSTOM_WWW, false);
+    else SYSTEM_reset_custom_www();
 
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddStringToObject(resp, "message", "Next boot partition set successfully. Rebooting...");

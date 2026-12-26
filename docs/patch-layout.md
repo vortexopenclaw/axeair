@@ -113,7 +113,7 @@ All in namespace `main`: `pfan_mode`, `pfan_manual`, `led_bright`, `night_mode`,
 `hb_mqtt`, `hb_rep_ver`, `hb_work_mode`, `hb_power`, `hb_api_url`, `hb_metrics_p`, `hb_config_p`, `hb_ws_url`,
 `hb_mqtt_host`, `hb_mqtt_port`, `hb_topic_tel`, `hb_topic_cmd`, `flt_life_h`, `flt_used_h`, `oc_preset`,
 `oc_pwr_limit`, `oc_stepdown`, `oc_chip_lim`, `wx_lat`, `wx_lon`, `wx_place`, `unit_temp`, `unit_wind`, `update_repo`,
-`in_cur_lim_ma`, `oc_preset_mig` and `oc_preset_fw` (preset migration marker, see
+`in_cur_lim_ma`, `oc_preset_mig`, `oc_preset_fw` and `oc_preset_keep` (preset migration marker, see
 [overclock-presets.md](overclock-presets.md)), and `hb_migrated` (one-time import marker). Namespace `bitair_ota`, key `trial`: the update trial
 record (written synchronously). The stock firmware's namespaces (`device`, `device_state`, and others) are read, never written.
 

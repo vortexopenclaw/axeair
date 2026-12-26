@@ -368,6 +368,15 @@ bitair_preset_boot_t bitair_preset_boot_resolve(const char *stored_id, bool core
 // run again. Missing or empty values never count as such a build.
 bool bitair_fw_foreign_between(const char *prev_fp, const char *current_fp, const char *seen_fp);
 
+// The same for an empty last_fw_fp (findings L6-1). air.7 and older empty it
+// when they install an update or switch slots, builds from here on leave it
+// alone. kept_fp: the fingerprint of the last build that leaves it alone
+// (oc_preset_keep), NULL when missing. True only when that is also the build
+// that last recorded the marker (seen_fp): then an older build must have run
+// and emptied it. An empty value after an older marker (an update from air.7)
+// says nothing and never counts, so a pair picked by hand there stays.
+bool bitair_fw_foreign_emptied(const char *prev_fp, const char *seen_fp, const char *kept_fp);
+
 // When presets_boot stores BITAIR_PRESET_MIGRATION_SCHEMA. done_schema is the
 // schema the boot step used (0 after a foreign build, see above).
 //  - NONE: already stored,
@@ -388,10 +397,11 @@ bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool
 // place. bitair.c calls this at three points of a boot and only does the NVS
 // reads and writes:
 //  - LINEAGE (bitair_fw_lineage_check, early boot): prev_fp, current_fp,
-//    seen_fp and stored_schema. Sets st->foreign (bitair_fw_foreign_between).
+//    seen_fp, kept_fp and stored_schema. Sets st->foreign
+//    (bitair_fw_foreign_between, bitair_fw_foreign_emptied).
 //    A foreign build clears a nonzero stored schema at once, kept also if this
-//    boot never reaches presets_boot. Records current_fp in oc_preset_fw when
-//    it differs.
+//    boot never reaches presets_boot. Records current_fp in oc_preset_fw and
+//    oc_preset_keep when it differs.
 //  - BOOT (presets_boot): stored_schema and trial_pending. out->boot_schema is
 //    the schema the preset boot step migrates from (0 after a foreign build:
 //    the stored value may still be the old one, queued write). out->store says
@@ -399,7 +409,8 @@ bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool
 //    (after the preset writes), ON_COMMIT sets st->on_commit.
 //  - POLL (bitair task, after the trial poll): trial_pending. The trial
 //    committed while st->on_commit: write the schema, once.
-// stored_schema is 0 when the key is missing. seen_fp is NULL when missing.
+// stored_schema is 0 when the key is missing. seen_fp and kept_fp are NULL when
+// missing.
 typedef enum {
     BITAIR_MIG_LINEAGE = 0,
     BITAIR_MIG_BOOT,
@@ -409,6 +420,7 @@ typedef struct {
     const char *prev_fp;
     const char *current_fp;
     const char *seen_fp;
+    const char *kept_fp;
     uint16_t stored_schema;
     bool trial_pending;
 } bitair_mig_in_t;
@@ -420,6 +432,7 @@ typedef struct {
     bool write_schema;                  // write oc_preset_mig = schema
     uint16_t schema;
     bool write_fw;                      // write oc_preset_fw = current_fp
+    bool write_kept;                    // then write oc_preset_keep = current_fp
     uint16_t boot_schema;               // BOOT: schema for bitair_preset_boot_resolve
     bitair_preset_schema_when_t store;  // BOOT: when the new schema is stored
 } bitair_mig_out_t;

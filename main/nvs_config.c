@@ -177,6 +177,8 @@ static Settings settings[NVS_CONFIG_COUNT] = {
     // Firmware fingerprint (as last_fw_fp) of the last build that kept oc_preset_mig (internal, not in the API).
     // A different last_fw_fp at boot means an older build ran in between, so the migration runs again.
     [NVS_CONFIG_OC_PRESET_FW]                          = {.nvs_key_name = "oc_preset_fw",    .type = TYPE_STR,   .default_value = {.str = ""}},
+    // The same for the last build that also never empties last_fw_fp (bitair_fw_foreign_emptied).
+    [NVS_CONFIG_OC_PRESET_KEEP]                        = {.nvs_key_name = "oc_preset_keep",  .type = TYPE_STR,   .default_value = {.str = ""}},
 };
 
 Settings *nvs_config_get_settings(NvsConfigKey key)

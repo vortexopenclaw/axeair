@@ -305,6 +305,10 @@ static void test_migration_schema_key(void)
     CHECK(settings[NVS_CONFIG_OC_PRESET_FW].rest_name == NULL);
     CHECK(settings[NVS_CONFIG_OC_PRESET_FW].type == TYPE_STR);
     CHECK(strlen(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name) < NVS_KEY_NAME_MAX_SIZE);
+    // Findings L6-1: the last build that leaves last_fw_fp alone, internal too.
+    CHECK(!nvs_config_has_key(NVS_CONFIG_OC_PRESET_KEEP));
+    CHECK(settings[NVS_CONFIG_OC_PRESET_KEEP].rest_name == NULL && settings[NVS_CONFIG_OC_PRESET_KEEP].type == TYPE_STR);
+    CHECK(strlen(settings[NVS_CONFIG_OC_PRESET_KEEP].nvs_key_name) < NVS_KEY_NAME_MAX_SIZE);
     CHECK(strcmp(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name, settings[NVS_CONFIG_LAST_FW_FINGERPRINT].nvs_key_name) != 0);
 }
 

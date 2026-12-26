@@ -588,6 +588,13 @@ bool bitair_fw_foreign_between(const char *prev_fp, const char *current_fp, cons
     return strcmp(prev_fp, seen_fp) != 0;
 }
 
+bool bitair_fw_foreign_emptied(const char *prev_fp, const char *seen_fp, const char *kept_fp)
+{
+    if (prev_fp != NULL && prev_fp[0] != '\0') return false;   // bitair_fw_foreign_between decides
+    if (seen_fp == NULL || seen_fp[0] == '\0') return false;   // no marker-aware build ran before
+    return kept_fp != NULL && strcmp(kept_fp, seen_fp) == 0;
+}
+
 bitair_preset_schema_when_t bitair_preset_schema_when(uint16_t done_schema, bool trial_pending)
 {
     if (done_schema >= BITAIR_PRESET_MIGRATION_SCHEMA) return BITAIR_PRESET_SCHEMA_NONE;
@@ -600,13 +607,15 @@ void bitair_mig_marker_step(bitair_mig_step_t step, const bitair_mig_in_t *in, b
     memset(out, 0, sizeof(*out));
     switch (step) {
         case BITAIR_MIG_LINEAGE: {
-            st->foreign = bitair_fw_foreign_between(in->prev_fp, in->current_fp, in->seen_fp);
+            st->foreign = bitair_fw_foreign_between(in->prev_fp, in->current_fp, in->seen_fp) ||
+                          bitair_fw_foreign_emptied(in->prev_fp, in->seen_fp, in->kept_fp);
             if (st->foreign && in->stored_schema != 0) {
                 out->write_schema = true;
                 out->schema = 0;
             }
             const char *cur = in->current_fp;
             out->write_fw = cur != NULL && cur[0] != '\0' && (in->seen_fp == NULL || strcmp(in->seen_fp, cur) != 0);
+            out->write_kept = cur != NULL && cur[0] != '\0' && (in->kept_fp == NULL || strcmp(in->kept_fp, cur) != 0);
             break;
         }
         case BITAIR_MIG_BOOT:

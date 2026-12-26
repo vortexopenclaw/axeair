@@ -1538,6 +1538,8 @@ typedef struct {
     char last_fp[32];      // last_fw_fp, "" when missing
     char seen_fp[32];      // oc_preset_fw
     bool seen_set;
+    char kept_fp[32];      // oc_preset_keep
+    bool kept_set;
     bool on_commit;        // RAM of the running build
     bitair_mig_state_t mig;
 } unit_t;
@@ -1566,13 +1568,17 @@ static void unit_boot(unit_t *u, const char *fp, bool trial)
     if (strcmp(u->last_fp, fp) != 0) snprintf(u->last_fp, sizeof(u->last_fp), "%s", fp);
     memset(&u->mig, 0, sizeof(u->mig));             // a new boot: RAM starts clear
     bitair_mig_in_t in = {.prev_fp = prev, .current_fp = fp, .seen_fp = u->seen_set ? u->seen_fp : NULL,
-                          .stored_schema = u->schema};
+                          .kept_fp = u->kept_set ? u->kept_fp : NULL, .stored_schema = u->schema};
     bitair_mig_out_t o;
     bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &u->mig, &o);
     unit_mig_apply(u, &o);
     if (o.write_fw) {
         snprintf(u->seen_fp, sizeof(u->seen_fp), "%s", fp);
         u->seen_set = true;
+    }
+    if (o.write_kept) {
+        snprintf(u->kept_fp, sizeof(u->kept_fp), "%s", fp);
+        u->kept_set = true;
     }
     bitair_mig_in_t bin = {.stored_schema = u->schema, .trial_pending = trial};
     bitair_mig_out_t bo;
@@ -1625,6 +1631,13 @@ static void unit_boot_old(unit_t *u, const char *fp)
     memset(&u->mig, 0, sizeof(u->mig));
 }
 
+// air.7 and older install the next build over the web UI: last_fw_fp is
+// emptied just before the restart (findings L6-1). Builds from here on don't.
+static void unit_web_update_old(unit_t *u)
+{
+    u->last_fp[0] = '\0';
+}
+
 static unit_t unit_on_air6(const char *id, uint16_t mhz, uint16_t mv)
 {
     unit_t u;
@@ -1658,6 +1671,16 @@ static unit_t unit_on_pre7(const char *id, uint16_t mhz, uint16_t mv)
     unit_set(&u, id, mhz, mv);
     unit_boot_pre7(&u);
     return u;
+}
+
+// A released air.7: marker at schema 2, but it empties last_fw_fp on updates
+// and knows no oc_preset_keep.
+static void unit_boot_rel7(unit_t *u)
+{
+    unit_boot_pre7(u);
+    snprintf(u->last_fp, sizeof(u->last_fp), "%s", "rel7");
+    snprintf(u->seen_fp, sizeof(u->seen_fp), "%s", "rel7");
+    u->schema = 2;
 }
 
 // The marker writes of bitair_mig_marker_step, step by step (what bitair.c
@@ -1743,6 +1766,11 @@ static void test_preset_migration_lineage(void)
     CHECK(!bitair_fw_foreign_between("air7", "air8", "air7"));    // update between marker-aware builds
     CHECK(bitair_fw_foreign_between("air6", "air7", "air7"));     // air.6 ran in between
     CHECK(bitair_fw_foreign_between("air6", "air8", "air7"));
+    CHECK(bitair_fw_foreign_emptied("", "air8", "air8") && bitair_fw_foreign_emptied(NULL, "air8", "air8"));
+    CHECK(!bitair_fw_foreign_emptied("", "air7", NULL));          // marker of a build that empties last_fw_fp
+    CHECK(!bitair_fw_foreign_emptied("", "air7", "air8"));        // such a build ran last
+    CHECK(!bitair_fw_foreign_emptied("", NULL, "air8") && !bitair_fw_foreign_emptied("", "", ""));
+    CHECK(!bitair_fw_foreign_emptied("air8", "air8", "air8"));
     CHECK(bitair_preset_schema_when(0, false) == BITAIR_PRESET_SCHEMA_NOW);
     CHECK(bitair_preset_schema_when(0, true) == BITAIR_PRESET_SCHEMA_ON_COMMIT);
     CHECK(bitair_preset_schema_when(BITAIR_PRESET_MIGRATION_SCHEMA, false) == BITAIR_PRESET_SCHEMA_NONE);
@@ -1845,9 +1873,47 @@ static void test_preset_migration_lineage(void)
     unit_boot(&u, "air7", false);
     UNIT_IS(u, "custom", 600, 1150);
 
-    // 6. A cleared last_fw_fp (custom web UI reset) is not a downgrade.
-    u.last_fp[0] = '\0';
-    unit_boot(&u, "air7", false);
+    // 6. Findings L6-1: a downgrade to air.6, then an update over the web UI.
+    // air.6 empties last_fw_fp, the marker of this build still shows it.
+    unit_boot_old(&u, "air6");
+    unit_set(&u, "stock", 600, 1150);
+    unit_web_update_old(&u);
+    unit_boot(&u, "air8", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    CHECK(u.schema == 0);
+    unit_commit(&u);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA);
+    unit_set(&u, "custom", 600, 1150);              // a hand pick afterwards stays
+    unit_boot(&u, "air8", false);
+    unit_boot(&u, "air9", true);                    // also over an update from this build
+    unit_commit(&u);
+    UNIT_IS(u, "custom", 600, 1150);
+    // The same build again after air.6 switched slots or updated.
+    unit_boot_old(&u, "air6");
+    unit_set(&u, "quiet", 525, 1150);
+    unit_web_update_old(&u);
+    unit_boot(&u, "air9", true);
+    UNIT_IS(u, "stock", 600, 1200);
+    // An update from the released air.7 also comes with an empty last_fw_fp:
+    // a pair picked by hand there never moves, on the first update ...
+    memset(&u, 0, sizeof(u));
+    unit_boot_rel7(&u);
+    unit_set(&u, "custom", 600, 1150);
+    unit_web_update_old(&u);
+    unit_boot(&u, "air8", true);
+    UNIT_IS(u, "custom", 600, 1150);
+    CHECK(u.schema == BITAIR_PRESET_MIGRATION_SCHEMA && u.kept_set);
+    // ... and after a rollback or downgrade to air.7 and back.
+    unit_boot_rel7(&u);
+    unit_web_update_old(&u);
+    unit_boot(&u, "air8", true);
+    unit_boot(&u, "air8", true);
+    UNIT_IS(u, "custom", 600, 1150);
+    // Documented gap: air.7, air.6, then an update can't be told apart.
+    unit_boot_rel7(&u);
+    unit_boot_old(&u, "air6");
+    unit_web_update_old(&u);
+    unit_boot(&u, "air8", true);
     UNIT_IS(u, "custom", 600, 1150);
 
     // 7. Update from a build of main before the Quiet removal (schema 1, keeps

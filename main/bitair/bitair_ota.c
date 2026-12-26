@@ -977,7 +977,9 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
         early_disarm();
     }
     snprintf(gs->SYSTEM_MODULE.firmware_update_status, 20, "Rebooting...");
-    SYSTEM_reset_custom_www();
+    // Not SYSTEM_reset_custom_www: it also empties last_fw_fp, and the preset
+    // migration needs that to notice a downgrade (bitair_fw_foreign_emptied).
+    nvs_config_set_bool(NVS_CONFIG_USE_CUSTOM_WWW, false);
     j->restart = fin.restart;
     ESP_LOGW(TAG, "Update written to %s, restarting", target->label);
     free(buf);

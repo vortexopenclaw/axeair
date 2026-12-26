@@ -197,6 +197,8 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t le
 esp_err_t nvs_commit(nvs_handle_t h);
 void nvs_close(nvs_handle_t h);
 #define NVS_CONFIG_UPDATE_REPO 1
+#define NVS_CONFIG_USE_CUSTOM_WWW 2
+void nvs_config_set_bool(int key, bool value);
 char *nvs_config_get_string(int key);
 void SYSTEM_reset_custom_www(void);
 

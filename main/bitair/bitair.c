@@ -526,7 +526,9 @@ void bitair_fw_lineage_check(void)
     const char *cur = NULL;
     SYSTEM_firmware_fingerprints(&prev, &cur);
     char *seen = nvs_config_has_key(NVS_CONFIG_OC_PRESET_FW) ? nvs_config_get_string(NVS_CONFIG_OC_PRESET_FW) : NULL;
-    bitair_mig_in_t in = {.prev_fp = prev, .current_fp = cur, .seen_fp = seen, .stored_schema = preset_schema_stored()};
+    char *kept = nvs_config_has_key(NVS_CONFIG_OC_PRESET_KEEP) ? nvs_config_get_string(NVS_CONFIG_OC_PRESET_KEEP) : NULL;
+    bitair_mig_in_t in = {.prev_fp = prev, .current_fp = cur, .seen_fp = seen, .kept_fp = kept,
+                          .stored_schema = preset_schema_stored()};
     bitair_mig_out_t o;
     bitair_mig_marker_step(BITAIR_MIG_LINEAGE, &in, &s_mig, &o);
     if (o.write_schema) {
@@ -538,7 +540,11 @@ void bitair_fw_lineage_check(void)
     if (o.write_fw) {
         nvs_config_set_string(NVS_CONFIG_OC_PRESET_FW, cur);
     }
+    if (o.write_kept) {
+        nvs_config_set_string(NVS_CONFIG_OC_PRESET_KEEP, cur);
+    }
     free(seen);
+    free(kept);
 }
 
 // Boot: bring the stored preset in line with the table before mining starts

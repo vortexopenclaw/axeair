@@ -84,8 +84,21 @@ being saved, can leave the setting labelled Custom: pick Stock to fix it.
 If the trial rolls back, or the unit is downgraded to air.6 or older later, the older firmware may store an old pair
 again (its own Quiet and Stock, or its overheat recovery). The next update then moves the two old pairs again. A
 rollback never stored the marker, and a downgrade is noticed from the firmware fingerprint that every version keeps
-in NVS (`last_fw_fp`, compared with `oc_preset_fw`). A build that already kept schema 1 keeps the marker itself, so
-after a downgrade to such a build and back, a Quiet picked there stays as Custom 525 / 1175 mV. Pick Stock to leave it.
+in NVS (`last_fw_fp`, compared with `oc_preset_fw`):
+
+- The next update comes over USB or the browser installer: `last_fw_fp` still names the older firmware, so the step
+  runs again.
+- The next update comes from the older firmware's own web UI: air.7 and older empty `last_fw_fp` when they install an
+  update or switch slots. Builds after air.7 leave it alone and store their own fingerprint in `oc_preset_keep` as
+  well. If the last build that kept the marker was one of those, an empty `last_fw_fp` can only come from an older
+  firmware, and the step runs again.
+- The last build that kept the marker was air.7: an empty `last_fw_fp` is then also what a normal update from air.7
+  looks like, so the step **doesn't** run again. A pair picked by hand on air.7 stays. The price is that after air.7,
+  a downgrade to air.6, and a web update from there, an old Stock or Quiet pair saved on air.6 stays as Custom. Pick
+  Stock to fix it.
+
+A build that already kept schema 1 keeps the marker itself, so after a downgrade to such a build and back, a Quiet
+picked there stays as Custom 525 / 1175 mV. Pick Stock to leave it.
 
 At every boot a unit saved on a preset whose frequency or voltage no longer match it (changed by hand, or by overheat
 recovery, just before a restart) keeps those values as Custom. Apart from the step above, a boot never raises the
