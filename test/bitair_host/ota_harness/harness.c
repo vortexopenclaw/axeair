@@ -367,6 +367,7 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t c) { (void)c; return 
 static uint8_t g_nvs_trial[sizeof(bitair_trial_rec_t)];
 static bool g_nvs_trial_set;
 static int g_trial_writes;
+static esp_err_t g_nvs_set_err, g_nvs_commit_err;   // not ESP_OK: the write fails (NVS full)
 esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h)
 {
     (void)mode;
@@ -387,12 +388,13 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t le
 {
     (void)h;
     if (strcmp(key, TRIAL_KEY) != 0 || len != sizeof(g_nvs_trial)) return ESP_ERR_INVALID_ARG;
+    if (g_nvs_set_err != ESP_OK) return g_nvs_set_err;
     memcpy(g_nvs_trial, v, len);
     g_nvs_trial_set = true;
     g_trial_writes++;
     return ESP_OK;
 }
-esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return g_nvs_commit_err; }
 void nvs_close(nvs_handle_t h) { (void)h; }
 char *nvs_config_get_string(int key) { (void)key; return NULL; }
 static int g_www_resets;
@@ -976,6 +978,32 @@ static void test_no_install_during_trial(void)
     CHECK(upload(&r, &AIR_OLD, NULL, AIR_OLD.hex) == ESP_OK && g_boot == &P_OTA1);
 }
 
+// Findings OTA-3: no trial record, no install.
+static void test_trial_save_fails(void)
+{
+    for (int i = 0; i < 2; i++) {
+        unit_reset();
+        if (i == 0) g_nvs_set_err = ESP_FAIL; else g_nvs_commit_err = ESP_FAIL;
+        httpd_req_t r;
+        esp_err_t res = upload(&r, &AIR_NEW, NULL, AIR_NEW.hex);
+        g_nvs_set_err = g_nvs_commit_err = ESP_OK;
+        CHECK(res == ESP_FAIL);
+        CHECK(strcmp(r.status, "500 Internal Server Error") == 0 && strstr(r.resp, "trial record") != NULL);
+        CHECK(g_set_boot == 0 && g_restarts == 0 && g_boot == &P_OTA1 && !bitair_early_armed(&s_early));
+        CHECK(slot_header_erased(&P_OTA0) && !G.SYSTEM_MODULE.is_firmware_update);
+        // A restart stays on the running build, and the next install works.
+        reboot_unit(ESP_RST_SW, true);
+        CHECK(g_running == &P_OTA1 && !trial_running());
+        CHECK(upload(&r, &AIR_NEW, NULL, AIR_NEW.hex) == ESP_OK && g_boot == &P_OTA0);
+    }
+    // Going back to stock runs no trial and doesn't depend on the record.
+    unit_reset();
+    g_nvs_set_err = ESP_FAIL;
+    httpd_req_t r;
+    CHECK(upload(&r, &STOCK38, "returnToStock=1", STOCK38.hex) == ESP_OK && g_boot == &P_OTA0);
+    g_nvs_set_err = ESP_OK;
+}
+
 static void test_logic(void)
 {
     bitair_upload_mode_t m;
@@ -1040,6 +1068,7 @@ int main(void)
     test_other_modes_unchanged();
     test_crash_rollback_reason();
     test_no_install_during_trial();
+    test_trial_save_fails();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

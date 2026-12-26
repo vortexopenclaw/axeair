@@ -901,7 +901,12 @@ static esp_err_t write_image(img_job_t *j, GlobalState *gs)
     } else {
         rec.state = BITAIR_TRIAL_NONE;
     }
-    if (fin.save_trial) trial_save(&rec);
+    if (fin.save_trial && trial_save(&rec) != ESP_OK && !stock) {
+        // Without the record the new build would run with no way back.
+        res = job_fail(j, gs, "500 Internal Server Error",
+                       "Could not save the trial record, so the new version would have no rollback. Not installed");
+        goto out;
+    }
 
     if (set_boot_locked(target) != ESP_OK) {
         bitair_trial_rec_t none = {0};

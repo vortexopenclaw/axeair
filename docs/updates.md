@@ -209,6 +209,8 @@ this build (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is off, and enabling it woul
 runs a **software trial** after every update:
 
 - Before restarting, the update stores a trial record in NVS namespace `bitair_ota`: previous slot, new slot, version.
+  If the record can't be saved (NVS full, for example), the update fails before the new slot is selected. Nothing
+  restarts and the running version stays.
 - Every boot of the new slot counts crash resets (panic, watchdog, brownout). **3 crash resets**: it selects the
   previous slot and restarts.
 - The new version becomes permanent once **Wi-Fi is connected and the web server is up for 10 minutes without a
