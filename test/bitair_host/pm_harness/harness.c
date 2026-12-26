@@ -63,7 +63,7 @@ static bool asic_no_answer;    // the chip does not answer the init
 static bool vcore_fails;       // the regulator refuses every new voltage (off still works)
 static bool vcore_off_fails;   // it refuses the power off
 static bool vcore_half;        // a refused voltage reaches the rail all the same (a later write of the set failed)
-static int vcore_failed_sets;
+static int vcore_failed_sets, vcore_failed_offs;
 static float peak_while_refused; // highest PLL frequency while vcore_fails
 
 // bitair glue state
@@ -259,7 +259,10 @@ void nvs_config_set_bool(NvsConfigKey key, bool v)
 esp_err_t VCORE_set_voltage(GlobalState *g, float v)
 {
     (void)g;
-    if (vcore_off_fails && v == 0.0f) return ESP_FAIL;
+    if (vcore_off_fails && v == 0.0f) {
+        vcore_failed_offs++;
+        return ESP_FAIL;
+    }
     if (vcore_fails && v != 0.0f) {
         vcore_failed_sets++;
         if (vcore_half) chip.rail_v = v;
@@ -525,7 +528,7 @@ static void world_reset(float mhz, uint16_t mv)
     vcore_fails = false;
     vcore_off_fails = false;
     vcore_half = false;
-    vcore_failed_sets = 0;
+    vcore_failed_sets = vcore_failed_offs = 0;
     peak_while_refused = 0.0f;
     G.DEVICE_CONFIG.bitair = true;
     G.DEVICE_CONFIG.family.asic_count = 1;
@@ -557,6 +560,8 @@ static void ev_pause(void) { G.SYSTEM_MODULE.mining_paused = true; }
 static void ev_resume(void) { G.SYSTEM_MODULE.mining_paused = false; }
 static void ev_hot(void) { g_chip_temp = 80.0f; }
 static void ev_cool(void) { g_chip_temp = 50.0f; }
+static void ev_vr_hot(void) { g_vr_temp = 110.0f; }
+static void ev_vr_ok(void) { g_vr_temp = 55.0f; }
 static void ev_low(void) { nvs.mhz = 525.0f; nvs.mv = 1175; }
 static void ev_max(void) { nvs.mhz = 675.0f; nvs.mv = 1225; }
 static void ev_freq_525(void) { nvs.mhz = 525.0f; }
@@ -943,6 +948,54 @@ static void scenario_frequency_waits_for_voltage(void)
           "lowered, then back up: the voltage is set again");
 }
 
+// D9..D11. The regulator refuses the power off: it is tried again for as long as mining is stopped.
+static bool d_rail_on, d_rail_off;
+static void ev_off_bad(void) { vcore_off_fails = true; }
+static void ev_off_ok(void) { vcore_off_fails = false; }
+static void ev_look_rail_on(void) { d_rail_on = chip.rail_v > 1.0f; }
+static void ev_look_rail_off(void) { d_rail_off = chip.rail_v == 0.0f; }
+static void scenario_power_off_fails(void)
+{
+    printf("\nD9. The power off is refused at a pause, for a few seconds and then for an hour\n");
+    world_reset(600.0f, 1200);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false}, {29000, ev_off_bad, false}, {30000, ev_pause, false}, {45000, ev_look_rail_on, false},
+        {45001, ev_off_ok, false},   {60000, ev_look_rail_off, false}, {61000, ev_resume, false}, {90000, ev_finish, false},
+    };
+    run(ev, 8);
+    check(d_rail_on && d_rail_off, "the power goes off once the regulator accepts it");
+    check(G.ASIC_initalized && chip.pll_mhz == 600.0f && fabsf(chip.rail_v - 1.2f) < 0.001f, "and the resume works as before");
+    world_reset(600.0f, 1200);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false}, {29000, ev_off_bad, false}, {30000, ev_pause, false}, {3630000, ev_off_ok, false},
+        {3695000, ev_look_rail_off, false}, {3700000, ev_finish, false},
+    };
+    run(ev2, 6);
+    printf("  %d tries in an hour\n", vcore_failed_offs);
+    check(vcore_failed_offs > 50 && vcore_failed_offs <= 70, "about once a minute, not a fast loop");
+    check(d_rail_off, "and still off within a minute after an hour");
+
+    printf("\nD10. The power off is refused at an overheat, the regulator stays hot\n");
+    world_reset(600.0f, 1200);
+    event_t ev3[] = {
+        {1000, ev_cold_boot, false}, {29000, ev_off_bad, false}, {30000, ev_vr_hot, false}, {60000, ev_look_rail_on, false},
+        {60001, ev_off_ok, false},   {70000, ev_look_rail_off, false}, {100000, ev_vr_ok, false}, {150000, ev_finish, false},
+    };
+    run(ev3, 8);
+    check(d_rail_on && d_rail_off, "the power goes off during the cool-down");
+    check(G.ASIC_initalized && chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "and mining restarts after it");
+
+    printf("\nD11. A resume while the power off was still refused\n");
+    world_reset(600.0f, 1200);
+    event_t ev4[] = {
+        {1000, ev_cold_boot, false}, {29000, ev_off_bad, false}, {30000, ev_pause, false}, {50000, ev_resume, false},
+        {60000, ev_off_ok, false},   {200000, ev_finish, false},
+    };
+    run(ev4, 6);
+    check(G.ASIC_initalized && chip.pll_mhz == 600.0f && fabsf(chip.rail_v - 1.2f) < 0.001f && m.edges == 2,
+          "no late power off under the running chip");
+}
+
 // E. mining_start() finds no chip: the loop used to call that running and
 // never tried again. Now the power goes off again and it retries with a
 // back-off, while every reason to stop still holds.
@@ -951,8 +1004,6 @@ static bool e_rail_off;
 static void ev_silent(void) { asic_no_answer = true; }
 static void ev_answers(void) { asic_no_answer = false; }
 static void ev_look(void) { e_inits = chip.init_calls; e_rail_off = chip.rail_v == 0.0f && chip.in_reset && !G.ASIC_initalized; }
-static void ev_vr_hot(void) { g_vr_temp = 110.0f; }
-static void ev_vr_ok(void) { g_vr_temp = 55.0f; }
 static void ev_vr_warm(void) { g_vr_temp = 100.0f; }
 
 static void scenario_resume_finds_no_chip(void)
@@ -1116,6 +1167,7 @@ int main(int argc, char **argv)
     scenario_trip_rampdown();
     scenario_voltage_set_fails();
     scenario_frequency_waits_for_voltage();
+    scenario_power_off_fails();
     scenario_resume_finds_no_chip();
     scenario_overheat_restart_finds_no_chip();
     scenario_overheat_flag_while_stopped();

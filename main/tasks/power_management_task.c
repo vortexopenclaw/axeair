@@ -32,6 +32,7 @@
 #define START_RETRY_MAX_PASSES (300 * 1000 / POLL_RATE)
 #define VCORE_RETRY_PASSES (1000 / POLL_RATE)
 #define VCORE_RETRY_MAX_PASSES (10 * 1000 / POLL_RATE)
+#define POWER_OFF_RETRY_MAX_PASSES (60 * 1000 / POLL_RATE)
 
 static const char * TAG = "power_management";
 
@@ -59,6 +60,20 @@ static bool retry_due(retry_t * retry)
     return retry->wait == 0;
 }
 
+// next > 0: the regulator refused the power off, the core rail may still be on
+static retry_t power_off_retry = {0};
+
+static void asic_power_off(GlobalState * GLOBAL_STATE)
+{
+    if (VCORE_set_voltage(GLOBAL_STATE, 0.0f) == ESP_OK) {
+        if (power_off_retry.next > 0) ESP_LOGW(TAG, "ASIC power is off now");
+        power_off_retry = (retry_t) {0};
+        return;
+    }
+    if (power_off_retry.next == 0) ESP_LOGE(TAG, "ASIC power off failed, trying again while mining is stopped");
+    retry_after_failure(&power_off_retry, VCORE_RETRY_PASSES, POWER_OFF_RETRY_MAX_PASSES);
+}
+
 static void mining_stop(GlobalState * GLOBAL_STATE)
 {
     ESP_LOGI(TAG, "Stopping mining");
@@ -76,7 +91,7 @@ static void mining_stop(GlobalState * GLOBAL_STATE)
     ASIC_set_nonce_space(GLOBAL_STATE);
 
     // Cut ASIC power and hold in reset
-    VCORE_set_voltage(GLOBAL_STATE, 0.0f);
+    asic_power_off(GLOBAL_STATE);
     asic_hold_reset_low();
 
     // Mark uninitialized immediately so tasks stop issuing UART commands
@@ -100,6 +115,7 @@ static void mining_stop(GlobalState * GLOBAL_STATE)
 static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uint16_t * applied_mv)
 {
     ESP_LOGI(TAG, "Starting mining");
+    power_off_retry = (retry_t) {0}; // the power goes on now
 
     // Together with the voltage, so a new setting can't come in between
     held_mhz = 0;
@@ -266,6 +282,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         // If we've paused or have a hardware fault, skip doing anything else
         if (is_paused || sys_module->hardware_fault) {
             sys_module->overheat_mode = nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE);
+            if (power_off_retry.next > 0 && retry_due(&power_off_retry)) {
+                asic_power_off(GLOBAL_STATE);
+            }
             vTaskDelay(POLL_RATE / portTICK_PERIOD_MS);
             continue;
         }
@@ -300,6 +319,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 vTaskDelay(5000 / portTICK_PERIOD_MS); // Wait 5 seconds
                 cooling_cycles++;
                 sys_module->overheat_mode = nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE);
+                if (power_off_retry.next > 0) asic_power_off(GLOBAL_STATE);
                 
                 power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
                 
