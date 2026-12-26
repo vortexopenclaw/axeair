@@ -207,6 +207,7 @@ typedef struct {
     bool running;              // ASIC initialised and not paused by the user or a fault
     float req_mhz;             // requested frequency (manual setting or preset)
     uint16_t req_mv;           // requested core voltage
+    float thermal_cap_mhz;     // thermal step-down cap in effect, 0 = none: steps start from the lower of both
     bool est_valid;
     bool est_over_range;       // invalid because the readings were too high: handled as above the trip level
     float input_a;             // raw estimate

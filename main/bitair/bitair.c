@@ -727,6 +727,7 @@ static void limiter_poll(int64_t now)
     xSemaphoreTake(s_lim_lock, portMAX_DELAY);
     s_est = est;
     bitair_limiter_set_limits(&s_lim, nvs_config_get_u16(NVS_CONFIG_INPUT_CURRENT_LIMIT), power_limit);
+    in.thermal_cap_mhz = s_thermal.cap_mhz;
     bitair_lim_event_t ev = bitair_limiter_update(&s_lim, &in);
     // Gradual thermal step-down: steps from the frequency the fuse limiter leaves.
     bitair_thermal_in_t th_in = {

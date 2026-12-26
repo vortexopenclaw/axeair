@@ -157,6 +157,7 @@ static void limiter_poll(int64_t now_us)
         .core_power_w = pm->power,
     };
     bitair_limiter_set_limits(&s_lim, BITAIR_INPUT_LIMIT_DEFAULT_MA, 28.0f);
+    in.thermal_cap_mhz = s_thermal.cap_mhz;
     bitair_lim_event_t ev = bitair_limiter_update(&s_lim, &in);
     bitair_thermal_in_t th_in = {
         .now_us = now_us,

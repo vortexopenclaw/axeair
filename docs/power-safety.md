@@ -93,7 +93,8 @@ limiter checks the new setting from scratch.
 The thermal step-down is a second, independent cap. The frequency that runs is the lowest of the two
 (`frequencyEffective`), and `frequencyLimitMhz` / `frequencyLimitReason` say which one sets it. The thermal cap steps
 down from whatever frequency is running, so the two never fight: when the input limiter already holds 625 MHz and the
-chip is still too hot, the thermal cap goes to 600 MHz. The thermal cap is kept when you pick a new setting above it,
+chip is still too hot, the thermal cap goes to 600 MHz. The input limiter does the same: with a thermal cap of
+500 MHz its next step goes to 475 MHz. The thermal cap is kept when you pick a new setting above it,
 and dropped when the new setting is at or below it. On a step down, the frequency is lowered before the voltage.
 
 ## Presets

@@ -98,6 +98,7 @@ typedef struct {
     int64_t t;
     float req_mhz;
     uint16_t req_mv;
+    float th_cap;              // thermal cap, 0 = none
     bool running;
     int steps, releases, trips, pauses, resumes, fallbacks, sensor_ok, latches;
 } sim_t;
@@ -116,7 +117,7 @@ static bitair_lim_event_t sim_step(sim_t *s, bool valid, float amps, float core_
 {
     bitair_lim_in_t in = {
         .now_us = s->t, .running = s->running && !bitair_limiter_wants_pause(&s->l),
-        .req_mhz = s->req_mhz, .req_mv = s->req_mv,
+        .req_mhz = s->req_mhz, .req_mv = s->req_mv, .thermal_cap_mhz = s->th_cap,
         .est_valid = valid, .input_a = amps, .core_power_w = core_w,
     };
     bitair_lim_event_t ev = bitair_limiter_update(&s->l, &in);
@@ -699,6 +700,36 @@ static void test_limiter_cap_reason(void)
     sim_run(&s2, 6 * S, false, 0.0f);
     CHECK(s2.fallbacks == 1 && s2.l.cap_mhz < BITAIR_LIM_FALLBACK_MHZ);
     CHECK(strcmp(bitair_caps_reason(&s2.l, NULL, 600), "input-current") == 0);
+}
+
+// With a lower thermal cap in effect the first limiter step must lower what
+// the chip runs, not only the cap above it.
+static void test_limiter_steps_below_thermal_cap(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    bitair_thermal_t th;
+    bitair_thermal_init(&th);
+    th.cap_mhz = 500.0f;
+    s.th_cap = th.cap_mhz;
+    sim_run(&s, 40 * S, true, 1.15f);
+    CHECK(s.steps == 0);
+    bitair_limiter_set_limits(&s.l, 1000, 28.0f);
+    sim_run(&s, 5 * S, true, 1.15f);
+    CHECK(s.steps == 1);
+    CHECK(bitair_caps_effective_mhz(&s.l, &th, 675) == 475.0f);
+    CHECK(bitair_caps_effective_mv(&s.l, &th, 675, 1225) <= bitair_curve_mv(500));
+    // A thermal cap above the limiter's own cap changes nothing.
+    s.th_cap = 600.0f;
+    sim_run(&s, 8 * S, true, 1.15f);
+    CHECK(s.steps == 2 && s.l.cap_mhz == 450.0f);
+    // Already at the 400 MHz floor and still over the limit: pause.
+    sim_t s2;
+    sim_init(&s2, 2000, 675, 1225);
+    s2.th_cap = BITAIR_LIM_MIN_MHZ;
+    sim_run(&s2, 31 * S, true, 1.0f);
+    sim_run(&s2, 10 * S, true, 2.3f);
+    CHECK(s2.steps == 0 && s2.pauses == 1);
 }
 
 static void test_limit_settings(void)
@@ -1372,6 +1403,7 @@ int main(void)
     test_limiter_fallback_stop_restarts_window();
     test_limiter_floor_off_grid();
     test_limiter_cap_reason();
+    test_limiter_steps_below_thermal_cap();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();
