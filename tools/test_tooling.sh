@@ -155,6 +155,68 @@ ok "endpoints: gzip data in the image" 1 "$(rc python3 -I "$E" "$T/fw.bin")"
 ok "endpoints: missing image" 2 "$(rc python3 -I "$E" "$T/no.bin")"
 ok "endpoints: CI scans the image" 1 "$(grep -c 'check_no_endpoints.py .*build/esp-miner.bin' "$S/.github/workflows/build.yml")"
 
+# make_otadata.py on synthetic backups, checked with the selection rules of the
+# ESP-IDF v6.0.2 bootloader (bootloader_common_loader.c).
+cat > "$T/od.py" <<'P'
+import struct, subprocess, sys, zlib
+tool, tmp = sys.argv[1:]
+SLOTS = {"factory": 0x10000, "ota_0": 0x710000, "ota_1": 0xB10000}
+NEW, PENDING, VALID, INVALID, ABORTED, UNDEF = 0, 1, 2, 3, 4, 0xFFFFFFFF
+crc = lambda seq: zlib.crc32(struct.pack("<I", seq), 0xFFFFFFFF)
+def entry(e):
+    if e is None: return b"\xff" * 0x1000
+    seq, state, bad = (e + (0,))[:3]
+    return (struct.pack("<I", seq) + b"\xff" * 20 + struct.pack("<II", state, crc(seq) ^ bad)).ljust(0x1000, b"\xff")
+def active(od):   # (slot, sector) the bootloader selects
+    ok = []
+    for i in 0, 1:
+        seq, state, c = struct.unpack("<I20xII", od[i * 0x1000:i * 0x1000 + 32])
+        if seq != UNDEF and state not in (INVALID, ABORTED) and c == crc(seq): ok.append((seq, i))
+    return ("ota_%d" % ((max(ok)[0] - 1) % 2), max(ok)[1]) if ok else ("factory", None)
+def run(a, b, empty=()):
+    od = entry(a) + entry(b)
+    with open(tmp + "/dump.bin", "wb") as f:
+        f.truncate(0x1000000)
+        for s, off in SLOTS.items():
+            f.seek(off); f.write(b"\xff" if s in empty else b"\xe9")
+        f.seek(0xF10000); f.write(od)
+    open(tmp + "/new.bin", "wb").close()
+    p = subprocess.run([sys.executable, "-I", "-B", tool, "--backup", tmp + "/dump.bin", "-o", tmp + "/new.bin"], capture_output=True, text=True)
+    return od, p, open(tmp + "/new.bin", "rb").read()
+bad = 0
+def check(name, cond, detail):
+    global bad
+    if not cond: bad += 1; print("FAIL otadata:", name, detail)
+# (sector 0, sector 1): the slot in use, or None if the tool must refuse.
+CASES = [
+    ("blank", None, None, "factory"), ("one entry", (1, UNDEF), None, "ota_0"),
+    ("both CRCs wrong", (1, VALID, 1), (2, VALID, 1), "factory"), ("newest CRC wrong", (5, VALID), (6, VALID, 1), "ota_0"),
+    ("all rejected", (5, ABORTED), (6, INVALID), "factory"), ("only entry rejected", (1, ABORTED), None, "factory"),
+    ("older entry rejected", (5, INVALID), (6, VALID), "ota_1"), ("older entry pending", (5, PENDING), (6, VALID), "ota_1"),
+    ("newest pending", (5, VALID), (6, PENDING), None), ("newest left is pending", (5, PENDING), (6, ABORTED), None),
+]
+for n, s in ("new", NEW), ("valid", VALID), ("undefined", UNDEF): CASES.append(("newest " + n, (5, VALID), (6, s), "ota_1"))
+for n, s in ("invalid", INVALID), ("aborted", ABORTED):
+    CASES += [("newest " + n, (5, VALID), (6, s), "ota_0"), ("newest %s, sectors swapped" % n, (7, s), (6, VALID), "ota_1")]
+for name, a, b, used in CASES:
+    od, p, new = run(a, b)
+    if used is None:
+        check(name, p.returncode == 1 and not new and "Traceback" not in p.stderr and "new backup" in p.stderr, (p.returncode, p.stdout, p.stderr))
+        continue
+    slot, i = active(od)
+    assert slot == used, name
+    target = "ota_1" if used == "ota_0" else "ota_0"
+    check(name, p.returncode == 0 and "runs from: %s\n" % used in p.stdout and " %#x esp-miner.bin" % SLOTS[target] in p.stdout, (p.stdout, p.stderr))
+    check(name + ": new otadata", len(new) == 0x2000 and active(new)[0] == target, len(new) and active(new))
+    if i is not None: check(name + ": entry in use kept", new[i * 0x1000:][:0x1000] == od[i * 0x1000:][:0x1000], "")
+for used, a in ("ota_1", (2, VALID)), ("factory", None):
+    od, p, new = run(a, None, {used})
+    check("no firmware in " + used, p.returncode == 1 and not new and used in p.stderr and "Traceback" not in p.stderr, (p.returncode, p.stdout))
+sys.exit(bad > 0)
+P
+ok "otadata: slot in use, target and kept entry" 0 "$(rc python3 -I -B "$T/od.py" "$S/tools/make_otadata.py" "$T")"
+grep FAIL "$T/out" >&2
+
 # The mock API test in run.sh writes nothing to the tree, and bytecode from other runs is ignored.
 repo; mkdir tools/mock_api; cp "$S"/tools/mock_api/*.py tools/mock_api/; commit mock
 CMD=$(grep '/test_bitair_mock_api.py"' "$S/test/bitair_host/run.sh")

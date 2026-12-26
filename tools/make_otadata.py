@@ -6,9 +6,9 @@ The Bitair partition table matches ESP-Miner: ota_0 at 0x710000, ota_1 at
 slot. Install this firmware into the OTHER slot so the stock image stays on
 the device, then write an otadata that selects it.
 
-From your own backup (recommended). Reads only the otadata and partition
-table, finds the slot the stock firmware runs from, and writes an otadata that
-selects the other slot while keeping the stock entry:
+From your own backup (recommended). Reads only the otadata and whether the
+selected slot has firmware, finds the slot the stock firmware runs from, and
+writes an otadata that selects the other slot while keeping the stock entry:
 
     python3 -I tools/make_otadata.py --backup my_bitair_backup.bin -o otadata-install.bin
 
@@ -18,7 +18,9 @@ Generic files (for release assets, no backup needed):
     python3 -I tools/make_otadata.py --select ota_1 -o otadata-select-ota1.bin
 
 otadata entry: ota_seq (u32), seq_label[20], ota_state (u32), crc32 of ota_seq.
-The bootloader boots slot (max_valid_seq - 1) % 2.
+The bootloader boots slot (max_valid_seq - 1) % 2. Entries marked INVALID or
+ABORTED don't count, and without a valid entry it boots factory (ESP-IDF
+v6.0.2, bootloader_common_loader.c).
 """
 import argparse
 import binascii
@@ -27,6 +29,8 @@ import sys
 
 OTADATA_OFF, OTADATA_LEN, SECTOR = 0xF10000, 0x2000, 0x1000
 SLOT_OFFSET = {"ota_0": 0x710000, "ota_1": 0xB10000}
+FACTORY_OFF, IMAGE_MAGIC = 0x10000, b"\xe9"
+PENDING_VERIFY, INVALID, ABORTED = 1, 3, 4   # esp_ota_img_states_t
 
 
 def crc(seq):
@@ -37,14 +41,14 @@ def entry(seq):
     return struct.pack("<I", seq) + b"\xff" * 20 + struct.pack("<I", 0xFFFFFFFF) + struct.pack("<I", crc(seq))
 
 
-def read_seqs(od):
-    seqs = []
+def active_entry(od):
+    """(seq, sector, state) of the entry the bootloader selects, or None."""
+    valid = []
     for i in range(2):
-        e = od[i * SECTOR:i * SECTOR + 32]
-        seq, = struct.unpack("<I", e[:4])
-        ok = seq != 0xFFFFFFFF and struct.unpack("<I", e[28:32])[0] == crc(seq)
-        seqs.append(seq if ok else 0)
-    return seqs
+        seq, state, c = struct.unpack_from("<I20xII", od, i * SECTOR)
+        if seq != 0xFFFFFFFF and state not in (INVALID, ABORTED) and c == crc(seq):
+            valid.append((seq, i, state))
+    return max(valid, default=None)
 
 
 def generic(slot):
@@ -58,20 +62,28 @@ def from_backup(path):
     with open(path, "rb") as f:
         f.seek(OTADATA_OFF)
         od = bytearray(f.read(OTADATA_LEN))
-    if len(od) != OTADATA_LEN:
-        sys.exit("backup is too small: pass a full 16 MB flash dump")
-    seqs = read_seqs(od)
-    cur = max(seqs)
-    if cur == 0:
-        running = "factory"
-        target = "ota_0"
-    else:
-        running = "ota_%d" % ((cur - 1) % 2)
-        target = "ota_1" if running == "ota_0" else "ota_0"
+        if len(od) != OTADATA_LEN:
+            sys.exit("backup is too small: pass a full 16 MB flash dump")
+        active = active_entry(od)
+        if active is None:
+            cur, victim, running = 0, 0, "factory"
+        else:
+            cur, sector, state = active
+            victim = 1 - sector   # keep the entry in use
+            running = "ota_%d" % ((cur - 1) % 2)
+            # A bootloader with rollback rejects this entry at the next start, one without boots it.
+            if state == PENDING_VERIFY:
+                sys.exit(f"can't tell which slot the unit uses: the firmware in {running} is still on its first start. "
+                         "Start the unit normally, let it run for a few minutes, and make a new backup")
+        f.seek(SLOT_OFFSET.get(running, FACTORY_OFF))
+        if f.read(1) != IMAGE_MAGIC:
+            # The bootloader would go on to another slot.
+            sys.exit(f"can't tell which slot the unit uses: {running} is selected, but it has no firmware in this backup. "
+                     "Check that the file is a full 16 MB dump of this unit")
+    target = "ota_1" if running == "ota_0" else "ota_0"
     new_seq = cur + 1
     if (new_seq - 1) % 2 != int(target[-1]):
         new_seq += 1
-    victim = seqs.index(min(seqs))   # overwrite the older sector, keep the current entry
     od[victim * SECTOR:(victim + 1) * SECTOR] = b"\xff" * SECTOR
     od[victim * SECTOR:victim * SECTOR + 32] = entry(new_seq)
     return bytes(od), running, target
