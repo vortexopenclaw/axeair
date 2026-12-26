@@ -108,13 +108,7 @@ jobs:
           python3 -I tools/test_extract_heatbit_endpoints.py
 
       - name: Check that the build has no Heatbit endpoints
-        run: |
-          for k in API_HOST MQTT_BROKER_HOST API_WS_PATH; do
-            if grep -E "^CONFIG_HEATBIT_${k}=\"[^\"]+\"" sdkconfig; then
-              echo "public builds must not seed Heatbit endpoints" >&2
-              exit 1
-            fi
-          done
+        run: python3 -I tools/check_no_endpoints.py sdkconfig build/esp-miner.bin
 
       - name: Package
         id: package
