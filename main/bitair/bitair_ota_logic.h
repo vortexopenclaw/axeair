@@ -122,7 +122,7 @@ typedef enum {
     BITAIR_PRE_SECURE_BOOT,      // AxeAir image on a Secure Boot chip
     BITAIR_PRE_CHIP_LOCKED,      // store-only on any locked chip
     BITAIR_PRE_NEEDS_SHA,        // store-only needs X-Image-SHA256
-    BITAIR_PRE_TRIAL_RUNNING,    // store-only would replace the rollback copy of a build on trial
+    BITAIR_PRE_TRIAL_RUNNING,    // any upload would erase the rollback copy of a build on trial
 } bitair_pre_t;
 
 bitair_pre_t bitair_upload_precheck(const bitair_upload_pre_t *in);

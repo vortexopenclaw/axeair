@@ -158,9 +158,11 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t;
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { (void)s; return 1; }
 void vTaskDelay(TickType_t t) { (void)t; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 0; }
+static int g_task_creates;
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, UBaseType_t prio, TaskHandle_t *h)
 {
     (void)fn; (void)name; (void)stack; (void)arg; (void)prio; (void)h;
+    g_task_creates++;
     return 0;
 }
 void vTaskDelete(TaskHandle_t t) { (void)t; }
@@ -929,6 +931,51 @@ static void test_crash_rollback_reason(void)
     CHECK(s_trial.state == BITAIR_TRIAL_NOT_BOOTED && strcmp(s_trial.reason, "not-booted") == 0 && s_trial.crashes == 0);
 }
 
+// Findings OTA-2: nothing erases the other slot while a build is on trial.
+static void test_no_install_during_trial(void)
+{
+    const char *queries[] = {NULL, "replaceStock=1", "returnToStock=1", "storeStockCopy=1"};
+    for (int i = 0; i < 4; i++) {
+        install_new();
+        reboot_unit(ESP_RST_SW, true);
+        CHECK(g_running == &P_OTA0 && s_trial_active);
+        g_ota_begins = g_erases = g_set_boot = g_restarts = 0;
+        const img_t *im = i < 2 ? &AIR_OLD : &STOCK38;
+        httpd_req_t r;
+        CHECK(upload(&r, im, queries[i], im->hex) == ESP_FAIL);
+        CHECK(strcmp(r.status, "409 Conflict") == 0);
+        CHECK(strstr(r.resp, "10 minute trial") != NULL && strstr(r.resp, "Try again") != NULL);
+        CHECK(r.body_off == 0 && g_ota_begins == 0 && g_erases == 0 && g_set_boot == 0 && g_restarts == 0);
+        CHECK(slot_holds(&P_OTA1, &AIR_NEW) && s_trial_active && !G.SYSTEM_MODULE.is_firmware_update);
+    }
+    // The install from GitHub: refused before the download task starts.
+    const char *status = NULL;
+    char msg[200] = "";
+    bitair_ota_set_global(&G);
+    g_task_creates = 0;
+    CHECK(bitair_ota_github_start("v2.15.4-air.9", true, &status, msg, sizeof(msg)) == ESP_FAIL);
+    CHECK(strcmp(status, "409 Conflict") == 0 && strstr(msg, "10 minute trial") != NULL && g_task_creates == 0);
+    // Rollback still works ...
+    for (int i = 0; i < 3; i++) reboot_unit(ESP_RST_PANIC, true);
+    CHECK(g_running == &P_OTA1 && s_trial.state == BITAIR_TRIAL_ROLLED_BACK);
+    // ... and so does returning to the stock copy on the unit.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    const char *label = NULL;
+    CHECK(s_trial_active && bitair_ota_return_to_stock(&label, msg, sizeof(msg)) == ESP_OK);
+    CHECK(label != NULL && strcmp(label, "factory") == 0 && g_boot == &P_FACTORY);
+    // After the trial an install works again.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    s_http_up = true;
+    bitair_ota_trial_poll();
+    s_trial_rt.healthy_since_us = esp_timer_get_time() - BITAIR_TRIAL_HEALTHY_HOLD_US;
+    bitair_ota_trial_poll();
+    CHECK(!s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    httpd_req_t r;
+    CHECK(upload(&r, &AIR_OLD, NULL, AIR_OLD.hex) == ESP_OK && g_boot == &P_OTA1);
+}
+
 static void test_logic(void)
 {
     bitair_upload_mode_t m;
@@ -955,6 +1002,9 @@ static void test_logic(void)
     CHECK(bitair_upload_precheck(&p) == BITAIR_PRE_AP_MODE);
     bitair_upload_pre_t q = {.mode = BITAIR_UPLOAD_RETURN_TO_STOCK, .secure_boot_blocks = true, .chip_locked = true};
     CHECK(bitair_upload_precheck(&q) == BITAIR_PRE_OK);   // unchanged: return to stock works on locked units
+    q.trial_running = true;
+    CHECK(bitair_upload_precheck(&q) == BITAIR_PRE_TRIAL_RUNNING);
+    q.trial_running = false;
     q.mode = BITAIR_UPLOAD_INSTALL;
     CHECK(bitair_upload_precheck(&q) == BITAIR_PRE_SECURE_BOOT);
     q.secure_boot_blocks = false;
@@ -989,6 +1039,7 @@ int main(void)
     test_store_during_slot_refresh();
     test_other_modes_unchanged();
     test_crash_rollback_reason();
+    test_no_install_during_trial();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

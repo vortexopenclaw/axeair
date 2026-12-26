@@ -75,6 +75,11 @@ recovery.
    such stretch has started within 30 minutes of a boot, or it crashes 3 times, the device returns to the previous
    version by itself (see [Trial and rollback](#trial-and-rollback)).
 
+While a new version is on trial, nothing else can be installed: a second install, a browser upload (also with
+`?returnToStock=1`), and a stored stock copy are refused with a 409 before anything is erased. The other slot is the
+way back, so it has to stay intact. Try again when the trial has finished. The rollback and **Return to Heatbit
+firmware** work during the trial, because they only select a slot that's already on the unit.
+
 Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image downloads and is written. A browser
 upload goes to `POST /api/system/OTA`, with `?replaceStock=1` only after the confirmation in step 3. Scripts and tools
 must send the same confirmation.
@@ -87,8 +92,8 @@ Heatbit firmware copy on the unit when they're missing (see [heatbit-app-link.md
 `POST /api/bitair/ota/github` with `{"tag":"v2.15.4-air.3","replaceStock":false}` starts it. The firmware:
 
 1. Refuses right away (with the reason) in AP mode, on a chip with Secure Boot on, for a tag that isn't exactly
-   `v<major>.<minor>.<patch>-air.<n>` (digits only), while another upload or install runs, or when the slot policy
-   says no. `replaceStock` is the same one-time confirmation as `?replaceStock=1`.
+   `v<major>.<minor>.<patch>-air.<n>` (digits only), while the running version is on trial, while another upload or
+   install runs, or when the slot policy says no. `replaceStock` is the same one-time confirmation as `?replaceStock=1`.
 2. Builds the addresses from the configured `updateRepo` (validated as `owner/repo`) and the tag only:
    `https://github.com/<updateRepo>/releases/download/<tag>/SHA256SUMS` and `.../esp-miner.bin`. Nothing else from
    the request ends up in a URL.

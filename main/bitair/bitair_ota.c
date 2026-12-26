@@ -968,6 +968,8 @@ static bool ap_mode(void)
 
 #define SECURE_BOOT_REFUSAL "Secure Boot is on in this chip's eFuses, so an unsigned AxeAir image would not start. Not installed"
 
+#define TRIAL_REFUSAL "The running version is still on its 10 minute trial and the other slot is its way back. Try again when the trial has finished"
+
 static bool trial_running(void)
 {
     return s_trial_active || s_trial.state == BITAIR_TRIAL_PENDING || bitair_early_armed(&s_early);
@@ -1037,8 +1039,7 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
             res = fail(req, "409 Conflict", "The chip reports a lock (see chipLock in /api/system/info). Not stored");
             goto done;
         case BITAIR_PRE_TRIAL_RUNNING:
-            res = fail(req, "409 Conflict",
-                       "The running version is still on trial and the inactive slot is its way back. Wait until it has committed");
+            res = fail(req, "409 Conflict", TRIAL_REFUSAL);
             goto done;
         case BITAIR_PRE_NEEDS_SHA:
             res = fail(req, "400 Bad Request", "storeStockCopy needs the X-Image-SHA256 header");
@@ -1349,6 +1350,10 @@ esp_err_t bitair_ota_github_start(const char *tag, bool replace_stock, const cha
     }
     if (bitair_lock_blocks_ota()) {
         snprintf(msg, msg_len, SECURE_BOOT_REFUSAL);
+        return ESP_FAIL;
+    }
+    if (trial_running()) {
+        snprintf(msg, msg_len, TRIAL_REFUSAL);
         return ESP_FAIL;
     }
     if (!bitair_release_tag_valid(tag)) {

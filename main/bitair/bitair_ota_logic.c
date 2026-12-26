@@ -155,9 +155,10 @@ bitair_pre_t bitair_upload_precheck(const bitair_upload_pre_t *in)
     if (in == NULL || in->ap_mode) return BITAIR_PRE_AP_MODE;
     switch (in->mode) {
         case BITAIR_UPLOAD_INSTALL:
-            return in->secure_boot_blocks ? BITAIR_PRE_SECURE_BOOT : BITAIR_PRE_OK;
+            if (in->secure_boot_blocks) return BITAIR_PRE_SECURE_BOOT;
+            return in->trial_running ? BITAIR_PRE_TRIAL_RUNNING : BITAIR_PRE_OK;
         case BITAIR_UPLOAD_RETURN_TO_STOCK:
-            return BITAIR_PRE_OK;
+            return in->trial_running ? BITAIR_PRE_TRIAL_RUNNING : BITAIR_PRE_OK;
         case BITAIR_UPLOAD_STORE_STOCK:
             if (in->chip_locked || in->secure_boot_blocks) return BITAIR_PRE_CHIP_LOCKED;
             if (in->trial_running) return BITAIR_PRE_TRIAL_RUNNING;
