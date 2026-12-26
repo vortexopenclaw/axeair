@@ -175,6 +175,7 @@ typedef struct httpd_req {
     const uint8_t *body;
     size_t body_off;
     int fail_after;           // >0: the connection breaks after this many bytes
+    int64_t recv_us;          // time each read takes
     char status[48];          // response status ("" = 200 OK)
     char resp[512];           // response body
     char type[32];

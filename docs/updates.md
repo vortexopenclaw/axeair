@@ -77,7 +77,8 @@ recovery.
 
 While a new version is on trial, nothing else can be installed: a second install, a browser upload (also with
 `?returnToStock=1`), and a stored stock copy are refused with a 409 before anything is erased. The other slot is the
-way back, so it has to stay intact. Try again when the trial has finished. The rollback and **Return to Heatbit
+way back, so it has to stay intact. A refused upload is received to the end (30 seconds at most) without being stored,
+so the browser can show the reason. Try again when the trial has finished. The rollback and **Return to Heatbit
 firmware** work during the trial, because they only select a slot that's already on the unit.
 
 Settings, Wi-Fi, and the pool are kept. Mining keeps running while the image downloads and is written. A browser

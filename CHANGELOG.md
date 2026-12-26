@@ -24,6 +24,7 @@ the GitHub Releases page.
 
 - While a new version is on trial, no other install or upload is accepted. The other slot is the way back, so it stays
   untouched. The page shows this reason and no longer suggests a manual upload that would be refused too.
+- When the unit refuses an upload, the page shows the reason. Before, the connection was often cut first.
 - An update is not installed when the unit can't save its trial record, because it would have no way back.
 - A new version that hangs, before or after Wi-Fi is up, now goes back to the previous version once the 30-minute trial
   limit has passed.

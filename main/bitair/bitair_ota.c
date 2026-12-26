@@ -1034,6 +1034,18 @@ static int recv_some(void *ctx, uint8_t *buf, size_t want)
     return HTTPD_SOCK_ERR_TIMEOUT;
 }
 
+// After a refusal: read and drop the rest of the upload. Closing with unread
+// data resets the connection, and the client loses the reason. Ends when the
+// client goes quiet (one receive timeout) or after 30 s.
+#define DRAIN_MAX_US (30 * 1000000LL)
+static void drain_body(httpd_req_t *req)
+{
+    char buf[1024];
+    int64_t end = esp_timer_get_time() + DRAIN_MAX_US;
+    while (httpd_req_recv(req, buf, sizeof(buf)) > 0 && esp_timer_get_time() < end) {
+    }
+}
+
 static bool ap_mode(void)
 {
     wifi_mode_t mode;
@@ -1162,6 +1174,7 @@ esp_err_t bitair_ota_upload(httpd_req_t *req, GlobalState *gs)
 
 done:
     free(j);
+    drain_body(req);
     return res;
 }
 

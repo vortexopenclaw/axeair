@@ -451,6 +451,7 @@ int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
 {
     size_t left = r->content_len - r->body_off;
     if (r->fail_after > 0 && r->body_off >= (size_t)r->fail_after) return -1;
+    g_now += r->recv_us;
     if (left == 0) return 0;
     size_t n = len < left ? len : left;
     if (n > 1500) n = 1500;   // like TCP segments
@@ -1000,7 +1001,8 @@ static void test_no_install_during_trial(void)
         CHECK(upload(&r, im, queries[i], im->hex) == ESP_FAIL);
         CHECK(strcmp(r.status, "409 Conflict") == 0);
         CHECK(strstr(r.resp, "10 minute trial") != NULL && strstr(r.resp, "Try again") != NULL);
-        CHECK(r.body_off == 0 && g_ota_begins == 0 && g_erases == 0 && g_set_boot == 0 && g_restarts == 0);
+        CHECK(r.body_off == r.content_len);   // read, so the connection isn't reset before the reason arrives
+        CHECK(g_ota_begins == 0 && g_erases == 0 && g_set_boot == 0 && g_restarts == 0);
         CHECK(slot_holds(&P_OTA1, &AIR_NEW) && s_trial_active && !G.SYSTEM_MODULE.is_firmware_update);
     }
     // The install from GitHub: refused before the download task starts.
@@ -1029,6 +1031,20 @@ static void test_no_install_during_trial(void)
     CHECK(!s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
     httpd_req_t r;
     CHECK(upload(&r, &AIR_OLD, NULL, AIR_OLD.hex) == ESP_OK && g_boot == &P_OTA1);
+}
+
+// A refused upload is read to the end, but a slow or silent client can't hold the web server.
+static void test_refused_upload_is_drained(void)
+{
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    httpd_req_t r = {.content_len = AIR_OLD.len, .body = AIR_OLD.data, .recv_us = 4 * 1000000LL};
+    int64_t t0 = g_now;
+    CHECK(bitair_ota_upload(&r, &G) == ESP_FAIL && strstr(r.resp, "10 minute trial") != NULL);
+    CHECK(r.body_off > 0 && r.body_off < r.content_len);
+    CHECK(g_now - t0 <= 35 * 1000000LL);
+    r = (httpd_req_t){.content_len = AIR_OLD.len, .body = AIR_OLD.data, .fail_after = 5000};
+    CHECK(bitair_ota_upload(&r, &G) == ESP_FAIL && r.body_off < r.content_len);
 }
 
 // Findings OTA-3: no trial record, no install.
@@ -1294,6 +1310,7 @@ int main(void)
     test_other_modes_unchanged();
     test_crash_rollback_reason();
     test_no_install_during_trial();
+    test_refused_upload_is_drained();
     test_trial_save_fails();
     test_trial_end_and_install();
     test_deadline_without_bitair_task();
