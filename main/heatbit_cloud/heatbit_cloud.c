@@ -1395,6 +1395,12 @@ static void pool_try_finish(void)
     if (s_pool_state != POOL_WAIT_STOP) {
         return;
     }
+    if (!s_gs->SYSTEM_MODULE.mining_paused) {
+        /* Leaving purifier Off or POST resume ended the pause: the switch
+         * still needs one. pool_finish releases it. */
+        s_gs->SYSTEM_MODULE.mining_paused = true;
+        s_pool_paused = true;
+    }
     /* stratum_idle: transport is also NULL while the task resolves the old
      * pool's name, and it would go on with the old strings. */
     bool stopped = !s_gs->ASIC_initalized && s_gs->transport == NULL && s_gs->stratum_idle &&

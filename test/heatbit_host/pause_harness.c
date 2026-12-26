@@ -353,6 +353,33 @@ static void test_on_during_pool_switch(void)
     }
 }
 
+/* The ASIC and the stratum task follow the pause, the cloud task keeps looping. */
+static void loop_switch(void)
+{
+    for (int i = 0; i < 300 && s_pool_state != POOL_IDLE; i++) {
+        if (SYS.mining_paused) stratum_stops(); else stratum_running();
+        t_us += 500000;
+        pool_try_finish();
+    }
+}
+
+/* Purifier Off left, or POST resume, during a switch: it still ends live. */
+static void test_pause_released_during_switch(void)
+{
+    reset();
+    purifier("off"); app_pool(); purifier("auto");
+    loop_switch();
+    CHECK(new_pool_live() && !s_st.restart_required && !SYS.mining_paused);
+    reset();
+    app_pool(); user_resume();
+    loop_switch();
+    CHECK(new_pool_live() && !s_st.restart_required && !SYS.mining_paused);
+    reset();                            /* owner pause in between: it stays */
+    app_pool(); user_resume(); pool_try_finish(); user_pause();
+    loop_switch();
+    CHECK(new_pool_live() && SYS.mining_paused && SYS.user_paused);
+}
+
 /* L4-1: link off during a switch, through the real task loop. */
 static void link_off_script(int n)
 {
@@ -465,6 +492,7 @@ int main(void)
     test_resume_after_app_off();
     test_app_fan_speed_keeps_owner_pause();
     test_on_during_pool_switch();
+    test_pause_released_during_switch();
     test_link_off_during_switch();
     test_endpoints_cleared();
     test_reload_only_when_idle();
