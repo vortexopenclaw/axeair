@@ -66,6 +66,16 @@ cc -std=c11 -O1 $SAN -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-fun
    -I"$HERE/ota_harness/stubs" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
    "$HERE/ota_harness/harness.c" "$ROOT/main/bitair/bitair_ota_logic.c" "${OUT}_cjson.o" -o "${OUT}_ota_harness"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"
+# Findings N-1: inlined into bitair_ota_upload, the 1 KB buffer of drain_body
+# sat on the web server stack during every upload. At the firmware's -O2 it
+# must stay a function of its own.
+cc -std=c11 -O2 -w -I"$HERE/ota_harness/stubs" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
+   -c "$HERE/ota_harness/harness.c" -o "${OUT}_ota_o2.o"
+if ! nm "${OUT}_ota_o2.o" | grep -q ' [tT] _*drain_body'; then
+    echo "FAIL drain_body is inlined: its 1 KB buffer stays on the web server stack during uploads" >&2
+    exit 1
+fi
+echo "drain_body is not inlined"
 
 # The real settings cache (main/nvs_config.c) against a fake NVS store and
 # save queue: a write of a missing key's default value must store the key.

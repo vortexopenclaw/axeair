@@ -1036,9 +1036,10 @@ static int recv_some(void *ctx, uint8_t *buf, size_t want)
 
 // After a refusal: read and drop the rest of the upload. Closing with unread
 // data resets the connection, and the client loses the reason. Ends when the
-// client goes quiet (one receive timeout) or after 30 s.
+// client goes quiet (one receive timeout) or after 30 s. Never inlined: the
+// buffer would sit in bitair_ota_upload's frame while the image is written.
 #define DRAIN_MAX_US (30 * 1000000LL)
-static void drain_body(httpd_req_t *req)
+static __attribute__((noinline)) void drain_body(httpd_req_t *req)
 {
     char buf[1024];
     int64_t end = esp_timer_get_time() + DRAIN_MAX_US;
