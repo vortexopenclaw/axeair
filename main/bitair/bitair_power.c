@@ -364,6 +364,8 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
             (l->last_step_us == 0 || now - l->last_step_us >= BITAIR_LIM_STEP_SETTLE_US)) {
             float eff = bitair_limiter_effective_mhz(l, l->req_mhz);
             float next = eff - BITAIR_LIM_STEP_MHZ;
+            // Off the 25 MHz grid: try the floor itself before pausing.
+            if (next < BITAIR_LIM_MIN_MHZ && eff > BITAIR_LIM_MIN_MHZ) next = BITAIR_LIM_MIN_MHZ;
             bitair_lim_why_t why = over_a ? BITAIR_LIM_WHY_INPUT_CURRENT : BITAIR_LIM_WHY_CORE_POWER;
             l->last_step_us = now;
             l->over_since_us = now;

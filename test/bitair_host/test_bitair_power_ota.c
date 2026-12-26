@@ -642,6 +642,32 @@ static void test_limiter_fallback_stop_restarts_window(void)
     CHECK(bitair_limiter_effective_mhz(&s.l, 675) == 675.0f);
 }
 
+// A setting off the 25 MHz grid: the last step lands on the 400 MHz floor
+// before the limiter gives up and pauses.
+static void test_limiter_floor_off_grid(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 420, 1250);
+    bitair_limiter_set_limits(&s.l, 2000, 16.0f);
+    float lowest = 420.0f;
+    for (int i = 0; i < 2 * 2400; i++) {
+        float f = bitair_limiter_effective_mhz(&s.l, 420), v = bitair_limiter_effective_mv(&s.l, 1250);
+        if (f < lowest) lowest = f;
+        float core = bitair_predict_core_w(13.8f, 600, 1150, f, v);
+        sim_step(&s, true, bitair_input_a_from_core(core, 15.0f), core + BITAIR_AXEOS_POWER_OFFSET_W);
+    }
+    CHECK(s.steps >= 1);
+    CHECK(lowest == BITAIR_LIM_MIN_MHZ);
+    CHECK(s.pauses == 0 && s.latches == 0);
+    // Still over the limit at 400 MHz: pauses as before.
+    sim_t s2;
+    sim_init(&s2, 2000, 420, 1250);
+    sim_run(&s2, 31 * S, true, 1.0f);
+    sim_run(&s2, 30 * S, true, 2.3f);
+    CHECK(s2.steps == 1 && s2.pauses == 1);
+    CHECK(bitair_limiter_wants_pause(&s2.l));
+}
+
 static void test_limit_settings(void)
 {
     CHECK(bitair_input_limit_valid(2000, false));
@@ -1311,6 +1337,7 @@ int main(void)
     test_limiter_rapid_restart_no_regrace();
     test_limiter_fallback_keeps_cap();
     test_limiter_fallback_stop_restarts_window();
+    test_limiter_floor_off_grid();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();
