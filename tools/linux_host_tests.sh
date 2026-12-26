@@ -18,7 +18,7 @@ GITDIR=$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 exec docker run --rm -v "$ROOT:$ROOT:ro" -v "$GITDIR:$GITDIR:ro" -w "$ROOT" \
     -e DEBIAN_FRONTEND=noninteractive "$IMAGE" sh -euc '
 apt-get update -qq >/dev/null
-apt-get install -y -qq gcc libc6-dev libssl-dev python3 python3-cryptography git >/dev/null
+apt-get install -y -qq gcc libc6-dev libssl-dev python3 python3-cryptography git curl >/dev/null
 git config --global --add safe.directory "*"
 export TMPDIR=$(mktemp -d)
 sh test/bitair_host/run.sh

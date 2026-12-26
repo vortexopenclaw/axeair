@@ -86,3 +86,8 @@ PYTHON=${PYTHON:-python3}
 echo
 echo "== check_docs: release notes, trial timing, install guide, preset migration"
 sh "$HERE/check_docs.sh"
+
+# The repository tools and workflows (temporary repositories, loopback mock).
+echo
+echo "== test_tooling: privacy check, pre-push, upstream sync, endpoint check, preset script"
+bash "$ROOT/tools/test_tooling.sh"
