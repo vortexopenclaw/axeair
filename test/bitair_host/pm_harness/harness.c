@@ -59,6 +59,7 @@ static struct {
 } nvs;
 
 static float g_chip_temp = 45.0f, g_vr_temp = 55.0f;
+static bool asic_no_answer;    // the chip does not answer the init
 
 // bitair glue state
 static bitair_limiter_t s_lim;
@@ -311,7 +312,7 @@ void ASIC_set_nonce_space(GlobalState *g)
 uint8_t ASIC_init(GlobalState *g)
 {
     chip.init_calls++;
-    if (chip.in_reset || chip.rail_v < 0.9f) return 0;      // no chip id answer
+    if (asic_no_answer || chip.in_reset || chip.rail_v < 0.9f) return 0;      // no chip id answer
     do_frequency_transition(g, fake_send_hash_frequency);   // components/asic/bm1370.c:317
     chip.init_ok++;
     return 1;
@@ -447,7 +448,7 @@ static bool am_loop_did_init, am_held;
 static void app_main_cold_boot_enter(void)
 {
     am_loop_did_init = !bitair_boot_init_begin();
-    am_held = am_loop_did_init || G.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause();
+    am_held = am_loop_did_init || G.SYSTEM_MODULE.mining_paused || G.SYSTEM_MODULE.hardware_fault || bitair_power_wants_pause();
 }
 
 static void app_main_cold_boot_finish(void)
@@ -460,7 +461,8 @@ static void app_main_cold_boot_finish(void)
     } else {
         POWER_MANAGEMENT_init_frequency(&G);
         chips = asic_initialize(&G, ASIC_INIT_COLD_BOOT, 0);
-        if (chips == 0 && (G.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause() || bitair_boot_init_stopped())) {
+        if (chips == 0 && (G.SYSTEM_MODULE.mining_paused || G.SYSTEM_MODULE.hardware_fault || bitair_power_wants_pause() ||
+                           bitair_boot_init_stopped())) {
             am_held = true;
             bitair_set_init_deferred();
         }
@@ -543,6 +545,8 @@ static void ev_mv_1225(void) { nvs.mv = 1225; }
 static void ev_freq_675(void) { nvs.mhz = 675.0f; }
 static void ev_patch_800(void) { nvs.mhz = 800.0f; }
 static void ev_fault(void) { chip.fault_gain = 1.15f; }
+static void ev_fan_fault(void) { G.SYSTEM_MODULE.hardware_fault = true; }
+static void ev_fan_ok(void) { G.SYSTEM_MODULE.hardware_fault = false; }
 
 // ---------------------------------------------------------------------------
 // Scenarios
@@ -696,6 +700,12 @@ static void ev_app_finish(void)
     b5_inits_while_app_busy = chip.init_calls;
     app_main_cold_boot_finish();
 }
+static void ev_app_finish_rail_off(void)
+{
+    asic_no_answer = true;
+    app_main_cold_boot_finish();
+    asic_no_answer = false;
+}
 static void scenario_toggle_during_app_block(void)
 {
     printf("\nB5. Off and On again while app_main is in its cold-boot block\n");
@@ -712,6 +722,30 @@ static void scenario_toggle_during_app_block(void)
     check(tasks_created == 1 && !app_main_returned, "mining tasks created although app_main's init found the rail off");
     check(chip.init_ok == 1 && G.ASIC_initalized && chip.pll_mhz == 600.0f && fabsf(chip.rail_v - 1.2f) < 0.001f,
           "the loop starts mining once app_main has left the block");
+}
+
+// B6. A fan fault is active when Wi-Fi connects (the loop switched the rail
+// off) and clears a minute later: the mining tasks must exist by then.
+static void scenario_boot_fan_fault(void)
+{
+    printf("\nB6. Fan fault before Wi-Fi is up, cleared a minute later\n");
+    world_reset(600.0f, 1200);
+    event_t ev[] = {
+        {2000, ev_fan_fault, false}, {5000, ev_cold_boot, false}, {65000, ev_fan_ok, false}, {120000, ev_finish, false},
+    };
+    run(ev, 4);
+    check(tasks_created == 1 && !app_main_returned, "mining tasks exist although the fault blocked the cold-boot init");
+    check(chip.init_calls == 1 && chip.init_ok == 1 && G.ASIC_initalized && chip.pll_mhz == 600.0f,
+          "one ASIC init, once the fault has cleared");
+
+    // The fault starts while app_main is in its block, the loop has not stopped mining yet.
+    world_reset(600.0f, 1200);
+    event_t ev2[] = {
+        {5000, ev_app_enter, false}, {6030, ev_fan_fault, false}, {6031, ev_app_finish_rail_off, false},
+        {65000, ev_fan_ok, false}, {120000, ev_finish, false},
+    };
+    run(ev2, 5);
+    check(tasks_created == 1 && !app_main_returned, "a fault during app_main's init defers it instead of giving up");
 }
 
 // C1. The ramp change itself: PATCH 400 -> 800 MHz at 1400 mV while mining.
@@ -795,6 +829,7 @@ int main(int argc, char **argv)
     scenario_boot_off_on_before_wifi();
     scenario_boot_toggle_before_wifi();
     scenario_toggle_during_app_block();
+    scenario_boot_fan_fault();
     scenario_ramp_up();
     scenario_preset_down_running();
     scenario_preset_up_running();

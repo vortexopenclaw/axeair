@@ -262,7 +262,7 @@ void app_main(void)
     }
 
     if (system_init_ret == ESP_OK) {
-        // Bitair: purifier Off, the app link's power off, or a power trip can
+        // Bitair: purifier Off, the app link's power off, a fan fault, or a power trip can
         // pause mining before this point. The core rail is off then, so a cold
         // boot init can't find the chip. Skip it and create the mining tasks
         // anyway: they wait for ASIC_initalized, and mining_start() does the
@@ -272,7 +272,8 @@ void app_main(void)
         // management task already initialised the chip: don't do it again.
         bool loop_did_init = bitair_boot && !bitair_boot_init_begin();
         bool bitair_held = loop_did_init ||
-                           (bitair_boot && (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause()));
+                           (bitair_boot && (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || GLOBAL_STATE.SYSTEM_MODULE.hardware_fault ||
+                                            bitair_power_wants_pause()));
         uint8_t chips = 0;
         if (loop_did_init) {
             ESP_LOGW(TAG, "Mining resumed before Wi-Fi connected: the power management task did the ASIC init");
@@ -287,7 +288,8 @@ void app_main(void)
             }
             chips = asic_initialize(&GLOBAL_STATE, ASIC_INIT_COLD_BOOT, 0);
             if (chips == 0 && bitair_boot &&
-                (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || bitair_power_wants_pause() || bitair_boot_init_stopped())) {
+                (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || GLOBAL_STATE.SYSTEM_MODULE.hardware_fault ||
+                 bitair_power_wants_pause() || bitair_boot_init_stopped())) {
                 // A pause raced the init and switched the rail off under it
                 // (it may be over already: the task resumes once this block ends).
                 ESP_LOGW(TAG, "ASIC init failed while mining was being paused: deferred until it resumes");

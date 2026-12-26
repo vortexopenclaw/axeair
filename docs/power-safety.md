@@ -192,7 +192,8 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
 - After a stop and start (purifier Off and On, or an overheat recovery), the loop ramps from the setting the restart
   applied, so the chip never runs faster than a new, lower setting.
 - One owner for the first ASIC init after boot. If the purifier goes Off and On while the unit still waits for
-  Wi-Fi, the power management loop starts mining and the boot code skips its own init.
+  Wi-Fi, the power management loop starts mining and the boot code skips its own init. A fan fault that is active
+  when Wi-Fi connects defers the init the same way, so mining starts once the fault clears.
 - The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
