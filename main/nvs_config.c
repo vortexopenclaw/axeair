@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdatomic.h>
 #include "display.h"
 #include "theme_api.h"
 #include "scoreboard.h"
@@ -54,6 +55,8 @@ static const char * TAG = "nvs_config";
 static QueueHandle_t nvs_save_queue = NULL;
 static nvs_handle_t handle;
 static SemaphoreHandle_t nvs_cache_mutex = NULL;
+// Writes per setting that the cache does not have yet (queued, or in nvs_task)
+static _Atomic uint16_t nvs_pending[NVS_CONFIG_COUNT];
 
 static Settings settings[NVS_CONFIG_COUNT] = {
     [NVS_CONFIG_WIFI_SSID]                             = {.nvs_key_name = "wifissid",        .type = TYPE_STR,   .default_value = {.str = (char *)CONFIG_ESP_WIFI_SSID},                .rest_name = "ssid",                               .min = 1,  .max = 32},
@@ -494,6 +497,7 @@ static void nvs_task(void *pvParameters)
                         break;
                 }
                 xSemaphoreGive(nvs_cache_mutex);
+                atomic_fetch_sub(&nvs_pending[update.key], 1);
 
                 switch (update.type) {
                     case TYPE_STR:
@@ -526,8 +530,9 @@ static void nvs_task(void *pvParameters)
                 }
                 if (old_str) free(old_str);
             } 
-            else if (update.type == TYPE_STR) {
-                free(update.value.str);
+            else {
+                if (update.type == TYPE_STR) free(update.value.str);
+                if (setting) atomic_fetch_sub(&nvs_pending[update.key], 1);
             }
         }
     }
@@ -719,17 +724,44 @@ char *nvs_config_get_string_indexed(NvsConfigKey key, int index)
     return result;
 }
 
+// The cache holds the last value set, so an equal value needs no write. While a
+// write is on its way the cache is old: a value equal to it must still be queued
+// (A, then B, then A again ends on A).
+static bool nvs_cache_is_current(NvsConfigKey key)
+{
+    return atomic_load(&nvs_pending[key]) == 0;
+}
+
+static bool nvs_string_is_current(NvsConfigKey key, const char *cached, const char *value)
+{
+    return nvs_cache_is_current(key) && cached && strcmp(cached, value) == 0;
+}
+
+static void nvs_queue_update(ConfigUpdate *update)
+{
+    // Counted before it is queued: nvs_task may finish it before xQueueSend returns
+    atomic_fetch_add(&nvs_pending[update->key], 1);
+    if (xQueueSend(nvs_save_queue, update, portMAX_DELAY) != pdTRUE) {
+        atomic_fetch_sub(&nvs_pending[update->key], 1);
+        if (update->type == TYPE_STR) free(update->value.str);
+    }
+}
+
 void nvs_config_set_string(NvsConfigKey key, const char *value)
 {
     Settings *setting = nvs_config_get_settings(key);
     if (!setting || setting->type != TYPE_STR || value == NULL) return;
     // Skip only when the key is stored with this value. A missing key reads
     // as its default, and writing the default must still store the key.
-    if (setting->is_set && setting->value[0].str && strcmp(setting->value[0].str, value) == 0) return;
+    // nvs_task frees the old string: compare under the mutex, queue without it.
+    xSemaphoreTake(nvs_cache_mutex, portMAX_DELAY);
+    bool same = setting->is_set && nvs_string_is_current(key, setting->value[0].str, value);
+    xSemaphoreGive(nvs_cache_mutex);
+    if (same) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_STR, .value.str = strdup(value) };
     if (!update.value.str) return;
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 void nvs_config_set_string_indexed(NvsConfigKey key, int index, const char *value)
@@ -737,11 +769,14 @@ void nvs_config_set_string_indexed(NvsConfigKey key, int index, const char *valu
     Settings *setting = nvs_config_get_settings(key);
     if (!setting || setting->type != TYPE_STR || setting->array_size < 1) return;
     if (index < 0 || index >= setting->array_size) return;
-    if (setting->value[index].str && strcmp(setting->value[index].str, value) == 0) return;
+    xSemaphoreTake(nvs_cache_mutex, portMAX_DELAY);
+    bool same = nvs_string_is_current(key, setting->value[index].str, value);
+    xSemaphoreGive(nvs_cache_mutex);
+    if (same) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_STR, .value.str = strdup(value), .index = index };
     if (!update.value.str) return;
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 uint16_t nvs_config_get_u16(NvsConfigKey key)
@@ -764,10 +799,10 @@ uint16_t nvs_config_get_u16(NvsConfigKey key)
 void nvs_config_set_u16(NvsConfigKey key, uint16_t value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_U16 || setting->value[0].u16 == value) return;
+    if (!setting || setting->type != TYPE_U16 || (nvs_cache_is_current(key) && setting->value[0].u16 == value)) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_U16, .value.u16 = value };
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 int32_t nvs_config_get_i32(NvsConfigKey key)
@@ -790,10 +825,10 @@ int32_t nvs_config_get_i32(NvsConfigKey key)
 void nvs_config_set_i32(NvsConfigKey key, int32_t value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_I32 || setting->value[0].i32 == value) return;
+    if (!setting || setting->type != TYPE_I32 || (nvs_cache_is_current(key) && setting->value[0].i32 == value)) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_I32, .value.i32 = value };
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 uint64_t nvs_config_get_u64(NvsConfigKey key)
@@ -816,10 +851,10 @@ uint64_t nvs_config_get_u64(NvsConfigKey key)
 void nvs_config_set_u64(NvsConfigKey key, uint64_t value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_U64 || setting->value[0].u64 == value) return;
+    if (!setting || setting->type != TYPE_U64 || (nvs_cache_is_current(key) && setting->value[0].u64 == value)) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_U64, .value.u64 = value };
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 float nvs_config_get_float(NvsConfigKey key)
@@ -842,10 +877,10 @@ float nvs_config_get_float(NvsConfigKey key)
 void nvs_config_set_float(NvsConfigKey key, float value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_FLOAT || fabsf(setting->value[0].f - value) < 0.001f) return;
+    if (!setting || setting->type != TYPE_FLOAT || (nvs_cache_is_current(key) && fabsf(setting->value[0].f - value) < 0.001f)) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_FLOAT, .value.f = value };
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 bool nvs_config_get_bool(NvsConfigKey key)
@@ -868,10 +903,10 @@ bool nvs_config_get_bool(NvsConfigKey key)
 void nvs_config_set_bool(NvsConfigKey key, bool value)
 {
     Settings *setting = nvs_config_get_settings(key);
-    if (!setting || setting->type != TYPE_BOOL || setting->value[0].b == value) return;
+    if (!setting || setting->type != TYPE_BOOL || (nvs_cache_is_current(key) && setting->value[0].b == value)) return;
 
     ConfigUpdate update = { .key = key, .type = TYPE_BOOL, .value.b = value };
-    xQueueSend(nvs_save_queue, &update, portMAX_DELAY);
+    nvs_queue_update(&update);
 }
 
 bool nvs_config_has_key(NvsConfigKey key)

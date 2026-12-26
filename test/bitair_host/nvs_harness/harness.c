@@ -51,6 +51,7 @@ typedef struct {
 } entry_t;
 static entry_t g_nvs[FAKE_KEYS];
 static int g_sets, g_commits;
+static bool g_flash_fails;   // every nvs_set_* returns an error
 
 static entry_t *find(const char *key, kind_t kind, bool create)
 {
@@ -135,6 +136,7 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len)
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value)
 {
     (void)h;
+    if (g_flash_fails) return ESP_FAIL;
     entry_t *e = find(key, K_STR, true);
     if (e == NULL) return ESP_ERR_NO_MEM;
     free(e->str);
@@ -156,6 +158,7 @@ esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value)
     esp_err_t name(nvs_handle_t h, const char *key, T value) \
     { \
         (void)h; \
+        if (g_flash_fails) return ESP_FAIL; \
         entry_t *e = find(key, K, true); \
         if (e == NULL) return ESP_ERR_NO_MEM; \
         e->num = (uint64_t)value; \
@@ -182,6 +185,7 @@ struct harness_sem { int taken; };
 jmp_buf g_task_exit;
 static int g_sent;
 static int g_receive_max = -1;   // >= 0: nvs_task stops after this many updates
+static void (*g_before_take)(void);   // runs once, right before the next mutex take
 
 QueueHandle_t xQueueCreate(unsigned n, unsigned item_size)
 {
@@ -196,6 +200,7 @@ QueueHandle_t xQueueCreate(unsigned n, unsigned item_size)
 BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait)
 {
     (void)wait;
+    CHECK(nvs_cache_mutex->taken == 0);   // blocking here with the mutex would stop nvs_task
     if (q->count == q->n) return pdFALSE;
     memcpy(q->buf + ((q->head + q->count) % q->n) * q->size, item, q->size);
     q->count++;
@@ -215,7 +220,16 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait)
 }
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return calloc(1, sizeof(struct harness_sem)); }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait) { (void)wait; s->taken++; return pdTRUE; }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait)
+{
+    (void)wait;
+    void (*other_task)(void) = g_before_take;
+    g_before_take = NULL;
+    if (other_task) other_task();
+    CHECK(s->taken == 0);   // not recursive
+    s->taken++;
+    return pdTRUE;
+}
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { s->taken--; return pdTRUE; }
 
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, unsigned prio,
@@ -325,6 +339,93 @@ static void test_migration_schema_key(void)
     CHECK(settings[NVS_CONFIG_OC_PRESET_KEEP].rest_name == NULL && settings[NVS_CONFIG_OC_PRESET_KEEP].type == TYPE_STR);
     CHECK(strlen(settings[NVS_CONFIG_OC_PRESET_KEEP].nvs_key_name) < NVS_KEY_NAME_MAX_SIZE);
     CHECK(strcmp(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name, settings[NVS_CONFIG_LAST_FW_FINGERPRINT].nvs_key_name) != 0);
+}
+
+// Findings FA-2: a setter compared with the cache only. A, then B, then A
+// again before nvs_task had B in the cache dropped the last write.
+static void set_all(bool second)
+{
+    nvs_config_set_string(NVS_CONFIG_HOSTNAME, second ? "two" : "one");
+    nvs_config_set_string_indexed(NVS_CONFIG_POOL, 3, second ? "{\"b\":2}" : "{\"a\":1}");
+    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, second ? 1200 : 1175);
+    nvs_config_set_i32(NVS_CONFIG_DISPLAY_TIMEOUT, second ? 7 : 5);
+    nvs_config_set_u64(NVS_CONFIG_BEST_DIFF, second ? 1ULL << 40 : 1ULL << 33);
+    nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, second ? 600.0f : 525.0f);
+    nvs_config_set_bool(NVS_CONFIG_INVERT_SCREEN, second);
+}
+
+static bool all_are(bool second)
+{
+    char *s = nvs_config_get_string(NVS_CONFIG_HOSTNAME);
+    char *p = nvs_config_get_string_indexed(NVS_CONFIG_POOL, 3);
+    bool ok = strcmp(s, second ? "two" : "one") == 0 && strcmp(p, second ? "{\"b\":2}" : "{\"a\":1}") == 0;
+    ok = ok && nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE) == (second ? 1200 : 1175);
+    ok = ok && nvs_config_get_i32(NVS_CONFIG_DISPLAY_TIMEOUT) == (second ? 7 : 5);
+    ok = ok && nvs_config_get_u64(NVS_CONFIG_BEST_DIFF) == (second ? 1ULL << 40 : 1ULL << 33);
+    ok = ok && nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY) == (second ? 600.0f : 525.0f);
+    ok = ok && nvs_config_get_bool(NVS_CONFIG_INVERT_SCREEN) == second;
+    free(s);
+    free(p);
+    return ok;
+}
+
+// Nothing on its way: setting what is stored must not queue a flash write.
+static bool idle_set_is_free(bool second)
+{
+    int sent = g_sent;
+    set_all(second);
+    return g_sent == sent;
+}
+
+static void other_task_sets_1175(void) { nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, 1175); }
+
+static void test_set_back_while_queued(void)
+{
+    // At every point of the queue: B is still queued, partly worked off, or done.
+    for (int k = 0; k <= 7; k++) {
+        fake_nvs_clear();
+        boot();
+        set_all(false);
+        drain();
+        CHECK(all_are(false) && idle_set_is_free(false));
+        set_all(true);
+        drain_n(k);
+        set_all(false);
+        drain();
+        CHECK(all_are(false));
+        CHECK(idle_set_is_free(false));
+        boot();
+        CHECK(all_are(false));   // and in flash
+    }
+    // B has left the queue, but isn't in the cache yet.
+    set_all(false);
+    drain();
+    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, 1200);
+    g_before_take = other_task_sets_1175;
+    drain();
+    CHECK(nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE) == 1175);
+    // Failed flash writes and an update that nvs_task refuses don't leave a
+    // setting "on its way" for good.
+    g_flash_fails = true;
+    set_all(true);
+    drain();
+    g_flash_fails = false;
+    CHECK(all_are(true) && idle_set_is_free(true));
+    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, 1150);
+    nvs_config_set_string(NVS_CONFIG_HOSTNAME, "refused");
+    settings[NVS_CONFIG_ASIC_VOLTAGE].type = TYPE_I32;
+    settings[NVS_CONFIG_HOSTNAME].type = TYPE_U16;
+    drain();
+    settings[NVS_CONFIG_ASIC_VOLTAGE].type = TYPE_U16;
+    settings[NVS_CONFIG_HOSTNAME].type = TYPE_STR;
+    CHECK(all_are(true) && idle_set_is_free(true));
+    // Nor does a write that didn't fit into the queue.
+    for (int i = 0; i < 30; i++) nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, (uint16_t)(1100 + i));
+    drain();
+    uint16_t last = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    int sent = g_sent;
+    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, last);
+    CHECK(last == 1119 && g_sent == sent);
 }
 
 // ---------------------------------------------------------------------------
@@ -487,6 +588,17 @@ static void test_patch_manual_after_pick(void)
     drain();
     CHECK(patch("{\"frequency\":525}"));
     CHECK(ends_on("custom", 525, 1200));
+    // Findings FA-2: the preset's writes are still queued, and the values set
+    // by hand are the old ones.
+    for (int k = 0; k <= 4; k++) {
+        unit_on("custom", 525, 1175);
+        CHECK(patch("{\"ocPreset\":\"stock\"}"));
+        drain();
+        poll_once();
+        drain_n(k);
+        CHECK(patch("{\"frequency\":525,\"coreVoltage\":1175}"));
+        CHECK(ends_on("custom", 525, 1175));
+    }
     // A refused request and other settings leave the pick alone.
     unit_on("custom", 500, 1175);
     CHECK(patch("{\"ocPreset\":\"stock\"}"));
@@ -504,6 +616,7 @@ int main(void)
 {
     test_set_string_default_persists();
     test_migration_schema_key();
+    test_set_back_while_queued();
     test_patch_preset_and_values();
     test_patch_manual_after_pick();
     printf("nvs_harness: %d checks, %d failures\n", checks, failures);

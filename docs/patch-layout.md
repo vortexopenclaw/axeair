@@ -29,7 +29,7 @@ upstream's issue templates, because Issues are off.
 | `main/CMakeLists.txt` | Bitair and Heatbit sources, include dirs, and IDF components |
 | `main/Kconfig.projbuild` | "Project name and updates" menu (`BITAIR_PROJECT_NAME`, `BITAIR_UPDATE_REPO`) and "Heatbit app link" menu (feature switch, MQTT, reported version) |
 | `main/idf_component.yml` | `espressif/mqtt` (moved out of ESP-IDF in v6) |
-| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, and a string write of a missing key's default value that really stores the key |
+| `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, a string write of a missing key's default value that really stores the key, and setters that don't skip a value while an older write of the same setting is still queued |
 | `main/main.c` | update trial check right after NVS init; `bitair_fw_lineage_check()` right after the firmware fingerprint check; start the Bitair task and the Heatbit app link on Bitair boards |
 | `main/system.c`, `main/system.h` | `SYSTEM_firmware_fingerprints()`: the previous and the current firmware fingerprint, for the preset migration marker |
 | `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
