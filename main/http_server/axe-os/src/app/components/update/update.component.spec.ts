@@ -427,6 +427,21 @@ describe('UpdateComponent on Bitair builds', () => {
         }
       });
 
+      // Findings L8-3
+      it('uses status answers that take longer than the poll interval', fakeAsync(() => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        const slow = http.expectOne('/api/bitair/ota/github');
+        tick(INSTALL_POLL_MS * 1.5);
+        expect(slow.cancelled).toBeFalse();
+        slow.flush(status('downloading', { received: 840000, total: 2000000, percent: 42 }));
+        expect(component.progressLabel).toContain('42%');
+        component.ngOnDestroy();
+      }));
+
       it('keeps the Install button for a newer release and explains it', () => {
         component.checkLatestRelease = true;
         component.latestRelease$ = of(release);

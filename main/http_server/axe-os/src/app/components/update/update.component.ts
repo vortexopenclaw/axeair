@@ -1,5 +1,5 @@
 import { Component, ViewChild, ElementRef, OnDestroy } from '@angular/core';
-import { Observable, Subscription, map, first, switchMap, shareReplay, of, catchError, timer } from 'rxjs';
+import { Observable, Subscription, map, first, switchMap, exhaustMap, shareReplay, of, catchError, timer } from 'rxjs';
 import { HttpErrorResponse, HttpEventType } from '@angular/common/http';
 import { getHttpErrorMessage } from 'src/app/utils/error-handler';
 import { ToastrService } from 'ngx-toastr';
@@ -308,7 +308,8 @@ export class UpdateComponent implements OnDestroy {
     let seenRunning = false;
     let seenVerifying = false;
     this.installPoll = timer(INSTALL_POLL_MS, INSTALL_POLL_MS).pipe(
-      switchMap(() => this.bitairApi.githubInstallStatus().pipe(catchError(() => of(null)))),
+      // Not switchMap: it would cancel every answer slower than the interval.
+      exhaustMap(() => this.bitairApi.githubInstallStatus().pipe(catchError(() => of(null)))),
     ).subscribe(st => {
       if (st) {
         this.installState = st;
