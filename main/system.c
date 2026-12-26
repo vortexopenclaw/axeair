@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -670,9 +671,12 @@ void SYSTEM_init_partitions(GlobalState * GLOBAL_STATE) {
     }
 }
 
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER; // the web server and the app link both reload pools
+
 void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i) {
     if (i < 0 || i >= MAX_POOLS) return;
-    
+    pthread_mutex_lock(&pool_lock);
+
     // Another task may be reading the old strings (API, screen): keep them
     // until the next reload of this pool.
     static PoolConfig retired[MAX_POOLS];
@@ -689,4 +693,5 @@ void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i) {
     free(retired[i].sv2_authority_pubkey);
     retired[i] = *cfg;
     *cfg = next;
+    pthread_mutex_unlock(&pool_lock);
 }

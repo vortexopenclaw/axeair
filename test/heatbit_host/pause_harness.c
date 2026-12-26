@@ -3,12 +3,15 @@
  * with its task loop, bitair.c, http_server.c, system.c). This file supplies
  * the state they use and stubs for the network, NVS and FreeRTOS. The ASIC and
  * the stratum task are modelled by a few flags. */
+#include <pthread.h>
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "bitair_logic.h"
 #include "cJSON.h"
@@ -182,7 +185,25 @@ static sv2_channel_type_t sv2_channel_type_from_string(const char *s) { (void)s;
 #define CONFIG_STRATUM_PW "x"
 #define CONFIG_STRATUM_DIFFICULTY 0
 #define CONFIG_STRATUM_TLS 0
+/* B-5: with race_on, two tasks reach each free() together, unless one is locked out. */
+static atomic_bool race_on;
+static atomic_int race_at[32];
+static _Thread_local int race_n;
+static void race_free(void *p)
+{
+    if (race_on && race_n < 32) {
+        atomic_int *at = &race_at[race_n++];
+        (*at)++;
+        for (int i = 0; race_on && *at < 2; i++) {
+            if (i == 300) race_on = false;
+            usleep(1000);
+        }
+    }
+    free(p);
+}
+#define free race_free
 #include "pause_ext_system.inc"
+#undef free
 #include "pause_ext_http.inc"
 #include "pause_ext_cloud.inc"
 #include "pause_ext_bitair.inc"
@@ -496,6 +517,20 @@ static void test_reload_keeps_strings_in_use(void)
     CHECK(strcmp(held, "old.example.invalid") == 0);
 }
 
+/* B-5: the app link and the web server reload the same pool at once (ASan). */
+static void *reload_task(void *arg) { (void)arg; SYSTEM_load_pool_from_nvs(&gs, 0); return NULL; }
+static void test_two_tasks_reload(void)
+{
+    reset();
+    SYSTEM_load_pool_from_nvs(&gs, 0);
+    race_on = true;
+    pthread_t t[2];
+    for (int i = 0; i < 2; i++) if (pthread_create(&t[i], NULL, reload_task, NULL) != 0) abort();
+    for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+    race_on = false;
+    CHECK(strcmp(SYS.pools[0].url, "old.example.invalid") == 0);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* keep the FAIL lines when ASan aborts */
@@ -512,6 +547,7 @@ int main(void)
     test_reload_waits_for_settings();
     test_sv2_primary_needs_restart();
     test_reload_keeps_strings_in_use();
+    test_two_tasks_reload();
     printf("pause and pool switch harness: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

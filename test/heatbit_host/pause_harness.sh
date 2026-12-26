@@ -15,9 +15,12 @@ trap 'rm -rf "$GEN"' EXIT
 # fn <file> <start of the definition>: prints that function
 fn() { awk -v p="$2" 'index($0,p)==1 && $0 !~ /;$/ {on=1} on {print} on && /^}/ {exit}' "$FW_ROOT/main/$1"; }
 
-for f in 'static void parse_pool_config_json(' 'void SYSTEM_load_pool_from_nvs('; do
-    fn system.c "$f"
-done > "$GEN/pause_ext_system.inc"
+{
+    grep '^static pthread_mutex_t pool_lock' "$FW_ROOT/main/system.c" || true
+    for f in 'static void parse_pool_config_json(' 'void SYSTEM_load_pool_from_nvs('; do
+        fn system.c "$f"
+    done
+} > "$GEN/pause_ext_system.inc"
 for f in POST_mining_pause POST_mining_resume; do
     fn http_server/http_server.c "static esp_err_t $f("
 done > "$GEN/pause_ext_http.inc"
