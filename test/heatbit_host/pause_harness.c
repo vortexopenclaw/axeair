@@ -349,13 +349,82 @@ static void test_endpoints_cleared(void)
     CHECK(!SYS.mining_paused && s_st.restart_required);
 }
 
+/* L4-3: no live reload while the stratum task or the coordinator can still use
+ * the old strings. */
+static void test_reload_only_when_idle(void)
+{
+    reset();
+    app_pool(); stratum_stops();
+    gs.stratum_idle = false;            /* still resolving the old pool's name */
+    pool_try_finish();
+    CHECK(!new_pool_live() && s_pool_state == POOL_WAIT_STOP);
+    gs.stratum_idle = true;
+    pool_try_finish();
+    CHECK(new_pool_live() && !SYS.mining_paused && !s_st.restart_required);
+    for (int i = 0; i < 2; i++) {       /* the coordinator probes the primary */
+        reset();
+        if (i == 0) SYS.is_using_fallback = true; else SYS.pools_unavailable = true;
+        stratum_stops();
+        app_pool();
+        CHECK(!new_pool_live() && s_st.restart_required && s_pool_state == POOL_IDLE && !SYS.mining_paused);
+        CHECK(strstr(nvs_pool, "new.example.invalid") != NULL);
+    }
+    reset();                            /* a pool failure during the switch */
+    app_pool(); stratum_stops(); SYS.pools_unavailable = true;
+    pool_try_finish();
+    CHECK(!new_pool_live());
+    t_us += POOL_STOP_TIMEOUT_US + 1;
+    pool_try_finish();
+    CHECK(!new_pool_live() && s_st.restart_required && !SYS.mining_paused);
+}
+
+/* L4-4: the settings cache is behind the write. */
+static void test_reload_waits_for_settings(void)
+{
+    reset();
+    stratum_stops();
+    nvs_delay = 3;
+    app_pool();
+    CHECK(new_pool_live() && !s_st.restart_required);
+    reset();                            /* never seen in the cache: no false "applied live" */
+    stratum_stops();
+    nvs_delay = 1000;
+    app_pool();
+    CHECK(!new_pool_live() && s_st.restart_required);
+}
+
+/* L4-7: SV2 primary, SV1 fallback chosen by the coordinator. */
+static void test_sv2_primary_needs_restart(void)
+{
+    reset();
+    SYS.pools[0].protocol = STRATUM_PROTOCOL_V2;
+    SYS.is_using_fallback = true;
+    app_pool(); stratum_stops(); pool_try_finish();
+    CHECK(!new_pool_live() && s_st.restart_required);
+    CHECK(strstr(s_st.pool_state, "restart to apply") != NULL);
+}
+
+/* L4-3: a reader in another task may hold a string across a reload (ASan). */
+static void test_reload_keeps_strings_in_use(void)
+{
+    reset();
+    const char *held = SYS.pools[0].url;
+    SYSTEM_load_pool_from_nvs(&gs, 0);
+    CHECK(strcmp(held, "old.example.invalid") == 0);
+}
+
 int main(void)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* keep the FAIL lines when ASan aborts */
     test_api_pause_while_purifier_off();
     test_owner_pause_stays();
     test_on_during_pool_switch();
     test_link_off_during_switch();
     test_endpoints_cleared();
+    test_reload_only_when_idle();
+    test_reload_waits_for_settings();
+    test_sv2_primary_needs_restart();
+    test_reload_keeps_strings_in_use();
     printf("pause and pool switch harness: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

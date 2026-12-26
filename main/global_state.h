@@ -197,6 +197,7 @@ typedef struct GlobalState
     struct sv2_noise_ctx *sv2_noise_ctx;
 
     bool ASIC_initalized;
+    bool stratum_idle; // the V1 task waits for the ASIC and holds no pool strings
     bool psram_is_available;
     bool filesystem_is_available;
 

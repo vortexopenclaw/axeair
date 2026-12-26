@@ -203,6 +203,7 @@ static void decode_mining_notification(GlobalState * GLOBAL_STATE, const mining_
 void stratum_v1_task(void *pvParameters)
 {
     GlobalState *GLOBAL_STATE = (GlobalState *)pvParameters;
+    GLOBAL_STATE->stratum_idle = false;
 
     uint16_t pool_idx = GLOBAL_STATE->SYSTEM_MODULE.is_using_fallback ? GLOBAL_STATE->SYSTEM_MODULE.secondary_pool_index : GLOBAL_STATE->SYSTEM_MODULE.primary_pool_index;
     char *stratum_url = GLOBAL_STATE->SYSTEM_MODULE.pools[pool_idx].url;
@@ -229,9 +230,11 @@ void stratum_v1_task(void *pvParameters)
         }
 
         if (!GLOBAL_STATE->ASIC_initalized) {
+            GLOBAL_STATE->stratum_idle = true;
             vTaskDelay(1000 / portTICK_PERIOD_MS);
             continue;
         }
+        GLOBAL_STATE->stratum_idle = false;
 
         if (!wifi_is_connected()) {
             ESP_LOGI(TAG, "WiFi disconnected, attempting to reconnect...");

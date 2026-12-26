@@ -1245,6 +1245,28 @@ static bool json_num_eq(const cJSON *o, const char *key, int value)
 
 static void pool_try_finish(void);
 
+/* nvs_config setters are queued: waits until the settings cache has the pool. */
+static bool pool_saved(uint16_t idx, const char *js)
+{
+    for (int i = 0; i < 50; i++) {
+        char *cur = nvs_config_get_string_indexed(NVS_CONFIG_POOL, idx);
+        bool same = cur != NULL && strcmp(cur, js) == 0;
+        free(cur);
+        if (same) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+
+/* The coordinator probes the primary pool on its own while the fallback runs
+ * or no pool answers, so its strings can't be replaced then. */
+static bool coordinator_probes_primary(void)
+{
+    return s_gs->SYSTEM_MODULE.is_using_fallback || s_gs->SYSTEM_MODULE.pools_unavailable;
+}
+
 /* Applies the app's pool to the primary AxeOS pool (pool_config_apply). */
 static void apply_app_pool(const hb_pool_config_t *p)
 {
@@ -1320,16 +1342,20 @@ static void apply_app_pool(const hb_pool_config_t *p)
         return;
     }
     nvs_config_set_string_indexed(NVS_CONFIG_POOL, idx, js);
+    bool saved = pool_saved(idx, js);
     memset(js, 0, strlen(js));
     free(js);
     ESP_LOGW(TAG, "primary pool %u set from the Heatbit app: %s (user %s)", idx, url, p->worker);
 
     /* Live switch: stop mining through the pause path so the stratum task
-     * drops the connection and stops using the pool strings, reload, resume. */
-    if (s_gs->stratum_protocol != STRATUM_PROTOCOL_V1) {
+     * drops the connection and stops using the pool strings, reload, resume.
+     * Not while the fallback runs either: the primary may be SV2, and the
+     * coordinator keeps its protocol until a restart. */
+    bool sv2 = s_gs->stratum_protocol != STRATUM_PROTOCOL_V1;
+    if (sv2 || !saved || coordinator_probes_primary()) {
         st_lock();
         s_st.restart_required = true;
-        snprintf(s_st.pool_state, sizeof(s_st.pool_state), "saved, restart to apply (SV2 active)");
+        snprintf(s_st.pool_state, sizeof(s_st.pool_state), "saved, restart to apply%s", sv2 ? " (SV2 active)" : "");
         st_unlock();
         return;
     }
@@ -1366,7 +1392,10 @@ static void pool_try_finish(void)
     if (s_pool_state != POOL_WAIT_STOP) {
         return;
     }
-    bool stopped = !s_gs->ASIC_initalized && s_gs->transport == NULL;
+    /* stratum_idle: transport is also NULL while the task resolves the old
+     * pool's name, and it would go on with the old strings. */
+    bool stopped = !s_gs->ASIC_initalized && s_gs->transport == NULL && s_gs->stratum_idle &&
+                   !coordinator_probes_primary();
     if (stopped) {
         SYSTEM_load_pool_from_nvs(s_gs, s_gs->SYSTEM_MODULE.primary_pool_index);
         pool_finish("applied live", false);

@@ -95,7 +95,9 @@ like a firmware-update address are refused with HTTP 400.
 ### Pool from the app
 
 `heatbitPoolSync` (on by default) applies the pool chosen in the app to the primary AxeOS pool. With it on, local pool
-edits are replaced by the app's pool within about 30 seconds. The Air page shows the app's pool, so you can turn sync
+edits are replaced by the app's pool within about 30 seconds. The new pool is used without a restart when the primary
+pool runs on Stratum V1. While the fallback pool is in use, no pool answers, the active pool is Stratum V2, or the old
+connection doesn't stop within 2 minutes, the pool is only saved and `heatbitRestartRequired` is 1 until you restart. The Air page shows the app's pool, so you can turn sync
 off first and check it.
 
 ### Reported version

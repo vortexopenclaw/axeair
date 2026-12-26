@@ -23,7 +23,8 @@ for f in POST_mining_pause POST_mining_resume; do
 done > "$GEN/pause_ext_http.inc"
 for f in 'static bool cloud_wants_pause(' 'static void apply_power_state(' 'static void sync_local_power(' \
          'bool heatbit_cloud_holds_pause(' 'static void release_pause(' 'static bool json_str_eq(' \
-         'static bool json_num_eq(' 'static bool pool_saved(' 'static void apply_app_pool(' \
+         'static bool json_num_eq(' 'static bool pool_saved(' \
+         'static bool coordinator_probes_primary(' 'static void apply_app_pool(' \
          'static void pool_finish(' 'static void pool_try_finish(' 'static void heatbit_cloud_task('; do
     fn heatbit_cloud/heatbit_cloud.c "$f"
 done > "$GEN/pause_ext_cloud.inc"

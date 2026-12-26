@@ -673,20 +673,20 @@ void SYSTEM_init_partitions(GlobalState * GLOBAL_STATE) {
 void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i) {
     if (i < 0 || i >= MAX_POOLS) return;
     
+    // Another task may be reading the old strings (API, screen): keep them
+    // until the next reload of this pool.
+    static PoolConfig retired[MAX_POOLS];
     PoolConfig *cfg = &GLOBAL_STATE->SYSTEM_MODULE.pools[i];
-    free(cfg->url);
-    free(cfg->user);
-    free(cfg->pass);
-    free(cfg->cert);
-    free(cfg->sv2_authority_pubkey);
-    
-    cfg->url = NULL;
-    cfg->user = NULL;
-    cfg->pass = NULL;
-    cfg->cert = NULL;
-    cfg->sv2_authority_pubkey = NULL;
-
+    PoolConfig next = {0};
     char *json_str = nvs_config_get_string_indexed(NVS_CONFIG_POOL, i);
-    parse_pool_config_json(json_str, cfg, i);
+    parse_pool_config_json(json_str, &next, i);
     free(json_str);
+
+    free(retired[i].url);
+    free(retired[i].user);
+    free(retired[i].pass);
+    free(retired[i].cert);
+    free(retired[i].sv2_authority_pubkey);
+    retired[i] = *cfg;
+    *cfg = next;
 }
