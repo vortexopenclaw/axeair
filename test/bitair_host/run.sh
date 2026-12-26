@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host unit tests for the Bitair purifier logic, the fuse-safe power limiter,
 # the update policy and the chip lock check (no ESP-IDF required). Then the
-# power management loop harness, the fuzzers, the update and settings harnesses,
+# power management loop and regulator harnesses, the fuzzers, the update and settings harnesses,
 # and the release-notes and docs checks.
 #   STRICT=0    report harness violations without failing
 #   FUZZ_SCALE  fuzz iteration counts in percent (default 10, 100 = full run)
@@ -34,6 +34,16 @@ cc -std=gnu11 -O1 $SAN -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable 
    "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
    "$HERE/pm_harness/harness.c" -lm -o "${OUT}_pm_harness"
 STRICT=${STRICT:-1} "${OUT}_pm_harness"
+
+# The real regulator driver (main/power/TPS546.c) against a fake TPS546 whose
+# VOUT_MODE register can stop answering. (No shift check: upstream's SLINEAR11
+# conversion shifts a negative exponent, which gcc and clang define.)
+echo
+echo "== tps_harness: TPS546.c with failing VOUT_MODE reads"
+cc -std=gnu11 -O1 $SAN -fno-sanitize=shift -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function \
+   -I"$HERE/tps_harness/stubs" -I"$ROOT/main/power" -I"$ROOT/main" \
+   "$HERE/tps_harness/harness.c" -lm -o "${OUT}_tps_harness"
+"${OUT}_tps_harness"
 
 export FUZZ_SCALE=${FUZZ_SCALE:-10}
 echo

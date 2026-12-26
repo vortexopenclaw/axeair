@@ -386,11 +386,33 @@ static uint16_t float_2_slinear11(float value)
 }
 
 /**
+ * @brief Read VOUT_MODE, the exponent of every ULINEAR16 value
+ * The firmware never changes it, so a failed read uses the last good one.
+ * @param voutmode Pointer to store VOUT_MODE
+ * @return ESP_FAIL if it was never read: no voltage can be converted then
+ */
+static esp_err_t read_vout_mode(uint8_t *voutmode)
+{
+    static int last_voutmode = -1;
+    uint8_t value;
+
+    if (smb_read_byte(PMBUS_VOUT_MODE, &value) == ESP_OK) {
+        last_voutmode = value;
+    } else if (last_voutmode < 0) {
+        ESP_LOGE(TAG, "Could not read VOUT_MODE");
+        return ESP_FAIL;
+    }
+    *voutmode = last_voutmode;
+    return ESP_OK;
+}
+
+/**
  * @brief Convert a ULINEAR16 value into a float
  * the exponent comes from the VOUT_MODE bits[4..0]
  * stored in twos-complement
  * The mantissa occupies the full 16-bits of the value
  * @param value The ULINEAR16 value to convert
+ * @return NAN if VOUT_MODE is unknown
  */
 static float ulinear16_2_float(uint16_t value)
 {
@@ -398,7 +420,9 @@ static float ulinear16_2_float(uint16_t value)
     int exponent;
     float result;
 
-    smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
+    if (read_vout_mode(&voutmode) != ESP_OK) {
+        return NAN;
+    }
 
     if (voutmode & 0x10) {
         // exponent is negative
@@ -411,19 +435,21 @@ static float ulinear16_2_float(uint16_t value)
 }
 
 /**
- * @brief Convert a float value into a ULINEAR16
+ * @brief SMBus write a float value as a ULINEAR16
  * the exponent comes from the VOUT_MODE bits[4..0]
  * stored in twos-complement
  * The mantissa occupies the full 16-bits of the result
+ * Nothing is written if VOUT_MODE is unknown
+ * @param command The command to write
  * @param value The float value to convert
 */
-static uint16_t float_2_ulinear16(float value)
+static esp_err_t smb_write_ulinear16(uint8_t command, float value)
 {
     uint8_t voutmode;
     float exponent;
     uint16_t result;
 
-    smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
+    ESP_RETURN_ON_ERROR(read_vout_mode(&voutmode), TAG, "Voltage command %02X not sent", command);
     if (voutmode & 0x10) {
         // exponent is negative
         exponent = -1 * ((~voutmode & 0x1F) + 1);
@@ -433,39 +459,39 @@ static uint16_t float_2_ulinear16(float value)
 
     result = (value / powf(2.0, exponent));
 
-    return result;
+    return smb_write_word(command, result);
 }
 
 static esp_err_t TPS546_write_vout_limit_ratios(float vout_command)
 {
     ESP_LOGI(TAG, "Setting VOUT_OV_FAULT_LIMIT: %.2fx (%.2fV)", TPS546_INIT_VOUT_OV_FAULT_LIMIT,
              vout_command * TPS546_INIT_VOUT_OV_FAULT_LIMIT);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_OV_FAULT_LIMIT, float_2_ulinear16(TPS546_INIT_VOUT_OV_FAULT_LIMIT)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_OV_FAULT_LIMIT, TPS546_INIT_VOUT_OV_FAULT_LIMIT),
                         TAG, "Failed to write VOUT_OV_FAULT_LIMIT");
 
     ESP_LOGI(TAG, "Setting VOUT_OV_WARN_LIMIT: %.2fx (%.2fV)", TPS546_INIT_VOUT_OV_WARN_LIMIT,
              vout_command * TPS546_INIT_VOUT_OV_WARN_LIMIT);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_OV_WARN_LIMIT, float_2_ulinear16(TPS546_INIT_VOUT_OV_WARN_LIMIT)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_OV_WARN_LIMIT, TPS546_INIT_VOUT_OV_WARN_LIMIT),
                         TAG, "Failed to write VOUT_OV_WARN_LIMIT");
 
     ESP_LOGI(TAG, "Setting VOUT_MARGIN_HIGH: %.2fx (%.2fV)", TPS546_INIT_VOUT_MARGIN_HIGH,
              vout_command * TPS546_INIT_VOUT_MARGIN_HIGH);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_MARGIN_HIGH, float_2_ulinear16(TPS546_INIT_VOUT_MARGIN_HIGH)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_MARGIN_HIGH, TPS546_INIT_VOUT_MARGIN_HIGH),
                         TAG, "Failed to write VOUT_MARGIN_HIGH");
 
     ESP_LOGI(TAG, "Setting VOUT_MARGIN_LOW: %.2fx (%.2fV)", TPS546_INIT_VOUT_MARGIN_LOW,
              vout_command * TPS546_INIT_VOUT_MARGIN_LOW);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_MARGIN_LOW, float_2_ulinear16(TPS546_INIT_VOUT_MARGIN_LOW)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_MARGIN_LOW, TPS546_INIT_VOUT_MARGIN_LOW),
                         TAG, "Failed to write VOUT_MARGIN_LOW");
 
     ESP_LOGI(TAG, "Setting VOUT_UV_WARN_LIMIT: %.2fx (%.2fV)", TPS546_INIT_VOUT_UV_WARN_LIMIT,
              vout_command * TPS546_INIT_VOUT_UV_WARN_LIMIT);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_UV_WARN_LIMIT, float_2_ulinear16(TPS546_INIT_VOUT_UV_WARN_LIMIT)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_UV_WARN_LIMIT, TPS546_INIT_VOUT_UV_WARN_LIMIT),
                         TAG, "Failed to write VOUT_UV_WARN_LIMIT");
 
     ESP_LOGI(TAG, "Setting VOUT_UV_FAULT_LIMIT: %.2fx (%.2fV)", TPS546_INIT_VOUT_UV_FAULT_LIMIT,
              vout_command * TPS546_INIT_VOUT_UV_FAULT_LIMIT);
-    ESP_RETURN_ON_ERROR(smb_write_word(PMBUS_VOUT_UV_FAULT_LIMIT, float_2_ulinear16(TPS546_INIT_VOUT_UV_FAULT_LIMIT)),
+    ESP_RETURN_ON_ERROR(smb_write_ulinear16(PMBUS_VOUT_UV_FAULT_LIMIT, TPS546_INIT_VOUT_UV_FAULT_LIMIT),
                         TAG, "Failed to write VOUT_UV_FAULT_LIMIT");
 
     return ESP_OK;
@@ -547,7 +573,14 @@ esp_err_t TPS546_init(TPS546_CONFIG config)
     // ESP_LOGI(TAG, "--------------------------------");
     // ESP_LOGI(TAG, "Config version mismatch, writing new config values");
     ESP_LOGI(TAG, "Writing new config values");
-    smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
+    // Without VOUT_MODE no voltage or voltage limit can be written: retry like
+    // the ID read, then give up with the output still off.
+    esp_err_t mode_err = read_vout_mode(&voutmode);
+    for (int attempt = 1; mode_err != ESP_OK && attempt < max_attempts; ++attempt) {
+        vTaskDelay(pdMS_TO_TICKS(3));
+        mode_err = read_vout_mode(&voutmode);
+    }
+    ESP_RETURN_ON_ERROR(mode_err, TAG, "Regulator not configured");
     ESP_LOGI(TAG, "VOUT_MODE: %02x", voutmode);
     TPS546_write_entire_config();
     //}
@@ -758,13 +791,13 @@ void TPS546_write_entire_config(void)
     smb_write_word(PMBUS_VOUT_SCALE_LOOP, float_2_slinear11(tps546_config.TPS546_INIT_SCALE_LOOP));
 
     ESP_LOGI(TAG, "Setting VOUT_COMMAND: %.2fV", tps546_config.TPS546_INIT_VOUT_COMMAND);
-    smb_write_word(PMBUS_VOUT_COMMAND, float_2_ulinear16(tps546_config.TPS546_INIT_VOUT_COMMAND));
+    smb_write_ulinear16(PMBUS_VOUT_COMMAND, tps546_config.TPS546_INIT_VOUT_COMMAND);
 
     ESP_LOGI(TAG, "Setting VOUT_MAX: %.2fV", tps546_config.TPS546_INIT_VOUT_MAX);
-    smb_write_word(PMBUS_VOUT_MAX, float_2_ulinear16(tps546_config.TPS546_INIT_VOUT_MAX));
+    smb_write_ulinear16(PMBUS_VOUT_MAX, tps546_config.TPS546_INIT_VOUT_MAX);
 
     ESP_LOGI(TAG, "Setting VOUT_MIN: %.2fV", tps546_config.TPS546_INIT_VOUT_MIN);
-    smb_write_word(PMBUS_VOUT_MIN, float_2_ulinear16(tps546_config.TPS546_INIT_VOUT_MIN));
+    smb_write_ulinear16(PMBUS_VOUT_MIN, tps546_config.TPS546_INIT_VOUT_MIN);
 
     if (TPS546_write_vout_limit_ratios(tps546_config.TPS546_INIT_VOUT_COMMAND) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to write VOUT limit ratios");
@@ -927,12 +960,13 @@ float TPS546_get_vout(void)
     float vout;
 
     /* Get voltage output (ULINEAR16) */
-    if (smb_read_word(PMBUS_READ_VOUT, &u16_value) != ESP_OK) {
+    esp_err_t err = smb_read_word(PMBUS_READ_VOUT, &u16_value);
+    vout = err == ESP_OK ? ulinear16_2_float(u16_value) : NAN;
+    if (isnan(vout)) {
         ESP_LOGE(TAG, "Could not read Vout");
         s_read_fail_count++;
         return last_vout;
     } else {
-        vout = ulinear16_2_float(u16_value);
     #ifdef DEBUG_TPS546_MEAS
         ESP_LOGI(TAG, "Got Vout: %2.3f V", vout);
     #endif
@@ -1240,7 +1274,6 @@ static esp_err_t TPS546_parse_status(uint16_t status) {
  * @param volts The desired output voltage
 **/
 esp_err_t TPS546_set_vout(float volts) {
-    uint16_t value;
     uint8_t value8;
 
     if (volts == 0) {
@@ -1257,8 +1290,7 @@ esp_err_t TPS546_set_vout(float volts) {
             return ESP_FAIL;
         } else {
             /* set the output voltage */
-            value = float_2_ulinear16(volts);
-            if (smb_write_word(PMBUS_VOUT_COMMAND, value) != ESP_OK) {
+            if (smb_write_ulinear16(PMBUS_VOUT_COMMAND, volts) != ESP_OK) {
                 ESP_LOGE(TAG, "Could not set Vout to %1.2f V", volts);
                 return ESP_FAIL;
             }

@@ -33,7 +33,7 @@ upstream's issue templates, because Issues are off.
 | `main/main.c` | update trial check right after NVS init; `bitair_fw_lineage_check()` right after the firmware fingerprint check; start the Bitair task and the Heatbit app link on Bitair boards |
 | `main/system.c`, `main/system.h` | `SYSTEM_firmware_fingerprints()`: the previous and the current firmware fingerprint, for the preset migration marker |
 | `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
-| `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check) |
+| `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check), a failed VOUT_MODE read uses the last good value, and no voltage is sent when there is none |
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
 | `main/thermal/*`, `main/tasks/fan_controller_task.c`, `main/display.c` | Bitair fan path, EMC2101 fan cap, ASIC diode grace time, no display |
