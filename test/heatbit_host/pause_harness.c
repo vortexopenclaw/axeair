@@ -606,6 +606,140 @@ static void test_two_tasks_reload(void)
     CHECK(strcmp(SYS.pools[0].url, "old.example.invalid") == 0);
 }
 
+/* Every order of the events below, of any length: a breadth-first search over
+ * the pause state, so a failure prints the shortest sequence. The fan task, the
+ * cloud task and the ASIC are events of their own, so their order varies too. */
+enum { EV_PAUSE, EV_RESUME, EV_LOCAL_OFF, EV_LOCAL_ON, EV_APP_OFF, EV_APP_FAN, EV_APP_AIR, EV_APP_HEATER, EV_LINK_OFF,
+       EV_LINK_ON, EV_APP_POOL, EV_POOLS_DEAD, EV_POOLS_BACK, EV_FAN_TASK, EV_CLOUD_TASK, EV_ASIC, EV_TIMEOUT, EV_COUNT };
+static const char *const ev_name[] = {"POST pause", "POST resume", "local Off", "local On", "app Off", "app fan speed",
+    "app air_purifier", "app heater", "link off", "link on", "app pool change", "pools dead", "pools back", "fan task",
+    "cloud task", "ASIC follows", "switch timeout"};
+typedef struct {
+    bool mining, user, we, by_switch, power, air, off, link, dead, asic, switching;
+    bool owner;                         /* the rule under test: the owner's pause is in force */
+    bitair_off_t s_off;
+    int parent, ev;
+} pstate_t;
+static pstate_t ps[1 << 15];
+static short ps_seen[1 << 15];
+static bool owner;
+
+static int ps_key(const pstate_t *s)
+{
+    const bool b[] = {s->mining, s->user, s->we, s->by_switch, s->power, s->air, s->off, s->link, s->dead, s->asic,
+                      s->switching, s->owner, s->s_off.we_paused, s->s_off.phase & 1, s->s_off.phase >> 1};
+    int k = 0;
+    for (int i = 0; i < 15; i++) k |= b[i] << i;
+    return k;
+}
+static void ps_load(const pstate_t *s)
+{
+    SYS.mining_paused = s->mining; SYS.user_paused = s->user; s_we_paused = s->we; s_pool_paused = s->by_switch;
+    s_power = s->power; s_link_active = s->link; SYS.pools_unavailable = s->dead; owner = s->owner; s_off = s->s_off;
+    set_work_mode(s->air ? "air_purifier" : "heater");
+    set_fan_mode(s->off ? "off" : "auto");
+    if (s->asic) stratum_running(); else stratum_stops();
+    s_pool_state = s->switching ? POOL_WAIT_STOP : POOL_IDLE;
+    s_pool_deadline_us = t_us + POOL_STOP_TIMEOUT_US;
+}
+static pstate_t ps_now(void)
+{
+    return (pstate_t){.mining = SYS.mining_paused, .user = SYS.user_paused, .we = s_we_paused, .by_switch = s_pool_paused,
+        .power = s_power, .air = strcmp(s_wm, "heater") != 0, .off = strcmp(axe_mode, "off") == 0, .link = s_link_active,
+        .dead = SYS.pools_unavailable, .asic = gs.ASIC_initalized, .switching = s_pool_state != POOL_IDLE, .owner = owner,
+        .s_off = s_off};
+}
+static bool ps_event(int ev)
+{
+    bool off = strcmp(axe_mode, "off") == 0, app_off_now = off || !s_power;
+    if (ev >= EV_APP_OFF && ev <= EV_LINK_OFF && !s_link_active) return false;
+    switch (ev) {
+    case EV_PAUSE:      user_pause(); owner = true; break;
+    case EV_RESUME:     user_resume(); owner = false; break;
+    case EV_LOCAL_OFF:  set_fan_mode("off"); break;
+    case EV_LOCAL_ON:   set_fan_mode("auto"); break;
+    case EV_APP_OFF:    app_fan("off"); break;
+    case EV_APP_FAN:    app_fan("silent"); if (app_off_now && !cloud_wants_pause()) owner = false; break;
+    case EV_APP_AIR:    app_cmd("{\"work_mode\":\"air_purifier\"}"); break;
+    case EV_APP_HEATER: app_cmd("{\"work_mode\":\"heater\"}"); if (!cloud_wants_pause()) owner = false; break;
+    case EV_LINK_OFF:   release_pause(); break;
+    case EV_LINK_ON:    if (s_link_active) return false; s_link_active = true; apply_power_state(false); break;
+    case EV_APP_POOL:
+        if (!s_link_active || s_pool_state != POOL_IDLE) return false;
+        app_pool_to(new_pool_live() ? "third.example.invalid" : "new.example.invalid");
+        break;
+    case EV_POOLS_DEAD: SYS.pools_unavailable = true; break;
+    case EV_POOLS_BACK: SYS.pools_unavailable = false; break;
+    case EV_FAN_TASK:   t_us += 60000000; purifier_off_poll(&gs, off ? BITAIR_FAN_OFF : BITAIR_FAN_AUTO, t_us); break;
+    case EV_CLOUD_TASK: sync_local_power(s_link_active); pool_try_finish(); break;
+    case EV_ASIC:       if (SYS.mining_paused || SYS.pools_unavailable) stratum_stops(); else stratum_running(); break;
+    case EV_TIMEOUT:
+        if (s_pool_state == POOL_IDLE) return false;
+        t_us = s_pool_deadline_us + 1; pool_try_finish();
+        break;
+    }
+    return true;
+}
+/* What must hold right now, and once everything has caught up. */
+static const char *ps_wrong(bool settled)
+{
+    if (!SYS.hardware_fault || !SYS.overheat_mode) return "a fault pause was released";
+    if (owner && !SYS.mining_paused) return "mining runs against the owner's pause";
+    if (SYS.user_paused != owner) return "user_paused is wrong";
+    if (!settled) return NULL;
+    bool off = strcmp(axe_mode, "off") == 0;
+    if (s_pool_state != POOL_IDLE || s_pool_paused) return "the pool switch never ends";
+    if (off && !SYS.mining_paused) return "mining runs with the purifier off";
+    if (SYS.mining_paused && !owner && !off && !heatbit_cloud_holds_pause()) return "mining stays paused for nobody";
+    return NULL;
+}
+static void test_every_event_order(void)
+{
+    reset();
+    SYS.hardware_fault = SYS.overheat_mode = true;
+    int n = 0, bad = 0;
+    memset(ps_seen, 0, sizeof(ps_seen));
+    owner = false;
+    ps[n] = ps_now(); ps[n].parent = -1;
+    ps_seen[ps_key(&ps[n++])] = 1;
+    for (int i = 0; i < n && bad < 10; i++) {
+        for (int ev = -2; ev < EV_COUNT; ev++) {
+            ps_load(&ps[i]);
+            const char *wrong;
+            if (ev < 0) {               /* let it settle, either task first */
+                for (int k = 0; k < 6; k++) {
+                    ps_event(EV_ASIC);
+                    ps_event((k + ev) & 1 ? EV_FAN_TASK : EV_CLOUD_TASK);
+                }
+                wrong = ps_wrong(true);
+            } else {
+                if (!ps_event(ev)) continue;
+                wrong = ps_wrong(false);
+            }
+            checks++;
+            if (wrong != NULL) {
+                int path[64], d = 0;
+                if (ev >= 0) path[d++] = ev;
+                for (int j = i; ps[j].parent >= 0 && d < 64; j = ps[j].parent) path[d++] = ps[j].ev;
+                failures++; bad++;
+                printf("FAIL %s: %s after:", __func__, wrong);
+                for (; d > 0; d--) printf(" %s%s", ev_name[path[d - 1]], d > 1 ? " ->" : "\n");
+            } else if (ev >= 0) {
+                pstate_t s = ps_now();
+                int k = ps_key(&s);
+                if (!ps_seen[k]) {
+                    ps_seen[k] = 1;
+                    s.parent = i; s.ev = ev;
+                    ps[n++] = s;
+                }
+            }
+        }
+    }
+    CHECK(n > 500);                     /* the search did go somewhere */
+    printf("every event order: %d states, %d wrong\n", n, bad);
+    reset();
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* keep the FAIL lines when ASan aborts */
@@ -623,6 +757,7 @@ int main(void)
     test_reload_waits_for_settings();
     test_sv2_primary_needs_restart();
     test_reload_keeps_strings_in_use();
+    test_every_event_order();
     test_two_tasks_reload();
     test_probe_during_reloads();
     printf("pause and pool switch harness: %d checks, %d failures\n", checks, failures);
