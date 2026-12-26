@@ -1384,7 +1384,7 @@ static void pool_finish(const char *state, bool restart_required)
     }
     s_pool_paused = false;
     st_lock();
-    if (restart_required) s_st.restart_required = true;
+    s_st.restart_required = restart_required;   /* a live load reads the whole saved pool */
     snprintf(s_st.pool_state, sizeof(s_st.pool_state), "%s", state);
     st_unlock();
     apply_power_state(false);

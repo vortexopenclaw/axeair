@@ -232,13 +232,14 @@ static void app_fan(const char *mode)
 }
 static void app_off(void) { app_fan("off"); }
 static void app_on(void) { app_fan("auto"); }
-static void app_pool(void)
+static void app_pool_to(const char *host)
 {
     hb_pool_config_t p = {.has_pool = true, .has_worker = true, .port = 3333};
-    snprintf(p.host, sizeof(p.host), "new.example.invalid");
+    snprintf(p.host, sizeof(p.host), "%s", host);
     snprintf(p.worker, sizeof(p.worker), "new");
     apply_app_pool(&p);
 }
+static void app_pool(void) { app_pool_to("new.example.invalid"); }
 static bool new_pool_live(void) { return SYS.pools[0].url != NULL && strcmp(SYS.pools[0].url, "new.example.invalid") == 0; }
 static void run_loop(void (*script)(int))
 {
@@ -380,6 +381,17 @@ static void test_pause_released_during_switch(void)
     CHECK(new_pool_live() && SYS.mining_paused && SYS.user_paused);
 }
 
+/* B-4: a live switch ends the restart notice of an earlier change. */
+static void test_live_switch_clears_restart_notice(void)
+{
+    reset();
+    app_pool(); t_us += POOL_STOP_TIMEOUT_US + 1; pool_try_finish();
+    CHECK(!new_pool_live() && s_st.restart_required);
+    app_pool_to("third.example.invalid");
+    loop_switch();
+    CHECK(strcmp(SYS.pools[0].url, "third.example.invalid") == 0 && !s_st.restart_required);
+}
+
 /* L4-1: link off during a switch, through the real task loop. */
 static void link_off_script(int n)
 {
@@ -493,6 +505,7 @@ int main(void)
     test_app_fan_speed_keeps_owner_pause();
     test_on_during_pool_switch();
     test_pause_released_during_switch();
+    test_live_switch_clears_restart_notice();
     test_link_off_during_switch();
     test_endpoints_cleared();
     test_reload_only_when_idle();
