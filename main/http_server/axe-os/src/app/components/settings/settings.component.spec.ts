@@ -19,7 +19,7 @@ describe('SettingsComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [SettingsComponent, EditComponent],
-      providers: [provideHttpClient(), provideToastr(), provideRouter([])]
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])]
     });
     fixture = TestBed.createComponent(SettingsComponent);
     component = fixture.componentInstance;

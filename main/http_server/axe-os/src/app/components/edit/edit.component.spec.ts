@@ -18,7 +18,7 @@ describe('EditComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [EditComponent],
-      providers: [provideHttpClient(), provideToastr(), provideRouter([])]
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])]
     });
     fixture = TestBed.createComponent(EditComponent);
     component = fixture.componentInstance;

@@ -6,6 +6,7 @@ import { LayoutService } from './layout/service/app.layout.service';
 import { ThemeService } from './services/theme.service';
 import { LocalStorageService } from './local-storage.service';
 import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideToastr } from 'ngx-toastr';
 import { DialogListComponent } from './services/dialog.service';
 
@@ -19,6 +20,7 @@ describe('AppComponent', () => {
       ThemeService,
       LocalStorageService,
       provideHttpClient(),
+      provideHttpClientTesting(),
       provideToastr()
     ]
   }));
