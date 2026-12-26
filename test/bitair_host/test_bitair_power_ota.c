@@ -595,6 +595,32 @@ static void test_limiter_floor_pause_latches(void)
     CHECK(s2.trips == 1 && s2.latches == 0);
 }
 
+// Losing the readings must never raise a unit that a low limit already holds
+// under the fallback point: the sustained cap stays.
+static void test_limiter_fallback_keeps_cap(void)
+{
+    sim_t s;
+    sim_init(&s, 1200, 600, 1200);
+    for (int i = 0; i < 220; i++) sim_step(&s, true, plant_amps(&s, 1), 10.0f);
+    float mhz = bitair_limiter_effective_mhz(&s.l, 600);
+    uint16_t mv = bitair_limiter_effective_mv(&s.l, 1200);
+    CHECK(mhz < BITAIR_LIM_FALLBACK_MHZ);
+    // Well below the limit for 50 s: not long enough for a release.
+    sim_run(&s, 50 * S, true, 0.9f);
+    CHECK(s.releases == 0);
+    sim_run(&s, 6 * S, false, 0.0f);
+    CHECK(s.fallbacks == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 600) <= mhz);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1200) <= mv);
+    // Readings back: the time without readings doesn't count toward the
+    // release, so the cap still holds right after the fallback ends.
+    sim_run(&s, 40 * S, true, 0.9f);
+    CHECK(s.sensor_ok == 1 && s.releases == 0);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 600) <= mhz);
+    sim_run(&s, 55 * S, true, 0.9f);
+    CHECK(s.releases == 1);
+}
+
 static void test_limit_settings(void)
 {
     CHECK(bitair_input_limit_valid(2000, false));
@@ -1262,6 +1288,7 @@ int main(void)
     test_limiter_fallback_window_trips();
     test_limiter_clear_keeps_count();
     test_limiter_rapid_restart_no_regrace();
+    test_limiter_fallback_keeps_cap();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();

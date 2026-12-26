@@ -283,7 +283,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         if (l->bad_since_us == 0) l->bad_since_us = now;
         if (!l->sensor_fallback && now - l->bad_since_us >= BITAIR_LIM_SENSOR_BAD_US) {
             l->sensor_fallback = true;
-            l->cap_mhz = 0.0f;
+            l->below_since_us = 0;    // the sustained cap stays, its release needs 60 s of readings again
             filter_reset(l);
             ev = emit(l, BITAIR_LIM_EV_SENSOR_FALLBACK, BITAIR_LIM_WHY_SENSOR, now);
         }
