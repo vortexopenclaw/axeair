@@ -337,6 +337,7 @@ static void early_disarm(void)
 static bitair_trial_rec_t s_trial;
 static bool s_trial_active;
 static bitair_trial_rt_t s_trial_rt;
+static int64_t s_trial_polled_us;   // last bitair_ota_trial_poll, under s_trial_lock
 static volatile bool s_http_up;
 // Ends the trial once: the bitair task (trial_poll) or the deadline task.
 static SemaphoreHandle_t s_trial_lock;
@@ -470,7 +471,7 @@ void bitair_ota_set_http_up(void)
 // take the end of the trial for a commit.
 static void trial_rollback(void)
 {
-    ESP_LOGE(TAG, "Trial failed: Wi-Fi and the web server were not up for %d min within %d min",
+    ESP_LOGE(TAG, "Trial failed: no confirmed %d min with Wi-Fi and the web server up, %d min deadline passed",
              (int)(BITAIR_TRIAL_HEALTHY_HOLD_US / 60000000LL), (int)(BITAIR_TRIAL_DEADLINE_US / 60000000LL));
     early_disarm();
     if (boot_previous(s_trial.prev)) {
@@ -492,7 +493,8 @@ void bitair_ota_trial_poll(void)
     xSemaphoreTake(s_trial_lock, portMAX_DELAY);
     if (s_trial_active) {
         bool healthy = s_http_up && wifi_is_connected();
-        bitair_trial_tick_t t = bitair_trial_tick(&s_trial_rt, healthy, esp_timer_get_time());
+        s_trial_polled_us = esp_timer_get_time();
+        bitair_trial_tick_t t = bitair_trial_tick(&s_trial_rt, healthy, s_trial_polled_us);
         if (t == BITAIR_TRIAL_TICK_COMMIT) {
             s_trial.state = BITAIR_TRIAL_COMMITTED;
             s_trial.reason[0] = '\0';
@@ -513,16 +515,25 @@ void bitair_ota_trial_poll(void)
 // The deadline without the bitair task: app_main returned early, or the task
 // could not be created. Then nothing ever set healthy_since_us. While the
 // bitair task runs it acts first (the timer is a little later), and a healthy
-// stretch that it follows past the deadline is left to it.
+// stretch that it follows past the deadline is left to it. The timer keeps
+// checking until that stretch ends the trial: a bitair task that has hung (it
+// polls every second) can't finish it, and doesn't run the power limiter
+// either, so that build goes back.
 #define DEADLINE_MARGIN_US (5LL * 1000 * 1000)
 #define DEADLINE_RETRY_US  (10LL * 1000 * 1000)
+#define TRIAL_POLL_STALL_US (60LL * 1000 * 1000)
 static esp_timer_handle_t s_deadline_timer;
 
 static void trial_deadline_task(void *arg)
 {
     (void)arg;
     xSemaphoreTake(s_trial_lock, portMAX_DELAY);
-    if (s_trial_active && s_trial_rt.healthy_since_us == 0) trial_rollback();
+    if (s_trial_active) {
+        bool stalled = esp_timer_get_time() - s_trial_polled_us >= TRIAL_POLL_STALL_US;
+        if (stalled) ESP_LOGE(TAG, "Trial: the bitair task doesn't run");
+        if (stalled || s_trial_rt.healthy_since_us == 0) trial_rollback();
+    }
+    if (s_trial_active) esp_timer_start_once(s_deadline_timer, DEADLINE_RETRY_US);
     xSemaphoreGive(s_trial_lock);
     vTaskDelete(NULL);
 }

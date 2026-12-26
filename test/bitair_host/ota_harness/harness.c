@@ -154,8 +154,25 @@ static StaticSemaphore_t g_sem[16];
 static int g_sem_n;
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *b) { return b; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return g_sem_n < 16 ? &g_sem[g_sem_n++] : NULL; }
-BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t; return 1; }
-BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { (void)s; return 1; }
+static SemaphoreHandle_t g_held[8];   // taken mutexes: taking one twice would deadlock
+static int g_held_n, g_lock_errors;
+BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t t)
+{
+    (void)t;
+    for (int i = 0; i < g_held_n; i++) if (g_held[i] == s) g_lock_errors++;
+    if (g_held_n < 8) g_held[g_held_n++] = s; else g_lock_errors++;
+    return 1;
+}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t s)
+{
+    for (int i = g_held_n - 1; i >= 0; i--) {
+        if (g_held[i] != s) continue;
+        g_held[i] = g_held[--g_held_n];
+        return 1;
+    }
+    g_lock_errors++;
+    return 1;
+}
 void vTaskDelay(TickType_t t) { (void)t; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { (void)t; return 0; }
 static int g_task_creates;
@@ -903,10 +920,12 @@ static void reboot_unit(esp_reset_reason_t why, bool nvs_up)
         g_now = 1000000;
         memset(&g_timer, 0, sizeof(g_timer));
         g_task_fn = NULL;
+        g_held_n = 0;
         s_http_up = false;
         s_trial_active = false;
         memset(&s_trial, 0, sizeof(s_trial));
         memset(&s_trial_rt, 0, sizeof(s_trial_rt));
+        s_trial_polled_us = 0;
         memset(&G, 0, sizeof(G));
         verify_cache_drop();
         if (setjmp(jb) == 0) {
@@ -1102,6 +1121,16 @@ static bool run_until(int64_t t)
     return false;
 }
 
+// Like run_until, with the bitair task alive: it polls every second.
+static bool run_polled_until(int64_t t)
+{
+    while (g_now < t) {
+        if (run_until(g_now + 1000 * 1000 < t ? g_now + 1000 * 1000 : t)) return true;
+        bitair_ota_trial_poll();
+    }
+    return false;
+}
+
 // Findings OTA-5: the deadline doesn't depend on the bitair task.
 static void test_deadline_without_bitair_task(void)
 {
@@ -1125,12 +1154,13 @@ static void test_deadline_without_bitair_task(void)
     install_new();
     reboot_unit(ESP_RST_SW, true);
     s_http_up = true;
-    g_now = 25 * MIN;
-    bitair_ota_trial_poll();
-    CHECK(!run_until(34 * MIN) && s_trial_active && g_boot == &P_OTA0);
-    g_now = 35 * MIN;
-    bitair_ota_trial_poll();
-    CHECK(!s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    g_wifi_up = false;
+    CHECK(!run_polled_until(25 * MIN));
+    g_wifi_up = true;
+    CHECK(!run_polled_until(34 * MIN) && s_trial_active && g_boot == &P_OTA0);
+    CHECK(!run_polled_until(36 * MIN) && !s_trial_active && s_trial.state == BITAIR_TRIAL_COMMITTED);
+    g_task_creates = 0;
+    CHECK(!run_until(60 * MIN) && g_task_creates <= 1 && g_timer.due == 0 && g_boot == &P_OTA0);
     // Committed before the deadline: the timer does nothing.
     install_new();
     reboot_unit(ESP_RST_SW, true);
@@ -1152,6 +1182,48 @@ static void test_deadline_without_bitair_task(void)
     reboot_unit(ESP_RST_SW, true);
     CHECK(g_timer.due == 0);
     CHECK(g_timer_writes == 0);
+    g_task_ok = false;
+    g_now = 1000000;
+}
+
+// Findings FR-A3: the bitair task blocks for good after a healthy poll, while
+// Wi-Fi and the web server stay up. Nobody follows the healthy stretch (and the
+// purifier and the power limiter have stopped), so the trial goes back.
+static void test_deadline_bitair_task_hangs(void)
+{
+    const int64_t MIN = 60LL * 1000 * 1000;
+    const int64_t hang_at[] = {1 * MIN, 9 * MIN, 29 * MIN, 33 * MIN};
+    g_task_ok = true;
+    for (int i = 0; i < 4; i++) {
+        install_new();
+        reboot_unit(ESP_RST_SW, true);
+        s_http_up = true;
+        if (i >= 2) {
+            // The healthy stretch starts late, so it runs past the deadline.
+            g_wifi_up = false;
+            CHECK(!run_polled_until(25 * MIN));
+            g_wifi_up = true;
+        }
+        CHECK(!run_polled_until(hang_at[i]) && s_trial_active && s_trial_rt.healthy_since_us != 0);
+        g_restarts = g_set_boot = 0;
+        CHECK(run_until(45 * MIN) && g_now >= BITAIR_TRIAL_DEADLINE_US && g_now <= 36 * MIN);
+        CHECK(g_boot == &P_OTA1 && g_set_boot == 1 && g_restarts == 1);
+        reboot_unit(ESP_RST_SW, true);
+        CHECK(g_running == &P_OTA1 && s_trial.state == BITAIR_TRIAL_ROLLED_BACK && !s_trial_active);
+        // Installs work again.
+        httpd_req_t r;
+        CHECK(upload(&r, &AIR_NEW, NULL, AIR_NEW.hex) == ESP_OK);
+    }
+    // The previous slot is unusable: the trial still ends, and installs work.
+    install_new();
+    reboot_unit(ESP_RST_SW, true);
+    s_http_up = true;
+    CHECK(!run_polled_until(1 * MIN));
+    memset(g_flash[2], 0xff, 4096);
+    CHECK(!run_until(45 * MIN) && !s_trial_active && g_timer.due == 0 && g_boot == &P_OTA0);
+    httpd_req_t r;
+    CHECK(upload(&r, &AIR_OLD, NULL, AIR_OLD.hex) == ESP_OK);
+    CHECK(g_timer_writes == 0 && g_lock_errors == 0);
     g_task_ok = false;
     g_now = 1000000;
 }
@@ -1223,6 +1295,7 @@ int main(void)
     test_trial_save_fails();
     test_trial_end_and_install();
     test_deadline_without_bitair_task();
+    test_deadline_bitair_task_hangs();
     printf("ota_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

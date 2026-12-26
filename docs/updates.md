@@ -218,7 +218,9 @@ runs a **software trial** after every update:
   that started before the 30 minutes may still finish, so a trial can commit up to about 40 minutes after a boot. If
   Wi-Fi or the web server drops after the 30 minutes and before the commit, it returns at that moment.
 - The 30 minute deadline has its own timer, started early in the boot once settings storage is up. A build that never
-  gets as far as Wi-Fi or its background tasks, but doesn't crash, returns to the previous slot too.
+  gets as far as Wi-Fi or its background tasks, but doesn't crash, returns to the previous slot too. So does a build
+  whose Bitair task (purifier, power limiter, trial check) has stopped for a minute or more once the 30 minutes are
+  over, even with Wi-Fi and the web server up. Without that task the 10 minutes can't be confirmed.
 - The 30 minutes count from each boot (uptime). A restart during the trial that isn't a crash starts them again.
 - If the bootloader never ran the new slot (invalid image), the record is closed as "not booted".
 - After a rollback for crashes the previous version closes the record as `rolled-back` with the reason `crashes`, also
