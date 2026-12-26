@@ -258,6 +258,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
         l->below_since_us = 0;
         l->trip_since_us = 0;
         l->bad_since_us = 0;
+        l->good_since_us = 0;
         filter_reset(l);
         update_state(l);
         return ev;

@@ -621,6 +621,27 @@ static void test_limiter_fallback_keeps_cap(void)
     CHECK(s.releases == 1);
 }
 
+// A stop inside the sensor fallback: the 30 s of good readings start over.
+static void test_limiter_fallback_stop_restarts_window(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    sim_run(&s, 31 * S, true, 1.7f);
+    sim_run(&s, 6 * S, false, 0.0f);
+    CHECK(s.fallbacks == 1);
+    sim_run(&s, 1 * S, true, 1.5f);
+    s.running = false;
+    sim_run(&s, 60 * S, false, 0.0f);
+    s.running = true;
+    sim_run(&s, 29 * S, true, 1.5f);
+    CHECK(s.sensor_ok == 0);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == BITAIR_LIM_FALLBACK_MHZ);
+    CHECK(bitair_limiter_effective_mv(&s.l, 1225) == BITAIR_LIM_FALLBACK_MV);
+    sim_run(&s, 2 * S, true, 1.5f);
+    CHECK(s.sensor_ok == 1);
+    CHECK(bitair_limiter_effective_mhz(&s.l, 675) == 675.0f);
+}
+
 static void test_limit_settings(void)
 {
     CHECK(bitair_input_limit_valid(2000, false));
@@ -1289,6 +1310,7 @@ int main(void)
     test_limiter_clear_keeps_count();
     test_limiter_rapid_restart_no_regrace();
     test_limiter_fallback_keeps_cap();
+    test_limiter_fallback_stop_restarts_window();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();
