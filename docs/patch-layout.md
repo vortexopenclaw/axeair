@@ -42,7 +42,7 @@ automatically. The fork removes upstream's issue templates, because Issues are o
 | `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |
 | `axe-os/.../layout/app.menu.component.ts` | the Air menu entry, shown on Bitair only |
-| `axe-os/.../home/home.component.*` (+ spec) | the dashboard strip, and on a Bitair: Input (est.) and core power, the 15 V input (VBUS) as Input Voltage, the step-down limit on the ASIC temperature bar |
+| `axe-os/.../home/home.component.*` (+ spec) | the dashboard strip, the message from `miningStartIssue` when the mining chip didn't start, and on a Bitair: Input (est.) and core power, the 15 V input (VBUS) as Input Voltage, the step-down limit on the ASIC temperature bar |
 | `axe-os/.../settings/settings.component.*` | presets and power limits above, the Heatbit app link section and the danger zone (return to stock) below the settings form |
 | `axe-os/.../edit/edit.component.*` | on a Bitair: the upstream fan controls are hidden, the Temp target setpoint stays editable, a line says what Save covers |
 | `axe-os/.../pool/pool.component.*` | notice when the Heatbit app link manages the primary pool |

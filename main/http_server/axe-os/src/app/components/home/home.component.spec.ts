@@ -232,6 +232,43 @@ describe('HomeComponent', () => {
     expect(component.messages.some(message => message.type === 'FREQUENCY_LOW')).toBeTrue();
   });
 
+  describe('when the mining chip did not start', () => {
+    const ISSUE = 'The mining chip did not start. The unit tries again on its own.';
+
+    function shown(fields: object): HTMLElement[] {
+      mockLiveDataService.info$.next({ ...mockSystemInfo, ...fields });
+      fixture.detectChanges();
+      const texts = component.messages.filter(message => message.type === 'MINING_START_ISSUE').map(message => message.text);
+      return Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('span'))
+        .filter(span => texts.includes(span.textContent ?? ''));
+    }
+
+    afterEach(() => mockLiveDataService.info$.next(mockSystemInfo));
+
+    it('shows the reason from the firmware like the other faults', () => {
+      const [message, ...more] = shown({ miningStartIssue: ISSUE });
+      expect(message?.textContent).toBe(ISSUE);
+      expect(message?.parentElement?.getAttribute('style')).toContain('--color-message-error-bg');
+      expect(more).toEqual([]);
+    });
+
+    it('follows a new reason and goes away once the field is empty', () => {
+      shown({ miningStartIssue: ISSUE });
+      const next = shown({ miningStartIssue: 'Restart the unit to mine again.' });
+      expect(next.map(span => span.textContent)).toEqual(['Restart the unit to mine again.']);
+      shown({ miningStartIssue: '' });
+      expect(component.messages.some(message => message.type === 'MINING_START_ISSUE')).toBeFalse();
+      expect(fixture.nativeElement.textContent).not.toContain('Restart the unit to mine again.');
+    });
+
+    it('shows nothing when the field is empty or missing', () => {
+      for (const fields of [{ miningStartIssue: '' }, {}]) {
+        shown(fields);
+        expect(component.messages.some(message => message.type === 'MINING_START_ISSUE')).toBeFalse();
+      }
+    });
+  });
+
   it('should render the dashboard widgets and dropdowns when info is loaded', () => {
     fixture.detectChanges();
     const element = fixture.nativeElement;

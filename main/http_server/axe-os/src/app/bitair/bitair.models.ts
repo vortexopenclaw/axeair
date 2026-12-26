@@ -14,6 +14,7 @@ export interface BitairFields {
   purifierInputDuty?: number;
   purifierOffState?: 'none' | 'cooldown' | 'off';
   purifierOffPaused?: number;
+  miningStartIssue?: string;    // why the mining chip didn't start, '' when fine
   fanPercent?: number;
   fanMaxPercent?: number;
   fanOverride?: string;

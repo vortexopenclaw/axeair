@@ -24,7 +24,7 @@ import { eChartLabel, ChartUnitGroups, chartLabelValue, chartLabelKey } from 'sr
 import { LocalStorageService } from 'src/app/local-storage.service';
 import { GridStack, GridItemHTMLElement } from 'gridstack';
 import { DashboardEditService, WidgetDef } from 'src/app/services/dashboard-edit.service';
-import { BitairDashboardPower, bitairChipLimitC, bitairDashboardPower } from 'src/app/bitair/bitair.models';
+import { BitairDashboardPower, BitairFields, bitairChipLimitC, bitairDashboardPower } from 'src/app/bitair/bitair.models';
 
 type PoolLabel = 'Primary' | 'Fallback';
 type ProtocolLabel = 'SV2 Standard Channel' | 'SV2 Extended Channel';
@@ -37,7 +37,8 @@ type MessageType =
   | 'FALLBACK_STRATUM'
   | 'NOT_SOLO_MINING'
   | 'NO_MINING_REWARD'
-  | 'HARDWARE_FAULT';
+  | 'HARDWARE_FAULT'
+  | 'MINING_START_ISSUE';
 
 interface ISystemMessage {
   type: MessageType;
@@ -1231,6 +1232,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     updateMessage(!!info.overheat_mode, 'DEVICE_OVERHEAT', 'error', 'Device has overheated - See settings');
     updateMessage(!!info.power_fault, 'POWER_FAULT', 'error', `${info.power_fault} Check your Power Supply.`);
     updateMessage(!!info.hardware_fault, 'HARDWARE_FAULT', 'error', `${info.hardware_fault}`);
+    const miningStartIssue = (info as BitairFields).miningStartIssue;
+    updateMessage(!!miningStartIssue, 'MINING_START_ISSUE', 'error', `${miningStartIssue}`);
     updateMessage(isFrequencyLow(info.frequency, frequencyOptions), 'FREQUENCY_LOW', 'warn', 'Device frequency is set low - See settings');
     updateMessage(!!info.isUsingFallbackStratum, 'FALLBACK_STRATUM', 'warn', 'Using fallback pool - Share stats reset. Check Pool Settings and / or reboot Device.');
     if (info.coinbaseOutputs && info.coinbaseOutputs.length > 0) {
