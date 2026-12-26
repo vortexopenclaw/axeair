@@ -266,14 +266,14 @@ void app_main(void)
         // pause mining before this point. The core rail is off then, so a cold
         // boot init can't find the chip. Skip it and create the mining tasks
         // anyway: they wait for ASIC_initalized, and mining_start() does the
-        // init when the pause ends.
+        // init when the pause ends. The same for an overheat stop.
         bool bitair_boot = GLOBAL_STATE.DEVICE_CONFIG.bitair && !GLOBAL_STATE.SELF_TEST_MODULE.is_active;
         // If the pause came and went while this waited for Wi-Fi, the power
         // management task already initialised the chip: don't do it again.
         bool loop_did_init = bitair_boot && !bitair_boot_init_begin();
         bool bitair_held = loop_did_init ||
                            (bitair_boot && (GLOBAL_STATE.SYSTEM_MODULE.mining_paused || GLOBAL_STATE.SYSTEM_MODULE.hardware_fault ||
-                                            bitair_power_wants_pause()));
+                                            bitair_power_wants_pause() || bitair_boot_init_stopped()));
         uint8_t chips = 0;
         if (loop_did_init) {
             ESP_LOGW(TAG, "Mining resumed before Wi-Fi connected: the power management task did the ASIC init");

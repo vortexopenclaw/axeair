@@ -526,11 +526,12 @@ typedef enum {
 bool bitair_boot_init_begin(void);
 // app_main, once its init is done, deferred or failed (before any return).
 void bitair_boot_init_end(void);
-// Power management task, at the start of every mining stop. A stop while
-// app_main is in its block switches the rail off under the cold-boot init.
+// Power management task, at the start of every mining stop. From then on the
+// task owns the rail, and it starts the chip itself when the stop ends.
 void bitair_boot_init_note_stop(void);
-// app_main: true if the task stopped mining since app_main entered its block
-// (a failed cold-boot init then waits for the resume instead of giving up).
+// app_main: true if the task stopped mining since boot. Before the cold-boot
+// init: leave it to the task. After a failed one: the stop cut the rail under
+// it, so wait for the task instead of giving up.
 bool bitair_boot_init_stopped(void);
 // Power management task, before mining_start() on a resume. Takes the first
 // init over while app_main hasn't reached its block. False while app_main is

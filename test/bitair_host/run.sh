@@ -38,6 +38,9 @@ STRICT=${STRICT:-1} "${OUT}_pm_harness"
 # must set no_mining_tasks before the loop may start the chip.
 awk '/no_mining_tasks = chips == 0/ { set = NR } /bitair_boot_init_end\(\);/ { end = NR } END { exit !(set && set < end) }' \
     "$ROOT/main/main.c" || { echo "FAIL main.c: no_mining_tasks is not set before bitair_boot_init_end()" >&2; exit 1; }
+# And a stop by the loop before the block (an overheat) must defer the init.
+awk '/bool bitair_held =/ { on = 1 } on && /bitair_boot_init_stopped\(\)/ { ok = 1 } on && /;$/ { exit } END { exit !ok }' \
+    "$ROOT/main/main.c" || { echo "FAIL main.c: bitair_held ignores a stop by the power management loop" >&2; exit 1; }
 
 # The real regulator driver (main/power/TPS546.c) against a fake TPS546 whose
 # VOUT_MODE register can stop answering. (No shift check: upstream's SLINEAR11

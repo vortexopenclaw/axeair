@@ -757,7 +757,7 @@ bool bitair_boot_init_loop_may_start(void)
 
 void bitair_boot_init_note_stop(void)
 {
-    if (atomic_load(&s_boot_init) == BITAIR_BOOT_INIT_APP) atomic_store(&s_boot_stopped, true);
+    atomic_store(&s_boot_stopped, true);
 }
 
 bool bitair_boot_init_stopped(void)

@@ -1009,8 +1009,9 @@ static void test_boot_init_owner(void)
     // Resume while app_main still waits for Wi-Fi: the loop takes the init
     // over and app_main skips its own.
     bitair_boot_init_reset();
-    bitair_boot_init_note_stop();                        // stop before app_main's block: not counted
     CHECK(!bitair_boot_init_stopped());
+    bitair_boot_init_note_stop();                        // a stop before app_main's block counts too
+    CHECK(bitair_boot_init_stopped());
     CHECK(bitair_boot_init_loop_may_start());
     CHECK(bitair_boot_init_state() == BITAIR_BOOT_INIT_LOOP);
     CHECK(!bitair_boot_init_begin());

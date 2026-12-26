@@ -450,7 +450,7 @@ void vTaskDelay(TickType_t ticks)
 }
 
 // ---------------------------------------------------------------------------
-// app_main cold-boot block, transcribed from main/main.c:262-306 (Bitair,
+// app_main cold-boot block, transcribed from main/main.c (Bitair,
 // self-test not active, system_init_ret == ESP_OK)
 // ---------------------------------------------------------------------------
 // Split in two so a scenario can let the loop run while app_main is inside
@@ -460,7 +460,8 @@ static bool am_loop_did_init, am_held;
 static void app_main_cold_boot_enter(void)
 {
     am_loop_did_init = !bitair_boot_init_begin();
-    am_held = am_loop_did_init || G.SYSTEM_MODULE.mining_paused || G.SYSTEM_MODULE.hardware_fault || bitair_power_wants_pause();
+    am_held = am_loop_did_init || G.SYSTEM_MODULE.mining_paused || G.SYSTEM_MODULE.hardware_fault || bitair_power_wants_pause() ||
+              bitair_boot_init_stopped();
 }
 
 static void app_main_cold_boot_finish(void)
@@ -1072,6 +1073,29 @@ static void scenario_failed_cold_boot(void)
     }
 }
 
+// E8. An overheat before Wi-Fi is up: the loop has the ASIC power off when
+// app_main reaches its cold-boot block. That is not a missing chip.
+static void scenario_overheat_before_wifi(void)
+{
+    static const struct { const char *when; int64_t boot_ms, answers_ms; int inits; } C[] = {
+        {"during the cool-down", 20000, 4000, 1},
+        {"while the restart waits for its next try", 60000, 50000, 2},
+        {"after the restart", 60000, 4000, 1},
+    };
+    for (int i = 0; i < 3; i++) {
+        printf("\nE8. Overheat before Wi-Fi is up, app_main gets to its init %s\n", C[i].when);
+        world_reset(600.0f, 1200);
+        event_t ev[] = {
+            {3000, ev_vr_hot, false}, {3500, ev_silent, false}, {4000, ev_vr_ok, false},
+            {C[i].answers_ms, ev_answers, false}, {C[i].boot_ms, ev_cold_boot, false}, {200000, ev_finish, false},
+        };
+        run(ev, 6);
+        check(tasks_created == 1 && !app_main_returned && !G.SYSTEM_MODULE.no_mining_tasks, "the mining tasks exist");
+        check(G.ASIC_initalized && chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "mining runs at the recovery point");
+        check(chip.init_calls == C[i].inits, "app_main doesn't try the chip without power, or start it a second time");
+    }
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -1097,6 +1121,7 @@ int main(int argc, char **argv)
     scenario_overheat_flag_while_stopped();
     scenario_deferred_init_finds_no_chip();
     scenario_failed_cold_boot();
+    scenario_overheat_before_wifi();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

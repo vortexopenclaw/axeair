@@ -193,7 +193,8 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
   applied, so the chip never runs faster than a new, lower setting.
 - One owner for the first ASIC init after boot. If the purifier goes Off and On while the unit still waits for
   Wi-Fi, the power management loop starts mining and the boot code skips its own init. A fan fault that is active
-  when Wi-Fi connects defers the init the same way, so mining starts once the fault clears.
+  when Wi-Fi connects defers the init the same way, so mining starts once the fault clears. So does an overheat stop
+  before Wi-Fi connects, until the loop starts the chip again.
 - If a start after a pause finds no chip, the loop switches the ASIC power off and tries again after 30 s, then less
   often, up to every 5 minutes. A pause, purifier Off, a trip or a fan fault stops the retries, and they wait until
   the regulator is at 95 °C or below. A core voltage the regulator didn't accept is set again after 1 s, then every
