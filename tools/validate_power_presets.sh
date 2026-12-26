@@ -8,7 +8,9 @@
 # Safety: if the input current estimate goes above ABORT_AMPS (default 2.0 A)
 # or the chip above ABORT_CHIP_C (default 67 C), it switches to the Stock
 # preset at once and stops. On a normal finish it restores the preset (or the
-# manual frequency/voltage) that was set before.
+# manual frequency/voltage) that was set before. It does the same when it fails
+# or is interrupted. Each of these writes is tried RESTORE_TRIES times (default
+# 5), and if none gets through it says so and shows what the unit reports.
 #
 # The Max preset is beyond Heatbit's chip spec: it is only run with
 # INCLUDE_MAX=1 (default) and sends the beyond-spec acknowledgement.
@@ -25,6 +27,7 @@ INTERVAL="${INTERVAL:-5}"
 ABORT_AMPS="${ABORT_AMPS:-2.0}"
 ABORT_CHIP_C="${ABORT_CHIP_C:-67}"
 INCLUDE_MAX="${INCLUDE_MAX:-1}"
+RESTORE_TRIES="${RESTORE_TRIES:-5}"
 PRESETS="${PRESETS:-stock performance max}"
 API="http://$IP/api"
 
@@ -52,9 +55,58 @@ COLS=(ocPresetActive frequency coreVoltage frequencyEffective coreVoltageEffecti
       powerLimiterFreqCap powerLimiterStepDowns powerLimiterTrips powerLimiterLastEvent powerLimiterLastReason
       ocStepDownReason miningPaused)
 
+patch_retry() {
+    local n=1
+    until patch "$1"; do
+        [ "$n" -ge "$RESTORE_TRIES" ] && return 1
+        n=$((n + 1))
+        sleep 2
+    done
+}
+
+warn_state() {
+    echo "!! $1 after $RESTORE_TRIES tries. CHECK THE UNIT NOW, it may still run a test preset." >&2
+    echo "!! unit reports: $(info 2>/dev/null | fields ocPresetActive frequency coreVoltage 2>/dev/null || echo 'no answer')" >&2
+}
+
+restore() {
+    local body
+    case "$ORIG_PRESET" in
+        stock|performance) body="{\"ocPreset\":\"$ORIG_PRESET\"}" ;;
+        max) body='{"ocPreset":"max","ocBeyondSpecAck":1}' ;;
+        # The unit ran this pair before the test: the ack covers a Custom pair
+        # beyond spec, which the firmware refuses without it.
+        *) body="{\"frequency\":$ORIG_FREQ,\"coreVoltage\":$ORIG_MV,\"ocBeyondSpecAck\":1}" ;;
+    esac
+    if patch_retry "$body"; then
+        echo "restored: preset $ORIG_PRESET ($ORIG_FREQ MHz, $ORIG_MV mV)"
+    else
+        warn_state "could not restore preset $ORIG_PRESET ($ORIG_FREQ MHz, $ORIG_MV mV)"
+        return 1
+    fi
+}
+
+# What the unit still needs when the script ends early: restore, stock or nothing.
+pending=""
+on_exit() {
+    local rc=$? todo="$pending"
+    trap '' INT TERM HUP
+    pending=""
+    case "$todo" in
+        restore) echo "!! stopped early, restoring the setting from before the test" >&2; restore || rc=1 ;;
+        stock) patch_retry '{"ocPreset":"stock"}' || warn_state "could not switch to Stock"; rc=1 ;;
+    esac
+    exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
 to_stock() {
+    pending=stock
     echo "!! $1: switching to the Stock preset" >&2
-    patch '{"ocPreset":"stock"}' || echo "!! could not switch to Stock, check the unit now" >&2
+    patch_retry '{"ocPreset":"stock"}' || warn_state "could not switch to Stock"
+    pending=""
     echo "$(date -u +%FT%TZ),ABORT,$1" >> "$OUT"
 }
 
@@ -81,6 +133,7 @@ for p in $PRESETS; do
         continue
     fi
     echo "== $p for ${STEP_SECONDS}s"
+    pending=restore
     if [ "$p" = "max" ]; then
         patch '{"ocPreset":"max","ocBeyondSpecAck":1}'
     else
@@ -110,15 +163,10 @@ for p in $PRESETS; do
     done
 done
 
-if [ "$aborted" = 0 ]; then
-    case "$ORIG_PRESET" in
-        stock|performance) patch "{\"ocPreset\":\"$ORIG_PRESET\"}" ;;
-        max) patch '{"ocPreset":"max","ocBeyondSpecAck":1}' ;;
-        # The unit ran this pair before the test: the ack covers a Custom pair
-        # beyond spec, which the firmware refuses without it.
-        *) patch "{\"frequency\":$ORIG_FREQ,\"coreVoltage\":$ORIG_MV,\"ocBeyondSpecAck\":1}" ;;
-    esac
-    echo "done, restored: preset $ORIG_PRESET ($ORIG_FREQ MHz, $ORIG_MV mV)"
+rc=$aborted
+if [ "$pending" = restore ]; then
+    restore || rc=1
+    pending=""
 fi
 
 # Per-preset summary from the CSV.
@@ -144,4 +192,4 @@ for step in dict.fromkeys(r["step"] for r in rows):
           f"input {avg('inputCurrentEstimate'):4.2f} A (max {mx('inputCurrentEstimateRaw'):4.2f})  "
           f"chip {avg('temp'):4.1f} C  VR {avg('vrTemp'):4.1f} C  step-downs {rs[-1]['powerLimiterStepDowns']}")
 PY
-exit "$aborted"
+exit "$rc"
