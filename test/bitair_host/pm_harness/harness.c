@@ -1238,6 +1238,37 @@ static void scenario_no_voltage_at_boot(void)
     check(issue()[0] == '\0', "and no start issue is left");
 }
 
+// E12. Power cut or restart during an overheat cool-down: the stored flag is
+// all that is left of it. It used to stay on, with the fan at Turbo, while the
+// chip ran the setting that had overheated.
+static bool o_left_early;
+static void ev_look_left_early(void) { o_left_early = nvs.overheat; }
+static void scenario_restart_during_cooldown(void)
+{
+    printf("\nE12. Restart during the cool-down of an overheat at 675 MHz / 1225 mV\n");
+    world_reset(675.0f, 1225);
+    nvs.overheat = true;
+    event_t ev[] = {{5000, ev_cold_boot, false}, {20000, ev_look_left_early, false}, {60000, ev_finish, false}};
+    run(ev, 3);
+    check(G.ASIC_initalized && chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "mining runs at the recovery point");
+    check(o_left_early && !nvs.overheat && !G.SYSTEM_MODULE.overheat_mode, "overheat mode ends by itself after the cool-down time");
+
+    printf("\nE12b. The same with the purifier Off at boot, and with a regulator that is still hot\n");
+    world_reset(675.0f, 1225);
+    nvs.overheat = true;
+    event_t ev2[] = {{100, ev_pause, false}, {5000, ev_cold_boot, false}, {60000, ev_finish, false}};
+    run(ev2, 3);
+    check(!G.ASIC_initalized && !nvs.overheat, "it ends while mining is stopped too");
+    world_reset(675.0f, 1225);
+    nvs.overheat = true;
+    event_t ev3[] = {
+        {100, ev_pause, false}, {200, ev_vr_warm, false}, {5000, ev_cold_boot, false}, {60000, ev_look_left_early, false},
+        {61000, ev_vr_ok, false}, {70000, ev_finish, false},
+    };
+    run(ev3, 6);
+    check(o_left_early && !nvs.overheat, "but not before the regulator has cooled down");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -1268,6 +1299,7 @@ int main(int argc, char **argv)
     scenario_start_issue();
     scenario_overheat_other_board();
     scenario_no_voltage_at_boot();
+    scenario_restart_during_cooldown();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

@@ -30,6 +30,7 @@
 // No chip found on a resume: next start after 30 s, then twice as long, up to 5 min
 #define START_RETRY_PASSES (30 * 1000 / POLL_RATE)
 #define START_RETRY_MAX_PASSES (300 * 1000 / POLL_RATE)
+#define OVERHEAT_LEFT_PASSES (30 * 1000 / POLL_RATE)
 #define VCORE_RETRY_PASSES (1000 / POLL_RATE)
 #define VCORE_RETRY_MAX_PASSES (10 * 1000 / POLL_RATE)
 #define POWER_OFF_RETRY_MAX_PASSES (60 * 1000 / POLL_RATE)
@@ -206,6 +207,16 @@ void POWER_MANAGEMENT_task(void * pvParameters)
     PowerManagementModule * power_management = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
     SystemModule * sys_module = &GLOBAL_STATE->SYSTEM_MODULE;
 
+    // Bitair: a restart or power cut during an overheat cool-down skipped the
+    // recovery. Do it now, and end overheat mode after the usual cool-down time.
+    int overheat_left = 0;
+    if (GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->SELF_TEST_MODULE.is_active &&
+        nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE)) {
+        ESP_LOGW(TAG, "Restarted during an overheat cool-down");
+        bitair_overheat_recovery();
+        overheat_left = OVERHEAT_LEFT_PASSES;
+    }
+
     POWER_MANAGEMENT_init_frequency(GLOBAL_STATE);
     
     float last_asic_frequency = power_management->frequency_value;
@@ -238,6 +249,13 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
         if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
             bitair_pm_sample_done(); // fresh readings for the fuse limiter
+        }
+        if (overheat_left > 1) {
+            overheat_left--;
+        } else if (overheat_left == 1 && power_management->vr_temp <= TPS546_THROTTLE_TEMP - 10 &&
+                   power_management->chip_temp_avg <= THROTTLE_TEMP) {
+            overheat_left = 0;
+            nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, false);
         }
         // User pause, hardware fault, or all pools unreachable
         bool wants_stop = sys_module->mining_paused || sys_module->hardware_fault || sys_module->pools_unavailable;
