@@ -35,8 +35,9 @@ export class SettingsComponent implements AfterViewInit {
   onPresetApplied(p: BitairPreset) {
     // Keep the manual form in sync so a later Save does not undo the preset.
     this.editComponent.form?.patchValue({ frequency: p.frequency, coreVoltage: p.coreVoltage });
-    this.editComponent.form?.markAsPristine();
-    // The firmware holds the preset's pair now: the beyond-spec prompt compares against it.
-    this.editComponent.markSaved(p.frequency, p.coreVoltage);
+    // The firmware holds the preset's pair now. Other unsaved edits stay dirty.
+    this.editComponent.form?.controls['frequency'].markAsPristine();
+    this.editComponent.form?.controls['coreVoltage'].markAsPristine();
+    this.editComponent.pendingBeyondSpec = false;
   }
 }

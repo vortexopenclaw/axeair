@@ -176,6 +176,22 @@ describe('EditComponent on a Bitair', () => {
     expect(body.ocBeyondSpecAck).toBeUndefined();
   });
 
+  // Findings L8-6: the firmware compares with the lowered pair, so re-picking
+  // the pair read at load needs the confirmation too.
+  it('asks when the pair read at load is picked again after the unit lowered it', async () => {
+    const info$ = new BehaviorSubject<any>({ ...INFO, frequency: 675, coreVoltage: 1225 });
+    const { fixture } = await load(INFO, { asic: ASIC_FULL, info$ });
+    info$.next({ ...INFO, frequency: 525, coreVoltage: 1175 });
+    const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+    pick(fixture, 675, 1225);
+    fixture.componentInstance.updateSystem();
+    expect(patch).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.pendingBeyondSpec).toBeTrue();
+    fixture.componentInstance.confirmBeyondSpec();
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.calls.mostRecent().args[1].ocBeyondSpecAck).toBe(1);
+  });
+
   // Findings C-4: in the Swarm modal the Air page link goes to that unit.
   it('links to the Air page of the unit it edits from Swarm', async () => {
     const { el } = await load(INFO, { uri: 'http://bitair-two.local' });

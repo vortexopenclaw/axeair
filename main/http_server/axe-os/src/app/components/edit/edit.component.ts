@@ -74,8 +74,6 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
   // the Max preset (the firmware refuses it without ocBeyondSpecAck).
   public pendingBeyondSpec = false;
   public readonly specChipW = BITAIR_SPEC_CHIP_W;
-  private savedFrequency = 0;
-  private savedVoltage = 0;
   public displayTimeoutControl: FormControl;
   public statsFrequencyControl: FormControl;
   public statsLimit: number = 720;
@@ -182,8 +180,6 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
       this.statsLimit = info.statsLimit || 720;
       this.hasDisplay = boardHasDisplay((info as { boardVersion?: string }).boardVersion);
       this.isBitair = (info as { boardVersion?: string }).boardVersion === 'bitair';
-      this.savedFrequency = Number(info.frequency);
-      this.savedVoltage = Number(info.coreVoltage);
       this.pendingBeyondSpec = false;
 
       // Check if overclock is enabled in NVS
@@ -295,20 +291,10 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     return this.form.controls['frequency'].dirty || this.form.controls['coreVoltage'].dirty;
   }
 
-  // Saving moves to a different pair that is beyond spec: needs the confirmation.
+  // Saving sends a pair that is beyond spec: needs the confirmation. Not
+  // compared with the pair read at load, the unit may have lowered it since.
   get needsBeyondSpecAck(): boolean {
-    if (!this.beyondSpec || !this.sendsPair) return false;
-    const f = Number(this.form.controls['frequency'].value);
-    const v = Number(this.form.controls['coreVoltage'].value);
-    return Math.abs(f - this.savedFrequency) >= 0.5 || v !== this.savedVoltage;
-  }
-
-  // The firmware now holds this pair (a preset tile on Settings saved it):
-  // the beyond-spec check compares against it, like the firmware does.
-  public markSaved(frequency: number, coreVoltage: number): void {
-    this.savedFrequency = Number(frequency);
-    this.savedVoltage = Number(coreVoltage);
-    this.pendingBeyondSpec = false;
+    return this.beyondSpec && this.sendsPair;
   }
 
   // Link to the Air page of the unit this form edits (Swarm opens it for another unit).
@@ -356,10 +342,6 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
           }
           this.toastr.success(successMessage);
           this.form.markAsPristine();
-          if (form.frequency !== undefined) {
-            this.savedFrequency = Number(form.frequency);
-            this.savedVoltage = Number(form.coreVoltage);
-          }
           this.savedChanges = restartAlreadyPending || restartRequired;
         },
         error: (err: HttpErrorResponse) => {

@@ -84,6 +84,24 @@ describe('SettingsComponent on a Bitair after a preset tile', () => {
     discardPeriodicTasks();
   }));
 
+  // Findings L8-2
+  it('keeps other unsaved edits when a preset tile is applied', fakeAsync(() => {
+    const { fixture, edit } = load(INFO);
+    const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+    edit.form.controls['temptarget'].setValue(50);
+    edit.form.controls['temptarget'].markAsDirty();
+    edit.form.controls['frequency'].markAsDirty();
+    fixture.componentInstance.onPresetApplied(MAX);
+    expect(edit.form.dirty).toBeTrue();
+    expect(edit.sendsPair).toBeFalse();
+    edit.updateSystem();
+    expect(patch).toHaveBeenCalledTimes(1);
+    const body = patch.calls.mostRecent().args[1];
+    expect(body.temptarget).toBe(50);
+    expect('frequency' in body).toBeFalse();
+    discardPeriodicTasks();
+  }));
+
   it('asks and sends ocBeyondSpecAck when going back to 675/1225 by hand after the Stock tile', fakeAsync(() => {
     const { fixture, edit } = load({ ...INFO, frequency: 675, coreVoltage: 1225 });
     const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
