@@ -27,7 +27,30 @@
 
 #define ASIC_REDUCTION 100.0
 
+#define VCORE_RETRY_PASSES (1000 / POLL_RATE)
+#define VCORE_RETRY_MAX_PASSES (10 * 1000 / POLL_RATE)
+
 static const char * TAG = "power_management";
+
+// Back-off for something that failed, counted in passes of the loop. All zero:
+// nothing failed, no wait.
+typedef struct {
+    int wait; // passes left until the next try
+    int next; // length of the wait after that one
+} retry_t;
+
+static void retry_after_failure(retry_t * retry, int first, int max)
+{
+    retry->wait = retry->next > 0 ? retry->next : first;
+    retry->next = retry->wait * 2 < max ? retry->wait * 2 : max;
+}
+
+// Once per pass, while there is something to try
+static bool retry_due(retry_t * retry)
+{
+    if (retry->wait > 0) retry->wait--;
+    return retry->wait == 0;
+}
 
 static void mining_stop(GlobalState * GLOBAL_STATE)
 {
@@ -76,8 +99,8 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
     if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
         bitair_power_apply_caps(NULL, &voltage); // fuse-safe input power limiter
     }
-    VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0);
-    *applied_mv = voltage;
+    // A failed set leaves 0, so the loop sets the voltage again
+    *applied_mv = VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0) == ESP_OK ? voltage : 0;
 
     // Wait for voltage to stabilize before touching the ASIC
     vTaskDelay(500 / portTICK_PERIOD_MS);
@@ -137,6 +160,8 @@ void POWER_MANAGEMENT_task(void * pvParameters)
 
     vTaskDelay(500 / portTICK_PERIOD_MS);
     uint16_t last_core_voltage = 0.0;
+    uint16_t failed_core_voltage = 0;
+    retry_t vcore_retry = {0};
 
     uint16_t last_known_asic_voltage = 0;
     float last_known_asic_frequency = 0.0;
@@ -295,10 +320,17 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         if (GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->SELF_TEST_MODULE.is_active) {
             asic_frequency = bitair_ramp_next_mhz(last_asic_frequency, asic_frequency, BITAIR_RAMP_STEP_MHZ);
         }
-        if (core_voltage != last_core_voltage && !freq_first) {
+        // last_core_voltage only takes what the regulator accepted: a failed set
+        // is tried again, a new target voltage right away.
+        if (core_voltage != failed_core_voltage) {
+            vcore_retry = (retry_t) {0};
+        }
+        bool set_voltage = core_voltage != last_core_voltage && retry_due(&vcore_retry);
+        esp_err_t voltage_err = ESP_OK;
+        if (set_voltage && !freq_first) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
-            VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
-            last_core_voltage = core_voltage;
+            voltage_err = VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
+            if (voltage_err == ESP_OK) last_core_voltage = core_voltage;
         }
 
         if (asic_frequency != last_asic_frequency) {
@@ -315,10 +347,17 @@ void POWER_MANAGEMENT_task(void * pvParameters)
 
         // Frequency first: the lower voltage follows once the frequency has
         // reached its target (on Bitair that can take a few loops).
-        if (core_voltage != last_core_voltage && (!freq_first || asic_frequency == bitair_target_mhz)) {
+        if (set_voltage && freq_first && asic_frequency == bitair_target_mhz) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
-            VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
-            last_core_voltage = core_voltage;
+            voltage_err = VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
+            if (voltage_err == ESP_OK) last_core_voltage = core_voltage;
+        }
+        if (voltage_err != ESP_OK) {
+            failed_core_voltage = core_voltage;
+            retry_after_failure(&vcore_retry, VCORE_RETRY_PASSES, VCORE_RETRY_MAX_PASSES);
+            ESP_LOGE(TAG, "Core voltage not set, next try in %d s", vcore_retry.wait * POLL_RATE / 1000);
+        } else if (core_voltage == last_core_voltage) {
+            failed_core_voltage = 0;
         }
 
         // Check for changing of overheat mode

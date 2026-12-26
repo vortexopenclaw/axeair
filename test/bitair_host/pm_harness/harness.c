@@ -60,6 +60,8 @@ static struct {
 
 static float g_chip_temp = 45.0f, g_vr_temp = 55.0f;
 static bool asic_no_answer;    // the chip does not answer the init
+static bool vcore_fails;       // the regulator refuses every new voltage (off still works)
+static int vcore_failed_sets;
 
 // bitair glue state
 static bitair_limiter_t s_lim;
@@ -254,6 +256,10 @@ void nvs_config_set_bool(NvsConfigKey key, bool v)
 esp_err_t VCORE_set_voltage(GlobalState *g, float v)
 {
     (void)g;
+    if (vcore_fails && v != 0.0f) {
+        vcore_failed_sets++;
+        return ESP_FAIL;
+    }
     chip.rail_v = v;
     return ESP_OK;
 }
@@ -507,6 +513,9 @@ static void world_reset(float mhz, uint16_t mv)
     nvs.overheat = false;
     g_chip_temp = 45.0f;
     g_vr_temp = 55.0f;
+    asic_no_answer = false;
+    vcore_fails = false;
+    vcore_failed_sets = 0;
     G.DEVICE_CONFIG.bitair = true;
     G.DEVICE_CONFIG.family.asic_count = 1;
     G.DEVICE_CONFIG.family.asic.name = "BM1370";
@@ -816,6 +825,42 @@ static void scenario_trip_rampdown(void)
     printf("  input above the 2.5 A trip level for %.1f s in total (2 s hold + ramp-down)\n", m.ms_above_trip / 1000.0);
 }
 
+// D. The regulator refuses a new voltage for a while (an I2C error, or no
+// VOUT_MODE yet): the loop has to set it again, without hammering the bus.
+static void ev_vcore_bad(void) { vcore_fails = true; }
+static void ev_vcore_ok(void) { vcore_fails = false; }
+static void scenario_voltage_set_fails(void)
+{
+    printf("\nD1. The voltage set fails while a preset is raised, the regulator recovers after 5 s\n");
+    world_reset(525.0f, 1175);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false}, {59000, ev_vcore_bad, false}, {60000, ev_max, false},
+        {65000, ev_vcore_ok, false}, {90000, ev_finish, false},
+    };
+    run(ev, 5);
+    printf("  %d failed sets, ends at %.0f MHz / %.0f mV\n", vcore_failed_sets, chip.pll_mhz, chip.rail_v * 1000.0f);
+    check(fabsf(chip.rail_v - 1.225f) < 0.001f && chip.pll_mhz == 675.0f, "the new voltage is set once the regulator accepts it");
+
+    printf("\nD2. The same when the voltage is lowered\n");
+    world_reset(675.0f, 1225);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false}, {59000, ev_vcore_bad, false}, {60000, ev_low, false},
+        {70000, ev_vcore_ok, false}, {100000, ev_finish, false},
+    };
+    run(ev2, 5);
+    check(fabsf(chip.rail_v - 1.175f) < 0.001f && chip.pll_mhz == 525.0f, "the lower voltage follows");
+
+    printf("\nD3. A new voltage stays refused for 10 minutes\n");
+    world_reset(600.0f, 1200);
+    event_t ev3[] = {
+        {1000, ev_cold_boot, false}, {60000, ev_vcore_bad, false}, {60001, ev_low, false}, {660000, ev_finish, false},
+    };
+    run(ev3, 4);
+    printf("  %d tries in 10 minutes\n", vcore_failed_sets);
+    check(vcore_failed_sets > 10 && vcore_failed_sets <= 70, "a refused voltage is tried again with a back-off");
+    check(fabsf(chip.rail_v - 1.2f) < 0.001f, "the rail stays where it was");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -834,6 +879,7 @@ int main(int argc, char **argv)
     scenario_preset_down_running();
     scenario_preset_up_running();
     scenario_trip_rampdown();
+    scenario_voltage_set_fails();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);
