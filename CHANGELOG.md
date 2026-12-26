@@ -20,6 +20,62 @@ the GitHub Releases page.
   hook runs it and the privacy check before a push. The preset migration marker is now decided in one tested
   function, with the same behavior.
 
+### Updates
+
+- While a new version is on trial, no other install or upload is accepted. The other slot is the way back, so it stays
+  untouched. The page shows this reason and no longer suggests a manual upload that would be refused too.
+- An update is not installed when the unit can't save its trial record, because it would have no way back.
+- A new version that hangs before Wi-Fi is up now goes back to the previous version after 30 minutes too.
+- After a rollback because of crashes, the Update page says that the update was rolled back.
+- An older release is offered as **Downgrade to**, with a note. This also works on development builds.
+- The page shows next to Browse whether the selected file was checked against SHA256SUMS. The result of an earlier file
+  no longer stays there.
+- A second click on Install no longer hides the running install, and slow status answers no longer stop the progress
+  display.
+- After a downgrade to air.6 or older, the next update moves the old presets again in more cases. See
+  docs/overclock-presets.md.
+
+### Power, fan and presets
+
+- The power limiter tries 400 MHz before it pauses mining.
+- When the power readings fail, a lower limit that is already active stays. The 30 seconds of good readings before the
+  normal limit returns start again after mining stops.
+- With an active temperature limit, the power limiter lowers the frequency from that limit, so it takes effect sooner.
+- The reason shown for a limit is the one that caused it.
+- A fan fault during startup only delays mining. It starts once the fault clears.
+- Selecting the active preset again applies it, also after you changed the frequency or voltage by hand.
+
+### Settings and Air page
+
+- Switches go back to the unit's real setting when a save fails.
+- Edits made while a save is running are kept. Applying a preset also keeps your other unsaved edits.
+- A pair beyond the chip spec asks for confirmation also when the unit had lowered its own setting meanwhile.
+- Picking another fan mode cancels a manual speed that wasn't sent yet.
+- Changing the place or the units no longer shows old weather under the new label.
+- A failed ZIP code lookup shows an error instead of "no match". Long place names are cut to the length the unit
+  accepts.
+
+### Heatbit app link
+
+- Saving the link settings no longer turns MQTT telemetry or pool sync back on.
+- The page follows the 10-minute window for changing the endpoints. If it closes before you save, a warning says that
+  the endpoint changes were not saved.
+- A pause set with `POST /api/system/pause` stays when you change the purifier mode, turn the link off, or the app
+  changes the pool. It ends with `POST /api/system/resume` or when the app turns mining on.
+- Turning the unit on or off in the app during a pool change now takes effect.
+- A pool change from the app is used without a restart only when that is safe. Otherwise it is saved and the unit asks
+  for a restart.
+- Very deeply nested JSON is refused, so it can't crash the unit.
+
+### For developers
+
+- `tools/pre-push` runs the privacy check and the Linux host tests on the pushed commits, not on the checked-out files.
+- The privacy check scans every commit and any file name. CI also checks tracked files and the built image for host
+  names with the vendor's name.
+- `tools/sync_upstream.sh` skips patches that upstream already has, and `--finish` completes a sync done by hand.
+- The preset test script tries again when restoring your setting fails, and warns when it can't.
+- The repository tools have their own tests, which run with the host tests. The host tests leave no files in the tree.
+
 ## v2.15.4-air.7 (December 8, 2026)
 
 ### Presets without voltage errors
