@@ -265,6 +265,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
 
         // If we've paused or have a hardware fault, skip doing anything else
         if (is_paused || sys_module->hardware_fault) {
+            sys_module->overheat_mode = nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE);
             vTaskDelay(POLL_RATE / portTICK_PERIOD_MS);
             continue;
         }
@@ -298,6 +299,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             while (cooling_cycles < MIN_COOLING_CYCLES || power_management->vr_temp > TPS546_THROTTLE_TEMP - 10) {
                 vTaskDelay(5000 / portTICK_PERIOD_MS); // Wait 5 seconds
                 cooling_cycles++;
+                sys_module->overheat_mode = nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE);
                 
                 power_management->vr_temp = Power_get_vreg_temp(GLOBAL_STATE);
                 
@@ -342,7 +344,6 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             if (is_paused) {
                 // Overheat mode stays on until a later start finds the chip
                 overheat_restart = true;
-                sys_module->overheat_mode = true;
                 continue;
             }
 

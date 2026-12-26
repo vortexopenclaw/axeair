@@ -1010,6 +1010,36 @@ static void scenario_overheat_restart_finds_no_chip(void)
     check(!nvs.overheat && !G.SYSTEM_MODULE.overheat_mode, "and ends overheat mode");
 }
 
+// The API reports SYSTEM_MODULE.overheat_mode, "Disable Overheat Mode" clears the stored flag.
+static bool o_cooling, o_waiting, o_cleared, o_paused;
+static void ev_look_cooling(void) { o_cooling = G.SYSTEM_MODULE.overheat_mode; }
+static void ev_look_waiting(void) { o_waiting = G.SYSTEM_MODULE.overheat_mode; }
+static void ev_look_cleared(void) { o_cleared = !G.SYSTEM_MODULE.overheat_mode; }
+static void ev_look_paused(void) { o_paused = !G.SYSTEM_MODULE.overheat_mode; }
+static void ev_overheat_reset(void) { nvs.overheat = false; }
+static void ev_overheat_stored(void) { nvs.overheat = true; }
+static void scenario_overheat_flag_while_stopped(void)
+{
+    printf("\nE7. Overheat mode is reset by the user while the restart is retried, and during a pause\n");
+    world_reset(675.0f, 1225);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false},   {60000, ev_vr_hot, false},          {61000, ev_vr_ok, false}, {80000, ev_look_cooling, false},
+        {81000, ev_silent, false},     {110000, ev_look_waiting, false},   {110001, ev_overheat_reset, false},
+        {111000, ev_look_cleared, false}, {120000, ev_finish, false},
+    };
+    run(ev, 9);
+    check(o_cooling, "the flag shows during the cool-down");
+    check(o_waiting && chip.init_calls == 2 && !G.ASIC_initalized, "and while the restart waits for its next try");
+    check(o_cleared, "it goes away within a second of the reset");
+    world_reset(600.0f, 1200);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false}, {20000, ev_overheat_stored, false}, {30000, ev_pause, false}, {40000, ev_overheat_reset, false},
+        {41000, ev_look_paused, false}, {50000, ev_finish, false},
+    };
+    run(ev2, 6);
+    check(o_paused, "the same during a pause");
+}
+
 static void scenario_deferred_init_finds_no_chip(void)
 {
     printf("\nE5. Boot with mining paused, the deferred init finds no chip at first\n");
@@ -1064,6 +1094,7 @@ int main(int argc, char **argv)
     scenario_frequency_waits_for_voltage();
     scenario_resume_finds_no_chip();
     scenario_overheat_restart_finds_no_chip();
+    scenario_overheat_flag_while_stopped();
     scenario_deferred_init_finds_no_chip();
     scenario_failed_cold_boot();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);

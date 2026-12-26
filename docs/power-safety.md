@@ -201,7 +201,8 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
   voltage isn't accepted ends the same way as one that finds no chip.
 - If the init at boot finds no chip, the firmware creates no mining tasks. The loop then keeps the ASIC power off until
   a restart, so a later pause and resume can't start a chip that has no work.
-- The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.
+- The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS. The API reports
+  the stored flag, also during the cool-down, a pause, or the wait for the next start.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.
 - `test/bitair_host/test_bitair_power_ota.c`: estimator, sustained limit, hysteresis, hard trip and pause, latch,
   manual over-limit, start-up grace (once per 5 minutes, so quick stop/start cycles can't skip the checks), sensor
