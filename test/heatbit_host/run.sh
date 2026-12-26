@@ -19,8 +19,10 @@ if [ ! -f "$CJSON_DIR/cJSON.c" ]; then
 fi
 
 SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
+# Same JSON depth limit as the firmware build (cJSON's own default is 1000).
+NEST=$(sed -n 's/^CONFIG_CJSON_NESTING_LIMIT=//p' "$ROOT/sdkconfig.defaults")
 # Third-party cJSON is built without -Werror (it uses sprintf).
-cc -std=c11 -O1 $SAN -w -c "$CJSON_DIR/cJSON.c" -o "$OUT.cjson.o"
+cc -std=c11 -O1 $SAN -w -DCJSON_NESTING_LIMIT="${NEST:-1000}" -c "$CJSON_DIR/cJSON.c" -o "$OUT.cjson.o"
 cc -std=c11 -Wall -Wextra -Werror -O1 $SAN \
    -I"$SRC" -I"$ROOT/main/bitair" -I"$CJSON_DIR" -I"$OPENSSL_DIR/include" \
    "$SRC/hb_protocol.c" "$ROOT/main/bitair/bitair_logic.c" "$HERE/hb_crypto_openssl.c" "$HERE/test_hb_protocol.c" "$OUT.cjson.o" \

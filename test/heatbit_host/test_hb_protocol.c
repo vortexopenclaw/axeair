@@ -438,6 +438,22 @@ static void test_allowlist(void)
     CHECK(!hb_url_split("https://api.example.invalid/ws", "wss", host, sizeof(host), &port, path, sizeof(path)));
 }
 
+/* L5-3: deep JSON is refused before it can use up the task stack. */
+static void test_deep_json(void)
+{
+    char js[512];
+    hb_command_t cmd;
+    for (int depth = 10; depth <= 200; depth += 190) {
+        int n = snprintf(js, sizeof(js), "{\"a\":");
+        memset(js + n, '[', (size_t)depth);
+        memset(js + n + depth, ']', (size_t)depth);
+        snprintf(js + n + 2 * depth, sizeof(js) - (size_t)(n + 2 * depth), "}");
+        cJSON *root = hb_command_parse(js, strlen(js), &cmd);
+        CHECK((root != NULL) == (depth == 10));
+        cJSON_Delete(root);
+    }
+}
+
 static void test_backoff_and_fan(void)
 {
     hb_backoff_t b = HB_BACKOFF_INIT(5000, 30000);
@@ -697,6 +713,7 @@ int main(int argc, char **argv)
     test_metrics();
     test_telemetry();
     test_allowlist();
+    test_deep_json();
     test_backoff_and_fan();
     test_off_interplay();
     test_endpoint_change_policy();
