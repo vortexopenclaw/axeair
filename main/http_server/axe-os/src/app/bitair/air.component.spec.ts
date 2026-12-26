@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideToastr } from 'ngx-toastr';
 import { BehaviorSubject } from 'rxjs';
 import { AirComponent } from './air.component';
@@ -29,7 +30,7 @@ describe('AirComponent', () => {
     TestBed.configureTestingModule({
       imports: [AirComponent],
       providers: [
-        provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([]),
+        provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([]),
         { provide: LiveDataService, useValue: { info$ } },
       ],
     });
@@ -37,6 +38,7 @@ describe('AirComponent', () => {
     http = TestBed.inject(HttpTestingController);
     fixture.detectChanges();
     el = fixture.nativeElement;
+    return info$;
   }
 
   afterEach(() => fixture.destroy());
@@ -112,6 +114,76 @@ describe('AirComponent', () => {
     expect((el.querySelector('#heatbitLinkToggle') as HTMLInputElement).disabled).toBeTrue();
   });
 
+  it('puts the Heatbit Link box back when the save fails', async () => {
+    const settle = async () => {
+      fixture.detectChanges();
+      await new Promise(r => setTimeout(r));
+      fixture.detectChanges();
+    };
+    const info$ = setup({ ...BITAIR, heatbitConfigured: 1 });
+    http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
+    await settle();
+    const box = el.querySelector('#heatbitLinkToggle') as HTMLInputElement;
+    box.click();
+    fixture.detectChanges();
+    http.expectOne(r => r.method === 'PATCH').flush(null, { status: 500, statusText: 'Server Error' });
+    info$.next({ ...BITAIR, heatbitConfigured: 1 });
+    await settle();
+    expect(box.checked).toBeFalse();
+  });
+
+  describe('outdoor data', () => {
+    const PLACE = { ...BITAIR, weatherPlace: 'Testville', weatherLat: 10, weatherLon: 20 };
+    const wx = (t: number) => ({ current: { temperature_2m: t, relative_humidity_2m: 80, wind_speed_10m: 10, weather_code: 3, is_day: 1 } });
+    const requests = (host: string) => http.match(r => r.url.startsWith(`https://${host}.open-meteo.com/`));
+    const text = (id: string) => el.querySelector(`[data-testid="${id}"]`)?.textContent ?? '';
+
+    it('does not show old numbers under a new unit when the refetch fails', () => {
+      const info$ = setup(PLACE);
+      fixture.componentInstance.setTab('outdoor');
+      requests('api')[0].flush(wx(20));
+      requests('air-quality-api')[0].flush({ current: { us_aqi: 30 } });
+      fixture.detectChanges();
+      expect(text('outdoor-temp')).toContain('20 °C');
+      info$.next({ ...PLACE, unitTemp: 'f' });
+      fixture.detectChanges();
+      expect(text('outdoor-temp')).toBe('');
+      requests('api')[0].flush(null, { status: 503, statusText: 'Unavailable' });
+      requests('air-quality-api')[0].flush(null, { status: 503, statusText: 'Unavailable' });
+      fixture.detectChanges();
+      expect(text('weather-card')).toContain('Weather unavailable');
+      expect(text('outdoor-air-card')).toContain('Air quality unavailable');
+    });
+
+    it('ignores a late answer for the previous place', () => {
+      const info$ = setup(PLACE);
+      fixture.componentInstance.setTab('outdoor');
+      const old = [requests('api')[0], requests('air-quality-api')[0]];
+      info$.next({ ...PLACE, weatherPlace: 'Newtown', weatherLat: 30 });
+      requests('api')[0].flush(wx(5));
+      requests('air-quality-api')[0].flush({ current: { us_aqi: 30 } });
+      if (!old[0].cancelled) old[0].flush(wx(33));
+      if (!old[1].cancelled) old[1].flush({ current: { us_aqi: 180 } });
+      fixture.detectChanges();
+      expect(text('outdoor-temp')).toContain('5 °C');
+      expect(text('outdoor-aqi')).toContain('30');
+    });
+  });
+
+  it('cuts a long place name to the 63 bytes the unit accepts', () => {
+    setup(BITAIR);
+    const place = (name: string) => {
+      fixture.componentInstance.pick({ name, latitude: 1, longitude: 2, country: 'Canada' });
+      const req = http.expectOne(r => r.method === 'PATCH');
+      req.flush(null);
+      return req.request.body.weatherPlace;
+    };
+    expect(place('É'.repeat(40))).toBe('É'.repeat(31));
+    expect(place('a'.repeat(62) + 'É')).toBe('a'.repeat(62));
+    expect(place('a'.repeat(70))).toBe('a'.repeat(63));
+    expect(place('Montréal')).toBe('Montréal, Canada');
+  });
+
   it('fetches outdoor data in the browser and credits Open-Meteo', () => {
     setup({ ...BITAIR, weatherPlace: 'Testville', weatherLat: 10, weatherLon: 20 });
     http.expectOne('/api/bitair/history').flush({ intervalS: 120, count: 0 });
@@ -132,7 +204,7 @@ describe('BitairSummaryComponent', () => {
   it('changes the fan mode with one click', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     fixture.componentInstance.info = { ...BITAIR, airCO2: 642, airTVOC: 0.18 } as any;
@@ -150,7 +222,7 @@ describe('BitairSummaryComponent', () => {
   it('shows the purifier Off pause in the Air strip', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     fixture.componentInstance.info = { ...BITAIR, purifierFanMode: 'off', purifierOffState: 'off', purifierOffPaused: 1 } as any;
@@ -166,7 +238,7 @@ describe('BitairSummaryComponent', () => {
   it('shows a locked chip in the Air strip', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     fixture.componentInstance.info = { ...BITAIR, chipLocked: 1, chipLockMessage: 'Flash Encryption is on' } as any;
@@ -181,7 +253,7 @@ describe('BitairSummaryComponent', () => {
   it('shows the room temperature in Fahrenheit when chosen', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     fixture.componentInstance.info = { ...BITAIR, unitTemp: 'f' } as any;
@@ -194,7 +266,7 @@ describe('BitairSummaryComponent', () => {
   it('keeps the air stats on one line in a phone-width card, even with the widest values', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     fixture.componentInstance.info = { ...BITAIR, airCO2: 1999, airTVOC: 9.99, roomTemp: 40.3, roomHumidity: 100, unitTemp: 'f' } as any;
@@ -213,7 +285,7 @@ describe('BitairSummaryComponent', () => {
   it('asks before Off on the dashboard strip, because Off pauses mining', () => {
     TestBed.configureTestingModule({
       imports: [BitairSummaryComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideRouter([])],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations(), provideRouter([])],
     });
     const fixture = TestBed.createComponent(BitairSummaryComponent);
     const http = TestBed.inject(HttpTestingController);

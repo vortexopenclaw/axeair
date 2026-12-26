@@ -1,9 +1,9 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Observable, Subscription, distinctUntilChanged, filter, map, interval, startWith, switchMap, catchError, of } from 'rxjs';
+import { EMPTY, Observable, Subscription, distinctUntilChanged, filter, map, interval, merge, startWith, switchMap, tap, catchError, of } from 'rxjs';
 import { ToastrService } from 'ngx-toastr';
 import { LiveDataService } from '../services/live-data.service';
 import { ProgressbarComponent } from '../components/progressbar/progressbar.component';
@@ -18,7 +18,7 @@ import { GeoResult, OpenMeteoService, OutdoorAir, OutdoorWeather, compass, weath
 import {
   AirQuality, BitairHistory, BitairInfo, CO2_SCALE, QUALITY_LABEL, QUALITY_TEXT, RatingScale, TVOC_SCALE,
   airQuality, ageLabel, celsiusTo, chartSpan, chipLockLabel, chipLocked, chipNvsLabel, formatRoomTemp, frequencyLimitLabel, isBitair,
-  limiterAlert, limiterLabel, smoothSeries, usAqiCategory
+  limiterAlert, limiterLabel, resetCheckbox, smoothSeries, usAqiCategory
 } from './bitair.models';
 import { TooltipDirective } from '../directives/tooltip.directive';
 
@@ -151,8 +151,15 @@ export class AirComponent implements OnInit, OnDestroy {
       filter(i => isBitair(i)),
       map(i => `${i.weatherPlace}|${i.weatherLat}|${i.weatherLon}|${i.unitTemp}|${i.unitWind}`),
       distinctUntilChanged(),
-      switchMap(() => interval(OUTDOOR_REFRESH_MS).pipe(startWith(0)))
-    ).subscribe(() => this.loadOutdoor()));
+      tap(() => {
+        // The old numbers belong to the old place or units.
+        this.weather = undefined;
+        this.outdoorAir = undefined;
+        this.weatherError = '';
+        this.airError = '';
+      }),
+      switchMap(() => interval(OUTDOOR_REFRESH_MS).pipe(startWith(0), switchMap(() => this.loadOutdoor())))
+    ).subscribe());
   }
 
   ngOnDestroy(): void {
@@ -290,8 +297,9 @@ export class AirComponent implements OnInit, OnDestroy {
     return info.heatbitConnected === 1 ? 'ok' : 'warn';
   }
 
-  setHeatbitLink(on: boolean): void {
-    this.save({ heatbitLink: on ? 1 : 0 }, on ? 'Heatbit app link on' : 'Heatbit app link off');
+  setHeatbitLink(on: boolean, box: NgModel): void {
+    this.save({ heatbitLink: on ? 1 : 0 }, on ? 'Heatbit app link on' : 'Heatbit app link off',
+      () => resetCheckbox(box, this.latest?.heatbitLink === 1));
   }
 
   // ---- Outdoor ----
@@ -326,13 +334,13 @@ export class AirComponent implements OnInit, OnDestroy {
       },
       error: () => {
         this.searching = false;
-        this.searchError = 'Search failed. Check that this browser can reach open-meteo.com.';
+        this.searchError = 'Search failed. Check that this browser can reach open-meteo.com and zippopotam.us.';
       }
     });
   }
 
   pick(r: GeoResult): void {
-    const label = [r.name, r.admin1, r.country].filter(Boolean).join(', ').slice(0, 63);
+    const label = cutUtf8([r.name, r.admin1, r.country].filter(Boolean).join(', '), 63);
     this.results = [];
     this.query = '';
     this.save({ weatherLat: round4(r.latitude), weatherLon: round4(r.longitude), weatherPlace: label }, 'Location saved');
@@ -353,25 +361,49 @@ export class AirComponent implements OnInit, OnDestroy {
     this.save({ [key]: value }, 'Units saved');
   }
 
-  private loadOutdoor(): void {
+  private loadOutdoor(): Observable<unknown> {
     const i = this.latest;
-    if (!i || !i.weatherPlace || i.weatherLat === undefined || i.weatherLon === undefined) return;
-    this.meteo.weather(i.weatherLat, i.weatherLon, i.unitTemp ?? 'c', i.unitWind ?? 'kmh').subscribe({
-      next: w => { this.weather = w; this.weatherError = ''; },
-      error: () => this.weatherError = 'Weather unavailable. Check that this browser can reach open-meteo.com.'
-    });
-    this.meteo.air(i.weatherLat, i.weatherLon).subscribe({
-      next: a => { this.outdoorAir = a; this.airError = ''; },
-      error: () => this.airError = 'Air quality unavailable. Check that this browser can reach open-meteo.com.'
-    });
+    if (!i || !i.weatherPlace || i.weatherLat === undefined || i.weatherLon === undefined) return EMPTY;
+    return merge(
+      this.meteo.weather(i.weatherLat, i.weatherLon, i.unitTemp ?? 'c', i.unitWind ?? 'kmh').pipe(
+        tap(w => { this.weather = w; this.weatherError = ''; }),
+        catchError(() => {
+          this.weatherError = 'Weather unavailable. Check that this browser can reach open-meteo.com.';
+          return EMPTY;
+        })
+      ),
+      this.meteo.air(i.weatherLat, i.weatherLon).pipe(
+        tap(a => { this.outdoorAir = a; this.airError = ''; }),
+        catchError(() => {
+          this.airError = 'Air quality unavailable. Check that this browser can reach open-meteo.com.';
+          return EMPTY;
+        })
+      ),
+    );
   }
 
-  private save(update: Record<string, unknown>, ok: string): void {
+  private save(update: Record<string, unknown>, ok: string, failed?: () => void): void {
     this.api.update(update).subscribe({
       next: () => this.toastr.success(ok),
-      error: (err: HttpErrorResponse) => this.toastr.error(`Could not save (${err.status || 'no response'})`)
+      error: (err: HttpErrorResponse) => {
+        failed?.();
+        this.toastr.error(`Could not save (${err.status || 'no response'})`);
+      }
     });
   }
+}
+
+// The unit counts bytes, not characters.
+function cutUtf8(text: string, maxBytes: number): string {
+  const enc = new TextEncoder();
+  let out = '';
+  let bytes = 0;
+  for (const ch of text) {
+    bytes += enc.encode(ch).length;
+    if (bytes > maxBytes) break;
+    out += ch;
+  }
+  return out;
 }
 
 function round4(v: number): number {

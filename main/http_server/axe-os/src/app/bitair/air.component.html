@@ -163,9 +163,9 @@
           <h4 class="font-medium m-0 mr-auto">Heatbit app</h4>
           <span class="status-pill" data-testid="heatbit-status" [ngClass]="heatbitPillClass(info)">{{ heatbitStatusLabel(info) }}</span>
           <label class="flex items-center gap-2 cursor-pointer select-none" for="heatbitLinkToggle">
-            <app-checkbox inputId="heatbitLinkToggle" name="heatbitLinkToggle" [ngModel]="info.heatbitLink === 1"
+            <app-checkbox inputId="heatbitLinkToggle" name="heatbitLinkToggle" [ngModel]="info.heatbitLink === 1" #heatbitLink="ngModel"
                           [disabled]="info.heatbitConfigured !== 1 && info.heatbitLink !== 1"
-                          (ngModelChange)="setHeatbitLink($event)" />
+                          (ngModelChange)="setHeatbitLink($event, heatbitLink)" />
             Link
           </label>
         </div>
