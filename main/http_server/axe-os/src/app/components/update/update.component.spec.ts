@@ -228,6 +228,22 @@ describe('UpdateComponent on Bitair builds', () => {
       expect(shown()).toContain('SHA-256 verified');
     });
 
+    it('drops the result of the last file when the next one is refused', async () => {
+      const bytes = image('esp-miner', 'v2.15.4-air.2');
+      const bin = new File([bytes as BlobPart], 'esp-miner.bin');
+      const good = new File([`${sha256Hex(bytes)}  esp-miner.bin\n`], 'SHA256SUMS');
+      const bad = new File([`${'0'.repeat(64)}  esp-miner.bin\n`], 'SHA256SUMS');
+      const empty = new File([''], 'SHA256SUMS');
+      for (const refused of [[bin, bad], [bin, empty], [good]]) {
+        await component.bitairManualUpdate([bin, good]);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[data-testid="verify-status"]')?.textContent).toContain('SHA-256 verified');
+        await component.bitairManualUpdate(refused);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('[data-testid="verify-status"]')).toBeNull();
+      }
+    });
+
     // The firmware refuses installs with a 409 while the running version is on trial.
     describe('while the running version is on trial', () => {
       const TRIAL = 'The running version is still on its 10 minute trial and the other slot is its way back. ' +

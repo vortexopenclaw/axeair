@@ -177,6 +177,7 @@ export class UpdateComponent implements OnDestroy {
     if (this.firmwareUpload) {
       this.firmwareUpload.nativeElement.value = '';
     }
+    this.verifyStatus = '';
     const bin = files.find(f => f.name === RELEASE_ASSET);
     const sums = files.find(f => f.name === SUMS_ASSET);
     if (!bin) {
