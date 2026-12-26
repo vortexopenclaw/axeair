@@ -177,6 +177,7 @@ typedef struct {
     // state
     bitair_lim_state_t state;
     float cap_mhz;             // sustained-limit cap, 0 = none
+    bitair_lim_why_t cap_why;  // the limit that last lowered cap_mhz
     bool trip_active;          // capped at BITAIR_LIM_TRIP_MHZ/MV
     bool pause;                // mining paused by the limiter
     bool latched;

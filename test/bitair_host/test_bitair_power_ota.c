@@ -668,6 +668,39 @@ static void test_limiter_floor_off_grid(void)
     CHECK(bitair_limiter_wants_pause(&s2.l));
 }
 
+// The reason names the limit that set the cap, whatever event came last.
+static void test_limiter_cap_reason(void)
+{
+    sim_t s;
+    sim_init(&s, 2000, 675, 1225);
+    bitair_limiter_set_limits(&s.l, 2000, 21.0f);
+    for (int i = 0; i < 400 && s.steps < 2; i++) sim_step(&s, true, 1.2f, 22.0f);
+    CHECK(s.steps == 2);
+    CHECK(strcmp(bitair_caps_reason(&s.l, NULL, 675), "core-power") == 0);
+    // One release step, a cap is left: still the AxeOS power limit.
+    for (int i = 0; i < 400 && s.releases < 1; i++) sim_step(&s, true, 1.2f, 19.5f);
+    CHECK(s.releases == 1 && s.l.cap_mhz == 650.0f);
+    CHECK(s.l.last_why == BITAIR_LIM_WHY_CORE_POWER);
+    CHECK(strcmp(bitair_caps_reason(&s.l, NULL, 675), "core-power") == 0);
+    // A trip and its release rewrite the last event, not the cap's cause.
+    sim_run(&s, 3 * S, true, 2.7f);
+    CHECK(s.trips == 1);
+    CHECK(strcmp(bitair_caps_reason(&s.l, NULL, 675), "trip") == 0);
+    for (int i = 0; i < 1300 && s.l.trip_active; i++) sim_step(&s, true, 1.2f, 20.5f);
+    CHECK(!s.l.trip_active && s.l.cap_mhz == 650.0f);
+    CHECK(strcmp(bitair_caps_reason(&s.l, NULL, 675), "core-power") == 0);
+    // Sensor fallback: named while it sets the frequency, not when the cap is lower.
+    for (int i = 0; i < 12; i++) sim_step(&s, false, 0.0f, 0.0f);
+    CHECK(s.fallbacks == 1);
+    CHECK(strcmp(bitair_caps_reason(&s.l, NULL, 675), "sensor") == 0);
+    sim_t s2;
+    sim_init(&s2, 1200, 600, 1200);
+    for (int i = 0; i < 220; i++) sim_step(&s2, true, plant_amps(&s2, 1), 10.0f);
+    sim_run(&s2, 6 * S, false, 0.0f);
+    CHECK(s2.fallbacks == 1 && s2.l.cap_mhz < BITAIR_LIM_FALLBACK_MHZ);
+    CHECK(strcmp(bitair_caps_reason(&s2.l, NULL, 600), "input-current") == 0);
+}
+
 static void test_limit_settings(void)
 {
     CHECK(bitair_input_limit_valid(2000, false));
@@ -1338,6 +1371,7 @@ int main(void)
     test_limiter_fallback_keeps_cap();
     test_limiter_fallback_stop_restarts_window();
     test_limiter_floor_off_grid();
+    test_limiter_cap_reason();
     test_limit_settings();
     test_image_classify();
     test_marker_scan();

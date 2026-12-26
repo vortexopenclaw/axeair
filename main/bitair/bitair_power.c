@@ -387,6 +387,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
                 }
             } else {
                 l->cap_mhz = next;
+                l->cap_why = why;
                 l->steps++;
                 ev = emit(l, BITAIR_LIM_EV_STEP, why, now);
             }
@@ -403,7 +404,7 @@ bitair_lim_event_t bitair_limiter_update(bitair_limiter_t *l, const bitair_lim_i
                     if (l->cap_mhz >= l->req_mhz) l->cap_mhz = 0.0f;
                     l->below_since_us = now;
                     l->last_step_us = now;
-                    ev = emit(l, BITAIR_LIM_EV_RELEASE, BITAIR_LIM_WHY_INPUT_CURRENT, now);
+                    ev = emit(l, BITAIR_LIM_EV_RELEASE, l->cap_why, now);
                 }
             } else {
                 l->below_since_us = 0;
@@ -443,8 +444,8 @@ const char *bitair_caps_reason(const bitair_limiter_t *l, const bitair_thermal_t
         return t->reason == BITAIR_STEP_VR_TEMP ? "vr-temp" : "chip-temp";
     }
     if (l->trip_active) return "trip";
-    if (l->sensor_fallback) return "sensor";
-    return l->last_why == BITAIR_LIM_WHY_CORE_POWER ? "core-power" : "input-current";
+    if (l->sensor_fallback && f >= BITAIR_LIM_FALLBACK_MHZ) return "sensor";   // else the sustained cap is lower
+    return l->cap_why == BITAIR_LIM_WHY_CORE_POWER ? "core-power" : "input-current";
 }
 
 bool bitair_limiter_clear(bitair_limiter_t *l, int64_t now_us)
