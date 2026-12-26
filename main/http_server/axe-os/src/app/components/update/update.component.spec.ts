@@ -278,6 +278,9 @@ describe('UpdateComponent on Bitair builds', () => {
         http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
         http.expectOne('/api/bitair/ota/github').flush({ message: TRIAL }, CONFLICT);
         expectTrialMessage();
+        // A manual upload gets the same refusal, so the page must not suggest one.
+        expect(component.updateMessage).toBe(`Not installed: ${TRIAL}.`);
+        expect(component.manualDownload).toBeFalse();
       });
     });
 
@@ -294,9 +297,6 @@ describe('UpdateComponent on Bitair builds', () => {
       });
 
       function noBrowserDownloads() {
-        // A manual upload gets the same refusal, so the page must not suggest one.
-        expect(component.updateMessage).toBe(`Not installed: ${TRIAL}.`);
-        expect(component.manualDownload).toBeFalse();
         http.expectNone(r => r.url.includes('github.com') || r.url.includes('githubusercontent'));
       }
 
@@ -362,10 +362,20 @@ describe('UpdateComponent on Bitair builds', () => {
           { status: 409, statusText: 'Conflict' });
         expect(component.updateStatus).toBe('error');
         expect(component.updateMessage).toContain('Another update is running');
-        expect(component.manualDownload).toBeTrue();
+        expect(component.updateMessage).not.toContain('by hand');
+        expect(component.manualDownload).toBeFalse();
         tick(INSTALL_POLL_MS * 3);
         http.expectNone('/api/bitair/ota/github');
       }));
+
+      it('offers the manual way when the miner cannot start the download', () => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'Out of memory' }, { status: 500, statusText: 'Internal Server Error' });
+        expect(component.updateMessage).toContain('Not installed: Out of memory. You can still install it by hand');
+        expect(component.manualDownload).toBeTrue();
+      });
 
       it('says so when the miner restarts during the download', fakeAsync(() => {
         fixture.detectChanges();
@@ -381,18 +391,8 @@ describe('UpdateComponent on Bitair builds', () => {
         http.expectOne('/api/bitair/ota/github').flush(status('idle', { tag: '', busy: false }));
         expect(component.updateStatus).toBe('error');
         expect(component.updateMessage).toContain('restarted before the download finished');
-        expect(component.updateMessage).not.toContain('by hand');
-        expect(component.manualDownload).toBeFalse();
-        fixture.detectChanges();
-      it('offers the manual way when the miner cannot start the download', () => {
-        fixture.detectChanges();
-        component.installFromRelease(release);
-        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
-        http.expectOne('/api/bitair/ota/github').flush({ message: 'Out of memory' }, { status: 500, statusText: 'Internal Server Error' });
-        expect(component.updateMessage).toContain('Not installed: Out of memory. You can still install it by hand');
         expect(component.manualDownload).toBeTrue();
-      });
-
+        fixture.detectChanges();
         expect(component.progressModal?.closable).toBeTrue();
         tick(INSTALL_POLL_MS * 3);
         http.expectNone('/api/bitair/ota/github');
@@ -538,6 +538,12 @@ describe('UpdateComponent on Bitair builds', () => {
         expect(label('v2.15.4-air.7', 'v2.15.4-air.7-1-gf8f453ce')).toBe('Downgrade to v2.15.4-air.7');
         expect(label('v2.15.4-air.7', 'v2.15.4-air.7-1-gf8f453ce-dirty')).toBe('Downgrade to v2.15.4-air.7');
         expect(label('v2.15.4-air.8', 'v2.15.4-air.7-1-gf8f453ce')).toBe('Install v2.15.4-air.8');
+        // The firmware cuts its version to 31 characters. A build after an upstream sync has no -air tag yet.
+        const cut = 'v2.15.4-air.10-43-gabcdef1-dirty'.slice(0, 31);
+        expect(label('v2.15.4-air.10', cut)).toBe('Downgrade to v2.15.4-air.10');
+        expect(label('v2.15.4-air.11', cut)).toBe('Install v2.15.4-air.11');
+        expect(label('v2.15.4-air.9', 'v2.16.0-60-gabcdef1')).toBe('Downgrade to v2.15.4-air.9');
+        expect(label('v2.16.0-air.1', 'v2.16.0-60-gabcdef1')).toBe('Install v2.16.0-air.1');
         // Versions that can't be parsed keep the plain Install.
         expect(label('v2.15.4-air.7', 'f8f453ce')).toBe('Install v2.15.4-air.7');
         expect(label('v2.15.4', 'v2.15.4-air.7')).toBe('Install v2.15.4');

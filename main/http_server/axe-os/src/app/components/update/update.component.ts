@@ -28,9 +28,11 @@ export const INSTALL_POLL_MS = 1000;
 export const INSTALL_DEADLINE_MS = 10 * 60 * 1000;
 export const INSTALL_FALLBACK = 'You can still install it by hand: download esp-miner.bin and SHA256SUMS from the release and select both under Update Firmware.';
 
-// v2.15.4-air.7 or a development build after it, v2.15.4-air.7-1-gf8f453ce.
+// v2.15.4-air.7, a development build after it (v2.15.4-air.7-1-gf8f453ce), or
+// one after an upstream sync without an -air tag yet (v2.16.0-60-gf8f453ce).
+// The end can be missing: the firmware cuts its version to 31 characters.
 function versionNumbers(version?: string): number[] | undefined {
-  return /^v(\d+)\.(\d+)\.(\d+)-air\.(\d+)(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$/.exec(version ?? '')
+  return /^v(\d+)\.(\d+)\.(\d+)(?:-air\.(\d+))?(?:-(\d+)-g)?/.exec(version ?? '')
     ?.slice(1).map(n => Number(n ?? 0));
 }
 
@@ -143,9 +145,10 @@ export class UpdateComponent implements OnDestroy {
     return r && repoValid(r) ? r : UPSTREAM_REPO;
   }
 
-  // The release is older than the running version. False when either can't be parsed.
+  // The release is older than the running version. False when either can't be
+  // parsed or the release isn't one of ours.
   public isDowngrade(tag: string, version?: string): boolean {
-    const to = versionNumbers(tag);
+    const to = /-air\.\d+$/.test(tag) ? versionNumbers(tag) : undefined;
     const from = versionNumbers(version);
     if (!to || !from) return false;
     const i = to.findIndex((n, k) => n !== from[k]);
@@ -174,10 +177,10 @@ export class UpdateComponent implements OnDestroy {
 
   // Manual upload: esp-miner.bin, optionally together with SHA256SUMS.
   public async bitairManualUpdate(files: File[]) {
+    this.verifyStatus = '';
     if (this.firmwareUpload) {
       this.firmwareUpload.nativeElement.value = '';
     }
-    this.verifyStatus = '';
     const bin = files.find(f => f.name === RELEASE_ASSET);
     const sums = files.find(f => f.name === SUMS_ASSET);
     if (!bin) {
