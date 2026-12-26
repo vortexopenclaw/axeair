@@ -6,6 +6,10 @@ the GitHub Releases page.
 
 ## Unreleased
 
+Nothing yet.
+
+## v2.15.4-air.8 (December 26, 2026)
+
 - Dashboard: the air readings stay on one line on phones.
 - Settings: on a Bitair, Save sends the frequency and voltage only when you changed one of them. Before, saving
   another setting could be refused after the unit had lowered its own frequency while the page was open.
