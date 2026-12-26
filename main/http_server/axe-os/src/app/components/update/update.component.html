@@ -53,9 +53,6 @@
                   } @else {
                     <span class="text-orange-500 block mt-2">No SHA256SUMS in this release: it cannot be verified and is not offered.</span>
                   }
-                  @if (verifyStatus) {
-                    <div class="text-sm mt-2" data-testid="verify-status">{{ verifyStatus }}</div>
-                  }
                   @if (manualDownload) {
                     <div class="text-sm text-secondary mt-2" data-testid="manual-download">
                       The miner couldn't install the release by itself. Download esp-miner.bin and SHA256SUMS with the links above,
@@ -94,6 +91,9 @@
 
         @if (bitair) {
           <small>(esp-miner.bin, plus SHA256SUMS from the same release to verify it)</small>
+          @if (verifyStatus) {
+            <div class="text-sm mt-2" data-testid="verify-status">{{ verifyStatus }}</div>
+          }
           @let bi = $any(info$ | async);
           <div class="text-xs text-secondary mt-3" data-testid="slot-policy">
             Writes the inactive slot {{ bi?.otaTarget || '' }}. Only {{ projectName || 'this firmware' }} releases are accepted;

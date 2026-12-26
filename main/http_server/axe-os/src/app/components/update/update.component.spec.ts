@@ -213,6 +213,21 @@ describe('UpdateComponent on Bitair builds', () => {
       expect(req.request.headers.has('X-Image-SHA256')).toBeFalse();
       req.flush('ok');
     });
+    // Findings L8-4: the page showed this only after checking for a release.
+    it('says next to Browse whether the image was checked', async () => {
+      const bytes = image('esp-miner', 'v2.15.4-air.2');
+      const bin = new File([bytes as BlobPart], 'esp-miner.bin');
+      const shown = () => {
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector('[data-testid="verify-status"]')?.textContent ?? '';
+      };
+      expect(component.checkLatestRelease).toBeFalse();
+      await component.bitairManualUpdate([bin]);
+      expect(shown()).toContain('Not checked against SHA256SUMS');
+      await component.bitairManualUpdate([bin, new File([`${sha256Hex(bytes)}  esp-miner.bin\n`], 'SHA256SUMS')]);
+      expect(shown()).toContain('SHA-256 verified');
+    });
+
       describe('Install on the device', () => {
       const release: any = {
         tag_name: 'v2.15.4-air.3', name: 'AxeAir v2.15.4-air.3', body: '', html_url: 'https://github.com/o/r/releases/tag/v2.15.4-air.3',
