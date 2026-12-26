@@ -58,6 +58,7 @@
 #include "bitair_ota.h"
 #include "connect.h"
 #include "global_state.h"
+#include "protocol_coordinator.h"
 #include "nvs_config.h"
 #include "system.h"
 
@@ -1263,11 +1264,32 @@ static bool pool_saved(uint16_t idx, const char *js)
     return false;
 }
 
-/* The coordinator probes the primary pool on its own while the fallback runs
- * or no pool answers, so its strings can't be replaced then. */
-static bool coordinator_probes_primary(void)
+/* No task mines on the primary pool: no pool answers, or the fallback runs. The
+ * coordinator still probes the primary, with a copy of its strings. */
+static bool primary_unused(void)
 {
-    return s_gs->SYSTEM_MODULE.is_using_fallback || s_gs->SYSTEM_MODULE.pools_unavailable;
+    const SystemModule *sys = &s_gs->SYSTEM_MODULE;
+    return sys->pools_unavailable || (sys->is_using_fallback && sys->primary_pool_index != sys->secondary_pool_index);
+}
+
+static void pool_finish(const char *state, bool restart_required);
+
+/* Nothing has to stop while the primary is unused: the next probe takes the new
+ * pool. Not with an SV2 primary, the coordinator keeps its protocol until a
+ * restart. False too when the coordinator went back to the primary meanwhile:
+ * its task may have read the old strings. */
+static bool pool_load_unused(void)
+{
+    if (!primary_unused() || !protocol_coordinator_primary_is_v1()) {
+        return false;
+    }
+    SYSTEM_load_pool_from_nvs(s_gs, s_gs->SYSTEM_MODULE.primary_pool_index);
+    if (!primary_unused()) {
+        return false;
+    }
+    pool_finish("applied, used when the primary pool answers", false);
+    ESP_LOGI(TAG, "pool from the Heatbit app loaded for the next probe of the primary pool");
+    return true;
 }
 
 /* Applies the app's pool to the primary AxeOS pool (pool_config_apply). */
@@ -1313,6 +1335,9 @@ static void apply_app_pool(const hb_pool_config_t *p)
         json_num_eq(o, "stratumTLS", p->tls) &&
         (cJSON_GetObjectItem(o, "stratumProtocol") == NULL || json_str_eq(o, "stratumProtocol", STRATUM_V1))) {
         cJSON_Delete(o);
+        if (s_st.restart_required) {
+            pool_load_unused();   /* saved earlier, and the old pool failed since */
+        }
         return;   /* unchanged */
     }
 
@@ -1351,11 +1376,12 @@ static void apply_app_pool(const hb_pool_config_t *p)
     ESP_LOGW(TAG, "primary pool %u set from the Heatbit app: %s (user %s)", idx, url, p->worker);
 
     /* Live switch: stop mining through the pause path so the stratum task
-     * drops the connection and stops using the pool strings, reload, resume.
-     * Not while the fallback runs either: the primary may be SV2, and the
-     * coordinator keeps its protocol until a restart. */
+     * drops the connection and stops using the pool strings, reload, resume. */
+    if (saved && pool_load_unused()) {
+        return;
+    }
     bool sv2 = s_gs->stratum_protocol != STRATUM_PROTOCOL_V1;
-    if (sv2 || !saved || coordinator_probes_primary()) {
+    if (sv2 || !saved || primary_unused()) {
         st_lock();
         s_st.restart_required = true;
         snprintf(s_st.pool_state, sizeof(s_st.pool_state), "saved, restart to apply%s", sv2 ? " (SV2 active)" : "");
@@ -1392,7 +1418,7 @@ static void pool_finish(const char *state, bool restart_required)
 
 static void pool_try_finish(void)
 {
-    if (s_pool_state != POOL_WAIT_STOP) {
+    if (s_pool_state != POOL_WAIT_STOP || pool_load_unused()) {
         return;
     }
     if (!s_gs->SYSTEM_MODULE.mining_paused) {
@@ -1404,7 +1430,7 @@ static void pool_try_finish(void)
     /* stratum_idle: transport is also NULL while the task resolves the old
      * pool's name, and it would go on with the old strings. */
     bool stopped = !s_gs->ASIC_initalized && s_gs->transport == NULL && s_gs->stratum_idle &&
-                   !coordinator_probes_primary();
+                   !primary_unused();
     if (stopped) {
         SYSTEM_load_pool_from_nvs(s_gs, s_gs->SYSTEM_MODULE.primary_pool_index);
         pool_finish("applied live", false);

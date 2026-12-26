@@ -7,6 +7,7 @@
 
 typedef struct GlobalState GlobalState;
 typedef struct SystemModule SystemModule;
+typedef struct PoolConfig PoolConfig;
 
 typedef enum {
     STRATUM_PROTOCOL_UNKNOWN = 0,
@@ -44,5 +45,8 @@ double SYSTEM_noinit_get_total_log2_work();
 stratum_protocol_t stratum_protocol_from_string(const char *s);
 sv2_channel_type_t sv2_channel_type_from_string(const char *s);
 void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i);
+// A copy with its own strings, for a task that uses them across a reload.
+void SYSTEM_copy_pool(GlobalState * GLOBAL_STATE, int i, PoolConfig *copy);
+void SYSTEM_free_pool(PoolConfig *copy);
 
 #endif /* SYSTEM_H_ */

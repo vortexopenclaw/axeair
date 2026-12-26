@@ -90,7 +90,9 @@ otherwise `purifierFanMode` (manual and autotemp are reported as `auto`).
 the primary AxeOS pool whenever it differs (URL, port, TLS, user, password).
 The switch is live: mining pauses, the stratum connection closes, the pool is
 reloaded and mining resumes. If stratum does not stop within 120 s, the pool
-is saved and `heatbitRestartRequired` is set. `psu_power_limit` is logged and
+is saved and `heatbitRestartRequired` is set. While the fallback runs or no
+pool answers, nothing has to stop: the pool is reloaded at once and the
+coordinator's next probe uses it. An SV2 primary needs a restart. `psu_power_limit` is logged and
 shown as `heatbitAppPsuPowerLimit` but ignored. The app's pool is always shown
 as `heatbitAppPoolUrl` / `heatbitAppPoolUser`, so you can check it with
 `heatbitPoolSync=0` before letting it take over.

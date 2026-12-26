@@ -57,10 +57,6 @@ static stratum_protocol_t s_fallback_protocol;
 static stratum_protocol_t s_running_protocol;
 static bool s_heartbeat_enabled = false;
 
-// Primary pool info (saved at startup for heartbeat probing)
-static const char *s_primary_url = NULL;
-static uint16_t s_primary_port = 0;
-
 // Number of consecutive pools (primary and/or fallback) that have exhausted
 // their retry budget without a successful setup. When this reaches
 // pool_failure_threshold(), we enter COORD_STATE_PAUSED and set
@@ -118,6 +114,11 @@ void protocol_coordinator_v2_exited(void)
     if (s_event_queue) {
         xQueueSend(s_event_queue, &evt, 0);
     }
+}
+
+bool protocol_coordinator_primary_is_v1(void)
+{
+    return s_primary_protocol == STRATUM_PROTOCOL_V1;
 }
 
 static void reset_share_stats(GlobalState *gs)
@@ -275,13 +276,14 @@ static bool probe_pool_v1(GlobalState *gs, const char *url, uint16_t port,
 static bool probe_pool(GlobalState *gs, bool use_fallback)
 {
     uint16_t idx = use_fallback ? gs->SYSTEM_MODULE.secondary_pool_index : gs->SYSTEM_MODULE.primary_pool_index;
-    PoolConfig *pool = &gs->SYSTEM_MODULE.pools[idx];
+    PoolConfig pool; // a copy: the pool can be reloaded, more than once, during the probe
+    SYSTEM_copy_pool(gs, idx, &pool);
 
-    if (pool->protocol == STRATUM_PROTOCOL_V2) {
-        return probe_pool_sv2(pool->url, pool->port);
-    }
-
-    return probe_pool_v1(gs, pool->url, pool->port, pool->tls, pool->cert, pool->user, pool->pass);
+    bool ok = pool.protocol == STRATUM_PROTOCOL_V2
+                  ? probe_pool_sv2(pool.url, pool.port)
+                  : probe_pool_v1(gs, pool.url, pool.port, pool.tls, pool.cert, pool.user, pool.pass);
+    SYSTEM_free_pool(&pool);
+    return ok;
 }
 
 // Switch from primary to fallback pool.
@@ -339,7 +341,7 @@ static void do_heartbeat_probe(GlobalState *gs)
         return;
     }
 
-    ESP_LOGD(TAG, "Heartbeat: probing primary pool %s:%d", s_primary_url, s_primary_port);
+    ESP_LOGD(TAG, "Heartbeat: probing primary pool");
 
     if (probe_pool(gs, /*use_fallback=*/false)) {
         switch_to_primary(gs);
@@ -489,8 +491,6 @@ void protocol_coordinator_task(void *pvParameters)
     uint16_t prim_idx = gs->SYSTEM_MODULE.primary_pool_index;
     uint16_t sec_idx = gs->SYSTEM_MODULE.secondary_pool_index;
 
-    s_primary_url = gs->SYSTEM_MODULE.pools[prim_idx].url;
-    s_primary_port = gs->SYSTEM_MODULE.pools[prim_idx].port;
     s_primary_protocol = gs->SYSTEM_MODULE.pools[prim_idx].protocol;
     s_fallback_protocol = gs->SYSTEM_MODULE.pools[sec_idx].protocol;
 

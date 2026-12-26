@@ -31,4 +31,7 @@ bool protocol_coordinator_v2_should_shutdown(void);
 // V2 task calls this right before deleting itself
 void protocol_coordinator_v2_exited(void);
 
+// The primary pool ran on V1 at boot: a reloaded V1 pool works without a restart
+bool protocol_coordinator_primary_is_v1(void);
+
 #endif // PROTOCOL_COORDINATOR_H_

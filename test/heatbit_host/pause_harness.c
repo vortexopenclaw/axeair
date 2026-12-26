@@ -49,7 +49,7 @@ typedef struct {
 } PoolConfig;
 typedef struct {
     PoolConfig pools[MAX_POOLS];
-    uint16_t primary_pool_index;
+    uint16_t primary_pool_index, secondary_pool_index;
     bool is_using_fallback;
     bool mining_paused;
     bool user_paused;
@@ -172,6 +172,9 @@ static struct { bitair_off_phase_t off_phase; bool off_paused; } s_state;
 bool heatbit_cloud_holds_pause(void);
 void SYSTEM_load_pool_from_nvs(GlobalState *g, int i);
 static void pool_try_finish(void);
+static void pool_finish(const char *state, bool restart_required);
+static bool primary_is_v1;              /* what the coordinator saw at boot */
+static bool protocol_coordinator_primary_is_v1(void) { return primary_is_v1; }
 static stratum_protocol_t stratum_protocol_from_string(const char *s)
 {
     return strcmp(s, STRATUM_V2) == 0 ? STRATUM_PROTOCOL_V2 : STRATUM_PROTOCOL_V1;
@@ -189,8 +192,10 @@ static sv2_channel_type_t sv2_channel_type_from_string(const char *s) { (void)s;
 static atomic_bool race_on;
 static atomic_int race_at[32];
 static _Thread_local int race_n;
+static void (*during_parse)(void);
 static void race_free(void *p)
 {
+    if (during_parse != NULL) during_parse();
     if (race_on && race_n < 32) {
         atomic_int *at = &race_at[race_n++];
         (*at)++;
@@ -208,6 +213,21 @@ static void race_free(void *p)
 #include "pause_ext_cloud.inc"
 #include "pause_ext_bitair.inc"
 
+/* --- the coordinator's probe, with something happening while it runs --- */
+typedef uint16_t tls_mode;
+static void (*during_probe)(void);
+static char probed[128];
+static bool probe_pool_sv2(const char *url, uint16_t port) { (void)url; (void)port; return false; }
+static bool probe_pool_v1(GlobalState *g, const char *url, uint16_t port, tls_mode tls, char *cert, const char *user,
+                          const char *pass)
+{
+    (void)g; (void)port; (void)tls;
+    if (during_probe != NULL) during_probe();
+    snprintf(probed, sizeof(probed), "%s %s %s [%s]", url, user, pass, cert);
+    return true;
+}
+#include "pause_ext_coord.inc"
+
 /* --- the test's own moves --- */
 #define SYS gs.SYSTEM_MODULE
 static int dummy;
@@ -221,7 +241,9 @@ static void reset(void)
     s_we_paused = s_pool_paused = false;
     s_power = s_link_active = nvs_link = wifi_up = true;
     s_pool_state = POOL_IDLE;
+    SYS.secondary_pool_index = 1;
     gs.stratum_protocol = STRATUM_PROTOCOL_V1;
+    primary_is_v1 = true;
     nvs_delay = nvs_wait = 0;
     in_loop = false;
     loop_step = 0;
@@ -453,8 +475,9 @@ static void test_endpoints_cleared(void)
     CHECK(!SYS.mining_paused && s_st.restart_required);
 }
 
-/* L4-3: no live reload while the stratum task or the coordinator can still use
- * the old strings. */
+/* L4-3: no live reload while the stratum task can still use the old strings.
+ * B-2: with the old pool dead (no pool answers, or the fallback runs) no task
+ * uses them, so the new pool is loaded at once. */
 static void test_reload_only_when_idle(void)
 {
     reset();
@@ -465,21 +488,67 @@ static void test_reload_only_when_idle(void)
     gs.stratum_idle = true;
     pool_try_finish();
     CHECK(new_pool_live() && !SYS.mining_paused && !s_st.restart_required);
-    for (int i = 0; i < 2; i++) {       /* the coordinator probes the primary */
+    for (int i = 0; i < 4; i++) {
         reset();
-        if (i == 0) SYS.is_using_fallback = true; else SYS.pools_unavailable = true;
-        stratum_stops();
+        if (i & 1) SYS.is_using_fallback = true; else SYS.pools_unavailable = true;
+        if (i & 2) user_pause();
+        if (i & 1) gs.stratum_protocol = STRATUM_PROTOCOL_V2;   /* the fallback's */
         app_pool();
-        CHECK(!new_pool_live() && s_st.restart_required && s_pool_state == POOL_IDLE && !SYS.mining_paused);
-        CHECK(strstr(nvs_pool, "new.example.invalid") != NULL);
+        CHECK(new_pool_live() && !s_st.restart_required && s_pool_state == POOL_IDLE);
+        CHECK(SYS.mining_paused == ((i & 2) != 0));
     }
-    reset();                            /* a pool failure during the switch */
-    app_pool(); stratum_stops(); SYS.pools_unavailable = true;
+    reset();                            /* the pool fails during the switch */
+    app_pool(); stratum_stops(); gs.stratum_idle = false; SYS.pools_unavailable = true;
     pool_try_finish();
-    CHECK(!new_pool_live());
-    t_us += POOL_STOP_TIMEOUT_US + 1;
-    pool_try_finish();
-    CHECK(!new_pool_live() && s_st.restart_required && !SYS.mining_paused);
+    CHECK(new_pool_live() && !s_st.restart_required && s_pool_state == POOL_IDLE && !SYS.mining_paused);
+    reset();                            /* it fails after the switch timed out: the next config-info loads it */
+    app_pool(); t_us += POOL_STOP_TIMEOUT_US + 1; pool_try_finish();
+    app_pool();
+    CHECK(!new_pool_live() && s_st.restart_required && s_pool_state == POOL_IDLE);
+    SYS.pools_unavailable = true;
+    app_pool();
+    CHECK(new_pool_live() && !s_st.restart_required);
+    reset();                            /* fallback = the same pool entry: a task does mine on it */
+    SYS.is_using_fallback = true; SYS.secondary_pool_index = 0;
+    app_pool();
+    CHECK(!new_pool_live() && s_pool_state == POOL_WAIT_STOP);
+    loop_switch();
+    CHECK(new_pool_live() && !s_st.restart_required && !SYS.mining_paused);
+}
+
+/* B-2: the coordinator's probe holds the old strings for seconds. A local save
+ * and the app's pool can both reload the pool meanwhile (ASan). */
+static void two_reloads(void)
+{
+    SYSTEM_load_pool_from_nvs(&gs, 0);
+    app_pool();
+    SYSTEM_load_pool_from_nvs(&gs, 0);
+}
+static void test_probe_during_reloads(void)
+{
+    reset();
+    SYS.pools_unavailable = true;
+    during_probe = two_reloads;
+    CHECK(probe_pool(&gs, false));
+    CHECK(strcmp(probed, "old.example.invalid old x []") == 0);
+    during_probe = NULL;
+    CHECK(probe_pool(&gs, false));
+    CHECK(strcmp(probed, "new.example.invalid new x []") == 0);
+}
+
+/* B-2: the coordinator goes back to the primary at the moment of the load. Its
+ * task may have the old name, so the switch stops it first. */
+static void back_to_primary(void) { SYS.is_using_fallback = false; stratum_running(); }
+static void test_primary_returns_during_load(void)
+{
+    reset();
+    SYS.is_using_fallback = true;
+    during_parse = back_to_primary;
+    app_pool();
+    during_parse = NULL;
+    CHECK(s_pool_state == POOL_WAIT_STOP && SYS.mining_paused);
+    loop_switch();
+    CHECK(new_pool_live() && !s_st.restart_required && !SYS.mining_paused);
 }
 
 /* L4-4: the settings cache is behind the write. */
@@ -502,10 +571,16 @@ static void test_sv2_primary_needs_restart(void)
 {
     reset();
     SYS.pools[0].protocol = STRATUM_PROTOCOL_V2;
+    primary_is_v1 = false;
     SYS.is_using_fallback = true;
     app_pool(); stratum_stops(); pool_try_finish();
     CHECK(!new_pool_live() && s_st.restart_required);
     CHECK(strstr(s_st.pool_state, "restart to apply") != NULL);
+    reset();                            /* a local save made the entry V1 since boot: still SV2 for the coordinator */
+    primary_is_v1 = false;
+    SYS.pools_unavailable = true;
+    app_pool(); app_pool();
+    CHECK(!new_pool_live() && s_st.restart_required);
 }
 
 /* L4-3: a reader in another task may hold a string across a reload (ASan). */
@@ -544,10 +619,12 @@ int main(void)
     test_link_off_during_switch();
     test_endpoints_cleared();
     test_reload_only_when_idle();
+    test_primary_returns_during_load();
     test_reload_waits_for_settings();
     test_sv2_primary_needs_restart();
     test_reload_keeps_strings_in_use();
     test_two_tasks_reload();
+    test_probe_during_reloads();
     printf("pause and pool switch harness: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

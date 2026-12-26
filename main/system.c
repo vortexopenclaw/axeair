@@ -673,6 +673,26 @@ void SYSTEM_init_partitions(GlobalState * GLOBAL_STATE) {
 
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER; // the web server and the app link both reload pools
 
+void SYSTEM_free_pool(PoolConfig *copy)
+{
+    free(copy->url);
+    free(copy->user);
+    free(copy->pass);
+    free(copy->cert);
+    free(copy->sv2_authority_pubkey);
+}
+
+void SYSTEM_copy_pool(GlobalState * GLOBAL_STATE, int i, PoolConfig *copy)
+{
+    pthread_mutex_lock(&pool_lock);
+    *copy = GLOBAL_STATE->SYSTEM_MODULE.pools[i];
+    char **strings[] = {&copy->url, &copy->user, &copy->pass, &copy->cert, &copy->sv2_authority_pubkey};
+    for (int s = 0; s < 5; s++) {
+        if (*strings[s]) *strings[s] = strdup(*strings[s]);
+    }
+    pthread_mutex_unlock(&pool_lock);
+}
+
 void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i) {
     if (i < 0 || i >= MAX_POOLS) return;
     pthread_mutex_lock(&pool_lock);
@@ -686,11 +706,7 @@ void SYSTEM_load_pool_from_nvs(GlobalState * GLOBAL_STATE, int i) {
     parse_pool_config_json(json_str, &next, i);
     free(json_str);
 
-    free(retired[i].url);
-    free(retired[i].user);
-    free(retired[i].pass);
-    free(retired[i].cert);
-    free(retired[i].sv2_authority_pubkey);
+    SYSTEM_free_pool(&retired[i]);
     retired[i] = *cfg;
     *cfg = next;
     pthread_mutex_unlock(&pool_lock);

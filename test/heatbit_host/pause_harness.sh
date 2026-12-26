@@ -17,7 +17,8 @@ fn() { awk -v p="$2" 'index($0,p)==1 && $0 !~ /;$/ {on=1} on {print} on && /^}/ 
 
 {
     grep '^static pthread_mutex_t pool_lock' "$FW_ROOT/main/system.c" || true
-    for f in 'static void parse_pool_config_json(' 'void SYSTEM_load_pool_from_nvs('; do
+    for f in 'static void parse_pool_config_json(' 'void SYSTEM_free_pool(' 'void SYSTEM_copy_pool(' \
+             'void SYSTEM_load_pool_from_nvs('; do
         fn system.c "$f"
     done
 } > "$GEN/pause_ext_system.inc"
@@ -27,10 +28,11 @@ done > "$GEN/pause_ext_http.inc"
 for f in 'static void app_fan_mode(' 'static bool app_power_pin(' 'static bool cloud_wants_pause(' 'static void apply_power_state(' 'static void sync_local_power(' \
          'bool heatbit_cloud_holds_pause(' 'static void release_pause(' 'static void handle_backend_message(' 'static bool json_str_eq(' \
          'static bool json_num_eq(' 'static bool pool_saved(' \
-         'static bool coordinator_probes_primary(' 'static void apply_app_pool(' \
+         'static bool primary_unused(' 'static bool pool_load_unused(' 'static void apply_app_pool(' \
          'static void pool_finish(' 'static void pool_try_finish(' 'static void heatbit_cloud_task('; do
     fn heatbit_cloud/heatbit_cloud.c "$f"
 done > "$GEN/pause_ext_cloud.inc"
+fn tasks/protocol_coordinator.c 'static bool probe_pool(' > "$GEN/pause_ext_coord.inc"
 fn bitair/bitair.c 'static void purifier_off_poll(' > "$GEN/pause_ext_bitair.inc"
 
 SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
