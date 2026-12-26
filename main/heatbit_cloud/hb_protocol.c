@@ -1056,9 +1056,7 @@ hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool 
                                       bool *user_paused, bool *we_paused)
 {
     if (want_pause) {
-        if (!*user_paused) {
-            *we_paused = true;
-        }
+        *we_paused = true;   /* also over the owner's pause: the release below checks user_paused */
         return mining_paused ? HB_PAUSE_KEEP : HB_PAUSE_SET;
     }
     if (from_command) {

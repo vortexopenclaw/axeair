@@ -363,9 +363,9 @@ typedef enum {
 
 /* *user_paused: the owner paused mining (POST /api/system/pause). Only an app
  * command that turns mining on (from_command) clears it here, and the link
- * never claims that pause. *we_paused: the link holds the pause. It also takes
- * over a pause of the purifier Off state, which lets go of it when the fan
- * mode changes. Nothing is released during a pool switch (pool_idle false):
+ * never releases that pause. *we_paused: the link wants the pause too, whoever
+ * set it. The purifier Off state lets go of its own pause then, so the link
+ * must release it. Nothing is released during a pool switch (pool_idle false):
  * the caller evaluates again when the switch ends. */
 hb_pause_action_t hb_power_pause_eval(bool want_pause, bool mining_paused, bool from_command, bool pool_idle,
                                       bool *user_paused, bool *we_paused);

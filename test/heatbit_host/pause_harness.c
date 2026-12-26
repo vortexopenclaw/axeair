@@ -121,7 +121,10 @@ static struct {
     char app_pool_url[160], app_pool_user[HB_POOL_WORKER_MAX], pool_state[64];
     int app_psu_limit;
     bool restart_required;
+    char last_command[96];
+    int64_t last_command_us;
 } s_st;
+static struct { char uuid[8]; } s_id;
 static hb_endpoints_t s_ep;
 static bool s_we_paused, s_pool_paused, s_power = true, s_link_active, s_have_id = true, s_ws_connected;
 static bool s_detect_request;
@@ -134,7 +137,14 @@ static void st_unlock(void) {}
 static bool app_power_on(void) { return s_power; }
 static void set_power(bool on) { s_power = on; }
 static void current_work_mode(char *o, size_t n) { snprintf(o, n, "%s", s_wm); }
+static void set_work_mode(const char *m) { snprintf(s_wm, sizeof(s_wm), "%s", m); }
 static void axeos_fan_mode(char *o, size_t n) { snprintf(o, n, "%s", axe_mode); }
+static void set_fan_mode(const char *m) { snprintf(axe_mode, sizeof(axe_mode), "%s", m); }
+static void esp_log_level_set(const char *tag, int level) { (void)tag; (void)level; }
+#define TAG "test"
+#define ESP_LOG_DEBUG 4
+#define ESP_LOG_INFO 3
+static int ws_send_text(const char *msg, const char *what) { (void)msg; (void)what; return 0; }
 static bool detect_at_boot(void) { return false; }
 static void detect_run(bool o) { (void)o; }
 static void track_counters(void) {}
@@ -213,8 +223,15 @@ static void purifier(const char *mode)
     t_us += 1000000;
     purifier_off_poll(&gs, strcmp(mode, "off") == 0 ? BITAIR_FAN_OFF : BITAIR_FAN_AUTO, t_us);
 }
-static void app_off(void) { s_power = false; apply_power_state(true); snprintf(axe_mode, sizeof(axe_mode), "off"); }
-static void app_on(void) { snprintf(axe_mode, sizeof(axe_mode), "auto"); s_power = true; apply_power_state(true); }
+static void app_cmd(const char *json) { handle_backend_message(json, strlen(json)); }
+static void app_fan(const char *mode)
+{
+    char js[48];
+    snprintf(js, sizeof(js), "{\"fan_mode\":\"%s\"}", mode);
+    app_cmd(js);
+}
+static void app_off(void) { app_fan("off"); }
+static void app_on(void) { app_fan("auto"); }
 static void app_pool(void)
 {
     hb_pool_config_t p = {.has_pool = true, .has_worker = true, .port = 3333};
@@ -264,7 +281,6 @@ static void test_owner_pause_stays(void)
     CHECK(SYS.mining_paused);
     reset();
     user_pause(); snprintf(s_wm, sizeof(s_wm), "air_purifier"); apply_power_state(true);
-    CHECK(!s_we_paused);
     release_pause();
     CHECK(SYS.mining_paused);
     reset();                            /* the link's own pause is released */
@@ -281,6 +297,18 @@ static void test_owner_pause_stays(void)
     SYS.hardware_fault = SYS.overheat_mode = true;
     app_off(); app_on(); release_pause(); user_resume();
     CHECK(SYS.hardware_fault && SYS.overheat_mode);
+}
+
+/* B-1: owner pause, app Off, owner resume, then a local fan mode. Off paused
+ * again after the resume, and hands that pause to the link. */
+static void test_resume_after_app_off(void)
+{
+    reset();
+    user_pause(); app_off(); purifier("off");
+    user_resume(); purifier("off");
+    CHECK(SYS.mining_paused);
+    purifier("auto"); sync_local_power(true); purifier("auto");
+    CHECK(s_power && !SYS.mining_paused);
 }
 
 /* L4-2, L5-1: the power state changed while the switch was running. */
@@ -418,6 +446,7 @@ int main(void)
     setvbuf(stdout, NULL, _IOLBF, 0);   /* keep the FAIL lines when ASan aborts */
     test_api_pause_while_purifier_off();
     test_owner_pause_stays();
+    test_resume_after_app_off();
     test_on_during_pool_switch();
     test_link_off_during_switch();
     test_endpoints_cleared();
