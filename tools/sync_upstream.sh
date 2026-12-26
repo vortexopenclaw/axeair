@@ -2,23 +2,60 @@
 # Replays this fork's patch set onto a new upstream ESP-Miner tag.
 #
 #   tools/sync_upstream.sh <new-upstream-tag> [<branch>]
+#   tools/sync_upstream.sh --finish <new-upstream-tag>
 #
 # The patch set is every commit in <current base>..HEAD, where the current
 # base is the tag in UPSTREAM_VERSION. The script creates <branch> (default
 # sync/<tag>) from the new tag, cherry-picks the patch set onto it, resolves
 # conflicts in files this fork owns outright (.github/bitair/ours.txt) by
-# taking the fork's version, and commits UPSTREAM_VERSION = <tag>.
+# taking the fork's version, and commits UPSTREAM_VERSION = <tag>. A commit that
+# changes nothing on the new tag (upstream has the same fix) is skipped.
+#
+# --finish does the last steps on the current branch after you resolved the
+# conflicts by hand: it drops upstream's workflows and sync-conflicts.txt and
+# commits UPSTREAM_VERSION.
 #
 # Exit status: 0 done, 3 conflicts left (the branch is left mid-cherry-pick
 # so you can inspect it; the conflicted files are listed in sync-conflicts.txt),
 # 2 usage error. Runs locally the same way it runs in CI.
 set -euo pipefail
 
+FINISH=0
+if [ "${1:-}" = "--finish" ]; then FINISH=1; shift; fi
 NEW="${1:-}"
-[ -n "$NEW" ] || { echo "usage: $0 <new-upstream-tag> [branch]" >&2; exit 2; }
+[ -n "$NEW" ] || { echo "usage: $0 <new-upstream-tag> [branch] | --finish <new-upstream-tag>" >&2; exit 2; }
 BRANCH="${2:-sync/$NEW}"
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
+
+finish() {
+    # Upstream workflows must not run in the fork: drop any that came back.
+    for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+        [ -e "$f" ] || continue
+        case "$(basename "$f")" in
+            build.yml|upstream-sync.yml) ;;
+            *) git rm -qf -- "$f" ;;
+        esac
+    done
+
+    git rm -q --cached --ignore-unmatch -- sync-conflicts.txt
+    rm -f sync-conflicts.txt
+    echo "$NEW" > UPSTREAM_VERSION
+    git add UPSTREAM_VERSION
+    git commit -q -m "Sync to upstream ESP-Miner $NEW" || true
+}
+
+if [ "$FINISH" = 1 ]; then
+    git rev-parse -q --verify "refs/tags/$NEW^{commit}" >/dev/null || { echo "new tag $NEW missing" >&2; exit 2; }
+    git merge-base --is-ancestor "refs/tags/$NEW" HEAD || { echo "the current branch is not based on $NEW" >&2; exit 2; }
+    if git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "finish the cherry-pick and commit your changes first" >&2
+        exit 2
+    fi
+    finish
+    echo "done: $(git rev-parse --abbrev-ref HEAD) = $NEW + patch set"
+    exit 0
+fi
 
 OLD=$(tr -d ' \n' < UPSTREAM_VERSION)
 git rev-parse -q --verify "refs/tags/$OLD^{commit}" >/dev/null || { echo "base tag $OLD missing" >&2; exit 2; }
@@ -72,19 +109,13 @@ for c in "${COMMITS[@]}"; do
         printf '  %s\n' "${left[@]}" >&2
         exit 3
     fi
+    if git diff --cached --quiet HEAD; then
+        echo "skipped, nothing left to change on $NEW: $(git log -1 --format='%h %s' "$c")"
+        git cherry-pick --skip
+        continue
+    fi
     GIT_EDITOR=true git cherry-pick --continue >/dev/null
 done
 
-# Upstream workflows must not run in the fork: drop any that came back.
-for f in .github/workflows/*.yml; do
-    [ -e "$f" ] || continue
-    case "$(basename "$f")" in
-        build.yml|upstream-sync.yml) ;;
-        *) git rm -q -- "$f" ;;
-    esac
-done
-
-echo "$NEW" > UPSTREAM_VERSION
-git add UPSTREAM_VERSION
-git commit -q -m "Sync to upstream ESP-Miner $NEW" || true
+finish
 echo "done: $BRANCH = $NEW + patch set"

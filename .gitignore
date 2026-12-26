@@ -44,5 +44,7 @@ devices.txt
 # Heatbit app link: backend endpoints are not public and never committed
 sdkconfig.defaults.heatbit
 build-*/
+# Conflict list written by tools/sync_upstream.sh
+sync-conflicts.txt
 # Personal patterns for tools/privacy_check.sh (never commit)
 .privacy-patterns.local
