@@ -27,6 +27,9 @@
 
 #define ASIC_REDUCTION 100.0
 
+// No chip found on a resume: next start after 30 s, then twice as long, up to 5 min
+#define START_RETRY_PASSES (30 * 1000 / POLL_RATE)
+#define START_RETRY_MAX_PASSES (300 * 1000 / POLL_RATE)
 #define VCORE_RETRY_PASSES (1000 / POLL_RATE)
 #define VCORE_RETRY_MAX_PASSES (10 * 1000 / POLL_RATE)
 
@@ -124,6 +127,21 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
     return chip_count;
 }
 
+// mining_start(), or with no chip found: power off again. False then: the loop
+// stays paused and tries again when retry is due.
+static bool try_mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uint16_t * applied_mv, retry_t * retry)
+{
+    if (mining_start(GLOBAL_STATE, applied_mhz, applied_mv) > 0) {
+        *retry = (retry_t) {0};
+        GLOBAL_STATE->SYSTEM_MODULE.asic_status = NULL; // the error of an earlier try
+        return true;
+    }
+    mining_stop(GLOBAL_STATE);
+    retry_after_failure(retry, START_RETRY_PASSES, START_RETRY_MAX_PASSES);
+    ESP_LOGW(TAG, "ASIC power off, next start in %d s", retry->wait * POLL_RATE / 1000);
+    return false;
+}
+
 static float expected_hashrate(GlobalState * GLOBAL_STATE)
 {
     return GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value * GLOBAL_STATE->DEVICE_CONFIG.family.asic.small_core_count * GLOBAL_STATE->DEVICE_CONFIG.family.asic_count / 1000.0;
@@ -166,6 +184,8 @@ void POWER_MANAGEMENT_task(void * pvParameters)
     uint16_t last_known_asic_voltage = 0;
     float last_known_asic_frequency = 0.0;
     bool is_paused = false;
+    retry_t start_retry = {0};
+    bool overheat_restart = false; // the start after an overheat found no chip yet
 
     while (1) {
         if (GLOBAL_STATE->SELF_TEST_MODULE.is_finished) {
@@ -191,6 +211,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         if (GLOBAL_STATE->DEVICE_CONFIG.bitair && bitair_power_wants_pause()) {
             wants_stop = true;
         }
+        if (wants_stop) {
+            start_retry = (retry_t) {0}; // no start while stopped, the next resume starts at once
+        }
         if (wants_stop && !is_paused) {
             mining_stop(GLOBAL_STATE);
             is_paused = true;
@@ -199,18 +222,26 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             // its cold-boot block, stay paused and ask again next loop. If the
             // pause ended before app_main got there (still waiting for Wi-Fi),
             // this loop does the init and app_main skips its own.
-            if (!GLOBAL_STATE->DEVICE_CONFIG.bitair || bitair_boot_init_loop_may_start()) {
+            // A retry also waits until the unpowered chip and regulator are cool.
+            bool too_hot = start_retry.next > 0 && (power_management->vr_temp > TPS546_THROTTLE_TEMP - 10 ||
+                                                    power_management->chip_temp_avg > THROTTLE_TEMP ||
+                                                    power_management->chip_temp2_avg > THROTTLE_TEMP);
+            if (retry_due(&start_retry) && !too_hot &&
+                (!GLOBAL_STATE->DEVICE_CONFIG.bitair || bitair_boot_init_loop_may_start())) {
                 if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
                     bitair_take_init_deferred();
                 }
-                mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
-                is_paused = false;
+                is_paused = !try_mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage, &start_retry);
+                if (!is_paused && overheat_restart) {
+                    overheat_restart = false;
+                    nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, false);
+                }
             }
         } else if (!wants_stop && GLOBAL_STATE->DEVICE_CONFIG.bitair && !GLOBAL_STATE->ASIC_initalized &&
                    !bitair_boot_init_app_busy() && bitair_take_init_deferred()) {
             // Boot with mining paused (app_main deferred the cold-boot init),
             // and the pause ended before this loop saw it.
-            mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
+            is_paused = !try_mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage, &start_retry);
         }
 
         // If we've paused or have a hardware fault, skip doing anything else
@@ -288,13 +319,17 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                          reduced_voltage, last_known_asic_voltage, reduced_asic_frequency, last_known_asic_frequency);
             }
 
-            uint8_t chip_count = mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage);
-
-            if (chip_count > 0) {
-                // Frequency reduction will now be applied by normal power management loop
-                nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, false);
-                ESP_LOGI(TAG, "Resuming normal operation. Reduced frequency (%.0f MHz) will be applied automatically.", reduced_asic_frequency);
+            is_paused = !try_mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage, &start_retry);
+            if (is_paused) {
+                // Overheat mode stays on until a later start finds the chip
+                overheat_restart = true;
+                sys_module->overheat_mode = true;
+                continue;
             }
+
+            // Frequency reduction will now be applied by normal power management loop
+            nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, false);
+            ESP_LOGI(TAG, "Resuming normal operation. Reduced frequency (%.0f MHz) will be applied automatically.", reduced_asic_frequency);
         }
 
         uint16_t core_voltage = GLOBAL_STATE->SELF_TEST_MODULE.is_active

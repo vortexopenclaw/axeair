@@ -861,6 +861,87 @@ static void scenario_voltage_set_fails(void)
     check(fabsf(chip.rail_v - 1.2f) < 0.001f, "the rail stays where it was");
 }
 
+// E. mining_start() finds no chip: the loop used to call that running and
+// never tried again. Now the power goes off again and it retries with a
+// back-off, while every reason to stop still holds.
+static int e_inits;
+static bool e_rail_off;
+static void ev_silent(void) { asic_no_answer = true; }
+static void ev_answers(void) { asic_no_answer = false; }
+static void ev_look(void) { e_inits = chip.init_calls; e_rail_off = chip.rail_v == 0.0f && chip.in_reset && !G.ASIC_initalized; }
+static void ev_vr_hot(void) { g_vr_temp = 110.0f; }
+static void ev_vr_ok(void) { g_vr_temp = 55.0f; }
+static void ev_vr_warm(void) { g_vr_temp = 100.0f; }
+
+static void scenario_resume_finds_no_chip(void)
+{
+    printf("\nE1. Resume while the chip doesn't answer, it answers again 60 s later\n");
+    world_reset(600.0f, 1200);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false}, {30000, ev_pause, false},   {40000, ev_silent, false}, {50000, ev_resume, false},
+        {60000, ev_look, false},     {110000, ev_answers, false}, {200000, ev_finish, false},
+    };
+    run(ev, 7);
+    printf("  %d ASIC inits in all, %d ten seconds after the resume\n", chip.init_calls, e_inits);
+    check(e_inits == 2 && e_rail_off, "ASIC power is off and the chip in reset between the tries");
+    check(G.ASIC_initalized && chip.pll_mhz == 600.0f && fabsf(chip.rail_v - 1.2f) < 0.001f, "mining starts at the setting by itself");
+    check(G.SYSTEM_MODULE.asic_status == NULL, "the error message is gone after that");
+
+    printf("\nE2. The chip stays silent for 2 hours\n");
+    world_reset(600.0f, 1200);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {40000, ev_silent, false}, {50000, ev_resume, false},
+        {7250000, ev_finish, false},
+    };
+    run(ev2, 5);
+    printf("  %d tries\n", chip.init_calls - 1);
+    check(chip.init_calls - 1 >= 20 && chip.init_calls - 1 <= 30, "about one try every 5 minutes, not a fast loop");
+    check(G.SYSTEM_MODULE.asic_status != NULL && chip.init_ok == 1, "the error message stays");
+
+    void (*const stops[][2])(void) = {{ev_pause, ev_resume}, {ev_fan_fault, ev_fan_ok}};
+    for (int i = 0; i < 2; i++) {
+        printf("\nE3. %s during the back-off, the chip would answer\n", i == 0 ? "Pause (purifier Off)" : "Fan fault");
+        world_reset(600.0f, 1200);
+        event_t ev3[] = {
+            {1000, ev_cold_boot, false}, {30000, ev_pause, false},    {40000, ev_silent, false}, {50000, ev_resume, false},
+            {60000, stops[i][0], false}, {61000, ev_answers, false},  {400000, ev_look, false},  {400001, stops[i][1], false},
+            {410000, ev_finish, false},
+        };
+        run(ev3, 9);
+        check(e_inits == 2 && e_rail_off, "no start while it lasts");
+        check(G.ASIC_initalized && chip.init_calls == 3, "the start follows right after it");
+    }
+}
+
+static void scenario_overheat_restart_finds_no_chip(void)
+{
+    printf("\nE4. The restart after an overheat finds no chip, and the regulator warms up again\n");
+    world_reset(675.0f, 1225);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false},  {60000, ev_vr_hot, false},   {61000, ev_vr_ok, false},  {80000, ev_silent, false},
+        {120000, ev_vr_warm, false},  {121000, ev_answers, false}, {300000, ev_look, false},  {300001, ev_vr_ok, false},
+        {330000, ev_finish, false},
+    };
+    run(ev, 9);
+    check(e_inits == 2 && e_rail_off, "power stays off, and no retry while the regulator is at 100 C");
+    check(G.ASIC_initalized && chip.init_calls == 3 && chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f,
+          "a later start brings the chip up at the recovery point");
+    check(!nvs.overheat && !G.SYSTEM_MODULE.overheat_mode, "and ends overheat mode");
+}
+
+static void scenario_deferred_init_finds_no_chip(void)
+{
+    printf("\nE5. Boot with mining paused, the deferred init finds no chip at first\n");
+    world_reset(600.0f, 1200);
+    asic_no_answer = true;
+    event_t ev[] = {
+        {5000, ev_pause_boot_resume, false}, {20000, ev_look, false}, {21000, ev_answers, false}, {60000, ev_finish, false},
+    };
+    run(ev, 4);
+    check(e_inits == 1 && e_rail_off, "ASIC power is off until the retry");
+    check(tasks_created == 1 && G.ASIC_initalized && chip.pll_mhz == 600.0f, "mining starts with the retry");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -880,6 +961,9 @@ int main(int argc, char **argv)
     scenario_preset_up_running();
     scenario_trip_rampdown();
     scenario_voltage_set_fails();
+    scenario_resume_finds_no_chip();
+    scenario_overheat_restart_finds_no_chip();
+    scenario_deferred_init_finds_no_chip();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

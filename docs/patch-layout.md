@@ -32,7 +32,7 @@ upstream's issue templates, because Issues are off.
 | `main/nvs_config.c`, `main/nvs_config.h` | Bitair and Heatbit settings in the settings table (with the preset migration marker `oc_preset_mig` and `oc_preset_fw`, the last build that kept it), one-time import of the stock Wi-Fi settings, a string write of a missing key's default value that really stores the key, and setters that don't skip a value while an older write of the same setting is still queued, `nvs_config_wait_current()` |
 | `main/main.c` | update trial check right after NVS init; `bitair_fw_lineage_check()` right after the firmware fingerprint check; start the Bitair task and the Heatbit app link on Bitair boards |
 | `main/system.c`, `main/system.h` | `SYSTEM_firmware_fingerprints()`: the previous and the current firmware fingerprint, for the preset migration marker |
-| `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only) |
+| `main/tasks/power_management_task.c` | apply the input power limiter's frequency/voltage caps and pause (Bitair only). On all boards: retry a start that found no chip, with the power off in between, and a core voltage that wasn't accepted |
 | `main/power/TPS546.c`, `TPS546.h` | a counter of failed READ_VIN/IOUT/VOUT reads (limiter sensor check), a failed VOUT_MODE read uses the last good value, and no voltage is sent when there is none |
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
