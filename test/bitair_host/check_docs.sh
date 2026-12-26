@@ -123,8 +123,8 @@ for f in main/http_server/axe-os/src/app/bitair/air.component.html \
 done
 
 # 6. Selecting the active preset again applies it (test_preset_poll). The signal
-# comes from the PATCH handler, which no host test compiles.
-check "http_server.c: PATCH signals the picked preset" has "$ROOT/main/http_server/http_server.c" "bitair_preset_pick("
+# comes from the PATCH handler (nvs_harness runs it).
+check "http_server.c: PATCH signals the picked preset" has "$ROOT/main/http_server/http_server.c" "bitair_patch_preset("
 
 echo "check_docs: $checks checks, $fail failures"
 [ "$fail" -eq 0 ]

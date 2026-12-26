@@ -37,7 +37,7 @@ upstream's issue templates, because Issues are off.
 | `main/device_config.c`, `main/device_config.h`, `main/device_pins.h` | the `bitair` board entry, fan cap, BAP off on purifier pins |
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
 | `main/thermal/*`, `main/tasks/fan_controller_task.c`, `main/display.c` | Bitair fan path, EMC2101 fan cap, ASIC diode grace time, no display |
-| `main/http_server/http_server.c`, `http_server.h` | one call to `bitair_validate_patch()` in PATCH `/api/system`, register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported |
+| `main/http_server/http_server.c`, `http_server.h` | `bitair_validate_patch()` and `bitair_patch_preset()` in PATCH `/api/system` (a preset wins over `frequency` and `coreVoltage` in the same request), register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported |
 | `main/http_server/system_api_json.c` | add `projectName`/`updateRepo` (all boards) and the Bitair and Heatbit fields to `/api/system/info` |
 | `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |

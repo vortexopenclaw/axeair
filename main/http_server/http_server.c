@@ -959,11 +959,16 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
     }
 
     if (result) {
+        // Bitair: a preset in the request is a new selection, even the same one,
+        // and wins over the frequency and voltage next to it
+        bool preset_wins = bitair_patch_preset(root);
+
         // update NVS (if result is okay) and clean up    
         for (NvsConfigKey key = 0; key < NVS_CONFIG_COUNT; key++) {
             Settings *setting = nvs_config_get_settings(key);
             if (!setting || !setting->rest_name) continue;
             if (key == NVS_CONFIG_POOL) continue;
+            if (preset_wins && (key == NVS_CONFIG_ASIC_FREQUENCY || key == NVS_CONFIG_ASIC_VOLTAGE)) continue;
 
             cJSON * item = cJSON_GetObjectItem(root, setting->rest_name);
             if (!item) continue;
@@ -1003,10 +1008,6 @@ bool check_settings_and_update(const cJSON * const root, char **redirect_url)
                     break;
             }
         }
-
-        // Bitair: a preset in the request is a new selection, even the same one
-        cJSON *preset_item = cJSON_GetObjectItem(root, "ocPreset");
-        if (preset_item) bitair_preset_pick(preset_item->valuestring);
 
         // Save pools array to NVS
         if (pools_item && cJSON_IsArray(pools_item)) {

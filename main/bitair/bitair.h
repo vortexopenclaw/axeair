@@ -52,6 +52,12 @@ cJSON *bitair_api_get(const char *what);
 // the body. Returns false to reject the whole request.
 bool bitair_validate_patch(const cJSON *root);
 
+// PATCH /api/system, after the validation and before anything is stored: signals
+// the preset in the body to presets_poll. True when that preset wins over
+// frequency and coreVoltage in the same body: the caller must not store them,
+// because a value still in the save queue would land after the preset's.
+bool bitair_patch_preset(const cJSON *root);
+
 // Fuse-safe input power limiter (docs/power-safety.md). Called by the power
 // management task: caps the requested frequency/voltage and pauses mining
 // after a hard trip. No-ops until bitair_init ran.

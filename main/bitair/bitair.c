@@ -1554,3 +1554,12 @@ bool bitair_validate_patch(const cJSON *root)
 #endif
     return ok;
 }
+
+bool bitair_patch_preset(const cJSON *root)
+{
+    const cJSON *i = cJSON_GetObjectItem(root, "ocPreset");
+    if (i == NULL) return false;
+    bitair_preset_pick(i->valuestring);
+    // Other boards have no preset poll: there the values count.
+    return s_global != NULL && s_global->DEVICE_CONFIG.bitair && bitair_preset_index(i->valuestring) >= 0;
+}

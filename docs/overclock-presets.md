@@ -179,7 +179,7 @@ run cooler or quieter at the cost of hashrate, or to test the step-down without 
 
 | Field | Where | Meaning |
 |---|---|---|
-| `ocPreset` | PATCH `/api/system`, info | selected preset: `stock`, `performance`, `max`, or `custom`. A PATCH applies the preset, also over a `frequency` or `coreVoltage` in the same request |
+| `ocPreset` | PATCH `/api/system`, info | selected preset: `stock`, `performance`, `max`, or `custom`. A PATCH applies the preset, also over a `frequency` or `coreVoltage` in the same request. Those values are still checked, but not stored |
 | `ocBeyondSpecAck` | PATCH only | must be `1` to select a preset beyond spec, or to set `frequency` and `coreVoltage` to a different pair beyond spec |
 | `ocPresetActive` | info | the preset whose values are in effect, or `custom` |
 | `ocPowerLimit` | PATCH, info | Power Limit (AxeOS) in W, compared with AxeOS power (measured core power plus 5 W), 15 to 30 |

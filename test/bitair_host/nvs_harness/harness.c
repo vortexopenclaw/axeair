@@ -5,6 +5,11 @@
 // skip a write that equals the cached value. Writing "stock" to a missing
 // oc_preset (default "stock") then never stored the key, so the boot step ran
 // again on every boot.
+//
+// The same cache and queue also run under the settings PATCH and the preset
+// poll: run.sh cuts those functions out of http_server.c and bitair.c as they
+// are (patch_functions.inc), so the tests can put the 1 s poll at any point of
+// the save queue.
 #include <stdarg.h>
 #include <stdio.h>
 #include "nvs_stubs.h"
@@ -176,6 +181,7 @@ struct harness_queue {
 struct harness_sem { int taken; };
 jmp_buf g_task_exit;
 static int g_sent;
+static int g_receive_max = -1;   // >= 0: nvs_task stops after this many updates
 
 QueueHandle_t xQueueCreate(unsigned n, unsigned item_size)
 {
@@ -200,7 +206,8 @@ BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait)
 BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait)
 {
     (void)wait;
-    if (q->count == 0) longjmp(g_task_exit, 1);
+    if (q->count == 0 || g_receive_max == 0) longjmp(g_task_exit, 1);
+    if (g_receive_max > 0) g_receive_max--;
     memcpy(item, q->buf + q->head * q->size, q->size);
     q->head = (q->head + 1) % q->n;
     q->count--;
@@ -223,6 +230,14 @@ BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, voi
 static void drain(void)
 {
     if (setjmp(g_task_exit) == 0) nvs_task(NULL);
+}
+
+// Runs nvs_task for n updates at most.
+static void drain_n(int n)
+{
+    g_receive_max = n;
+    drain();
+    g_receive_max = -1;
 }
 
 // A fresh boot: free the cache and load it again from the fake NVS.
@@ -312,10 +327,126 @@ static void test_migration_schema_key(void)
     CHECK(strcmp(settings[NVS_CONFIG_OC_PRESET_FW].nvs_key_name, settings[NVS_CONFIG_LAST_FW_FINGERPRINT].nvs_key_name) != 0);
 }
 
+// ---------------------------------------------------------------------------
+// PATCH /api/system and the preset poll
+// ---------------------------------------------------------------------------
+#include "bitair_logic.h"
+#include "bitair_ota_logic.h"
+typedef struct {
+    struct { bool bitair; } DEVICE_CONFIG;
+} harness_global_t;
+static harness_global_t g_global, *s_global = &g_global, *GLOBAL_STATE = &g_global;
+static struct { int preset_active; } s_state;
+static char s_preset_seen[16];
+static int64_t s_preset_applied_us;
+static int64_t g_now;
+#define PRESET_SETTLE_US (5LL * 1000 * 1000)
+static int64_t esp_timer_get_time(void) { return g_now; }
+// What the handler calls for hostname, display and pools (not in these tests).
+static void normalize_hostname(char *h, size_t n) { (void)h; (void)n; }
+static void update_mdns_hostname(const char *h, harness_global_t *g) { (void)h; (void)g; }
+static const void *get_display_config(const char *name) { return name; }
+static bool validate_pool_json(const cJSON *pool, int i) { (void)pool; (void)i; return true; }
+static void update_pool_nvs(const cJSON *pool, int i) { (void)pool; (void)i; }
+#define strlcpy(d, s, n) snprintf(d, n, "%s", s)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#include "patch_functions.inc"
+#pragma GCC diagnostic pop
+#undef strlcpy
+
+static bool patch(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    CHECK(root != NULL);
+    char *redirect = NULL;
+    bool ok = check_settings_and_update(root, &redirect);
+    free(redirect);
+    cJSON_Delete(root);
+    return ok;
+}
+
+// A Bitair that has been running on this setting for a while.
+static void unit_on(const char *id, float mhz, uint16_t mv)
+{
+    fake_nvs_clear();
+    boot();
+    g_global.DEVICE_CONFIG.bitair = true;
+    nvs_config_set_string(NVS_CONFIG_OC_PRESET, id);
+    nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, mhz);
+    nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, mv);
+    drain();
+    snprintf(s_preset_seen, sizeof(s_preset_seen), "%s", id);
+    bitair_preset_pick("custom");
+    g_now = 3600LL * 1000 * 1000;
+    s_preset_applied_us = 0;
+}
+
+static void poll_once(void)
+{
+    g_now += 1000 * 1000;
+    presets_poll(g_now);
+}
+
+// Ten more seconds, then the setting the unit ended on.
+static bool ends_on(const char *id, float mhz, uint16_t mv)
+{
+    for (int i = 0; i < 10; i++) {
+        drain();
+        poll_once();
+    }
+    drain();
+    char *have = nvs_config_get_string(NVS_CONFIG_OC_PRESET);
+    float f = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
+    uint16_t v = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
+    bool ok = strcmp(have, id) == 0 && fabsf(f - mhz) < 0.5f && v == mv;
+    if (!ok) printf("ended on %s %.0f/%u, expected %s %.0f/%u\n", have, f, v, id, mhz, mv);
+    free(have);
+    return ok;
+}
+
+// Findings FR-A2: a preset wins over frequency and coreVoltage in the same
+// request, wherever the poll comes in while the save queue is worked off.
+static void test_patch_preset_and_values(void)
+{
+    for (int k = 0; k <= 4; k++) {
+        unit_on("performance", 650, 1200);
+        CHECK(patch("{\"ocPreset\":\"performance\",\"frequency\":550}"));
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("performance", 650, 1200));
+        unit_on("custom", 500, 1175);
+        CHECK(patch("{\"frequency\":500,\"coreVoltage\":1150,\"ocPreset\":\"stock\"}"));
+        drain_n(k);
+        poll_once();
+        CHECK(ends_on("stock", 600, 1200));
+    }
+    // The values that lose are still checked: range and acknowledgement.
+    unit_on("stock", 600, 1200);
+    CHECK(!patch("{\"ocPreset\":\"performance\",\"frequency\":900}"));
+    CHECK(!patch("{\"ocPreset\":\"performance\",\"coreVoltage\":1500}"));
+    CHECK(!patch("{\"ocPreset\":\"performance\",\"frequency\":\"650\"}"));
+    CHECK(!patch("{\"ocPreset\":\"performance\",\"frequency\":700}"));
+    CHECK(!patch("{\"ocPreset\":\"max\",\"frequency\":600}"));
+    CHECK(ends_on("stock", 600, 1200));
+    CHECK(patch("{\"ocPreset\":\"max\",\"frequency\":600,\"ocBeyondSpecAck\":1}"));
+    CHECK(ends_on("max", 675, 1225));
+    // "custom" is no preset: the values in the request count.
+    CHECK(patch("{\"ocPreset\":\"custom\",\"frequency\":525,\"coreVoltage\":1175}"));
+    CHECK(ends_on("custom", 525, 1175));
+    // Other boards have no presets: the values are written as before.
+    unit_on("custom", 500, 1175);
+    g_global.DEVICE_CONFIG.bitair = false;
+    CHECK(patch("{\"ocPreset\":\"stock\",\"frequency\":550}"));
+    drain();
+    CHECK(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY) == 550.0f);
+}
+
 int main(void)
 {
     test_set_string_default_persists();
     test_migration_schema_key();
+    test_patch_preset_and_values();
     printf("nvs_harness: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

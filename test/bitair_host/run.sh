@@ -69,11 +69,24 @@ ASAN_OPTIONS=detect_leaks=0 "${OUT}_ota_harness"
 
 # The real settings cache (main/nvs_config.c) against a fake NVS store and
 # save queue: a write of a missing key's default value must store the key.
+# patch_functions.inc holds the settings PATCH and the preset poll, cut out of
+# their files unchanged (neither file compiles on the host as a whole).
 echo
 echo "== nvs_harness: nvs_config.c settings cache"
+cut_fn() {   # cut_fn <file> <function>: its definition, up to the closing brace
+    awk -v fn="$2" '!on && $0 ~ "^[a-z].*[ *]" fn "\\(" && !/;$/ { on = 1 } on { print } on && /^}/ { exit }' "$1"
+}
+mkdir -p "${OUT}_inc"
+{
+    for f in str_in bitair_validate_patch bitair_patch_preset preset_apply presets_poll bitair_overheat_recovery; do
+        cut_fn "$ROOT/main/bitair/bitair.c" "$f"
+    done
+    cut_fn "$ROOT/main/http_server/http_server.c" check_settings_and_update
+} > "${OUT}_inc/patch_functions.inc"
 cc -std=c11 -O1 $SAN -Wall -Wextra -Werror \
    -D_DEFAULT_SOURCE -I"$HERE/nvs_harness/stubs" -I"$ROOT/main" -I"$ROOT/main/bitair" -I"$CJSON_DIR" \
-   "$HERE/nvs_harness/harness.c" "${OUT}_cjson.o" -lm -o "${OUT}_nvs_harness"
+   -I"${OUT}_inc" "$HERE/nvs_harness/harness.c" "$ROOT/main/bitair/bitair_logic.c" \
+   "$ROOT/main/bitair/bitair_power.c" "$ROOT/main/bitair/bitair_ota_logic.c" "${OUT}_cjson.o" -lm -o "${OUT}_nvs_harness"
 ASAN_OPTIONS=detect_leaks=0 "${OUT}_nvs_harness"
 
 # The mock API used for UI work reports the right model for both board modes.
