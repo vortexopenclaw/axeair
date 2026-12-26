@@ -521,6 +521,7 @@ export class UpdateComponent implements OnDestroy {
     const links: string[] = [];
     const keep = (html: string) => `\u0000${links.push(html) - 1}\u0000`;
     const toHTML = markdown
+      .replace(/\r\n?/g, '\n') // GitHub returns LF or CRLF
       .replace(/\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gm, (_, text, href) => keep(`<a href="${href}" class="underline text-white" target="_blank">${text}</a>`)) // Markdown links
       .replace(/https?:\/\/github\.com\/[^\s<>"]*[^\s<>".,;:)]/gim, (url) => keep(`<a href="${url}" target="_blank">${url.includes('/pull/') ? '#' : ''}${url.split('/').pop()}</a>`)) // Regular links
       .replace(/(^|\s)@([\w-]+)/gim, (_, space, user) => space + keep(`<a href="https://github.com/${user}" target="_blank">@${user}</a>`)) // Username links
@@ -529,7 +530,7 @@ export class UpdateComponent implements OnDestroy {
       .replace(/\*(.+?)\*|_(.+?)_/gim, '<i>$1</i>') // Italic text
       .replace(/^\s*[-+*]\s?(.+)$/gim, '<li>$1</li>') // Unordered list
       .replace(/`([^`]+)`/gim, '<code class="bg-surface-100 rounded px-1">$1</code>') // Code
-      .replace(/\r\n\r\n/gim, '<br>') // Breaks
+      .replace(/\n\n/g, '<br>') // Breaks
       .replace(/\u0000(\d+)\u0000/g, (_, i) => links[+i]);
 
     return toHTML.trim();

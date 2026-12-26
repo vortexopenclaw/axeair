@@ -55,6 +55,64 @@ describe('UpdateComponent', () => {
       expect(links.map(a => a.getAttribute('href'))).toEqual(['https://github.com/duckAxe', 'https://github.com/bitaxeorg/ESP-Miner/pull/1114']);
       expect(div.textContent).toBe('Fix by @duckAxe in #1114.');
     });
+
+    // The layout of our release notes. GitHub returns the line endings the
+    // notes were made with: LF from the release workflow, CRLF from its web editor.
+    const NOTES = [
+      'Firmware for the Heatbit Bitair, based on AxeOS (ESP-Miner) v2.15.4.', '',
+      'Current version: v2.15.4-air.8.', '',
+      "What's new:", '',
+      '- This is a bug fix release.',
+      '- The full list is in CHANGELOG.md.', '',
+      'Files:',
+      '- esp-miner.bin: the firmware.',
+      '- otadata-select-ota0.bin and otadata-select-ota1.bin: USB installs.', '',
+      'How to install:',
+      '- First install: https://github.com/vortexopenclaw/axeair/blob/v2.15.4-air.8/readme.md#install . Never write a merged image at 0x0.', '',
+      'Provided as is, without support.', '',
+    ];
+
+    for (const [name, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+      it(`breaks paragraphs and keeps lists and links with ${name}`, () => {
+        const div = render(NOTES.join(eol));
+        const lines = div.innerHTML.replace(/<a [^>]*>|<\/a>/g, '').split(/<br>|<li>|<\/li>/).map(l => l.trim()).filter(l => l);
+        expect(lines).toEqual([
+          'Firmware for the Heatbit Bitair, based on AxeOS (ESP-Miner) v2.15.4.',
+          'Current version: v2.15.4-air.8.',
+          "What's new:",
+          'This is a bug fix release.',
+          'The full list is in CHANGELOG.md.',
+          'Files:',
+          'esp-miner.bin: the firmware.',
+          'otadata-select-ota0.bin and otadata-select-ota1.bin: USB installs.',
+          'How to install:',
+          'First install: readme.md#install . Never write a merged image at 0x0.',
+          'Provided as is, without support.',
+        ]);
+        expect(div.querySelectorAll('li').length).toBe(5);
+        expect(Array.from(div.querySelectorAll('a')).map(a => a.getAttribute('href')))
+          .toEqual(['https://github.com/vortexopenclaw/axeair/blob/v2.15.4-air.8/readme.md#install']);
+      });
+
+      it(`shows no active content from the notes with ${name}`, () => {
+        component.checkLatestRelease = true;
+        component.latestRelease$ = of({
+          name: 'x', body: ['a', '', '<img src=x onerror=alert(1)><script>alert(1)</script>', '', '[b](javascript:alert(1))'].join(eol),
+        });
+        fixture.detectChanges();
+        const link = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('a')).find(a => a.textContent?.includes('Release Notes'));
+        link!.click();
+        fixture.detectChanges();
+        const notes: HTMLElement = fixture.nativeElement.querySelector('.modal main > div');
+        expect(notes.textContent).toContain('b');
+        expect(notes.querySelectorAll('br').length).toBe(2);
+        expect(notes.querySelector('script, [onerror], a[href^="javascript:"]')).toBeNull();
+      });
+    }
+
+    it('renders the same HTML for both line endings', () => {
+      expect(component.simpleMarkdownParser(NOTES.join('\n'))).toBe(component.simpleMarkdownParser(NOTES.join('\r\n')));
+    });
   });
 
   describe('getHttpErrorMessage', () => {
