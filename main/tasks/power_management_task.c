@@ -211,6 +211,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         if (GLOBAL_STATE->DEVICE_CONFIG.bitair && bitair_power_wants_pause()) {
             wants_stop = true;
         }
+        // After a failed cold boot there are no mining tasks: a chip started now would run without work
+        if (sys_module->no_mining_tasks) {
+            wants_stop = true;
+        }
         if (wants_stop) {
             start_retry = (retry_t) {0}; // no start while stopped, the next resume starts at once
         }

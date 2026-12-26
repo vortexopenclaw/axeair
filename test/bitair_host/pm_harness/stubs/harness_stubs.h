@@ -53,6 +53,7 @@ typedef struct {
     bool hardware_fault;
     bool pools_unavailable;
     bool overheat_mode;
+    bool no_mining_tasks;
     const char *asic_status;
 } SystemModule;
 

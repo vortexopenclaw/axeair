@@ -34,6 +34,10 @@ cc -std=gnu11 -O1 $SAN -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable 
    "$ROOT/main/bitair/bitair_logic.c" "$ROOT/main/bitair/bitair_power.c" \
    "$HERE/pm_harness/harness.c" -lm -o "${OUT}_pm_harness"
 STRICT=${STRICT:-1} "${OUT}_pm_harness"
+# app_main's cold-boot block is a transcription in that harness. The real one
+# must set no_mining_tasks before the loop may start the chip.
+awk '/no_mining_tasks = chips == 0/ { set = NR } /bitair_boot_init_end\(\);/ { end = NR } END { exit !(set && set < end) }' \
+    "$ROOT/main/main.c" || { echo "FAIL main.c: no_mining_tasks is not set before bitair_boot_init_end()" >&2; exit 1; }
 
 # The real regulator driver (main/power/TPS546.c) against a fake TPS546 whose
 # VOUT_MODE register can stop answering. (No shift check: upstream's SLINEAR11

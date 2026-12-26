@@ -473,6 +473,7 @@ static void app_main_cold_boot_finish(void)
             bitair_set_init_deferred();
         }
     }
+    G.SYSTEM_MODULE.no_mining_tasks = chips == 0 && !am_held;
     bitair_boot_init_end();
     if (chips == 0 && !am_held) {
         app_main_returned = true;   // main.c "return": no mining tasks
@@ -942,6 +943,25 @@ static void scenario_deferred_init_finds_no_chip(void)
     check(tasks_created == 1 && G.ASIC_initalized && chip.pll_mhz == 600.0f, "mining starts with the retry");
 }
 
+// E6. The cold-boot init found no chip: app_main returned without the mining
+// tasks. A chip started later would run at full power without work.
+static void scenario_failed_cold_boot(void)
+{
+    for (int i = 0; i < 2; i++) {
+        printf("\nE6. Failed cold boot, then %s\n", i == 0 ? "a pause and a resume" : "an overheat");
+        world_reset(600.0f, 1200);
+        asic_no_answer = true;
+        event_t ev[] = {
+            {5000, ev_cold_boot, false}, {20000, ev_answers, false}, {30000, i == 0 ? ev_pause : ev_vr_hot, false},
+            {40000, i == 0 ? ev_resume : ev_vr_ok, false}, {600000, ev_finish, false},
+        };
+        run(ev, 5);
+        check(app_main_returned && tasks_created == 0, "app_main made no mining tasks");
+        check(chip.init_calls == 1 && !G.ASIC_initalized && chip.rail_v == 0.0f && chip.in_reset,
+              "the chip is never started without them, and its power is off");
+    }
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -964,6 +984,7 @@ int main(int argc, char **argv)
     scenario_resume_finds_no_chip();
     scenario_overheat_restart_finds_no_chip();
     scenario_deferred_init_finds_no_chip();
+    scenario_failed_cold_boot();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

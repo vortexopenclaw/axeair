@@ -297,6 +297,8 @@ void app_main(void)
                 bitair_set_init_deferred();
             }
         }
+        // Before the loop may start the chip: without tasks it would run without work
+        GLOBAL_STATE.SYSTEM_MODULE.no_mining_tasks = chips == 0 && !bitair_held && !GLOBAL_STATE.SELF_TEST_MODULE.is_active;
         if (bitair_boot) {
             // The power management task may start mining on a resume from now on.
             bitair_boot_init_end();

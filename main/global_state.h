@@ -118,6 +118,7 @@ typedef struct SystemModule
     bool hardware_fault;
     char hardware_fault_msg[64];
     const char * asic_status;
+    bool no_mining_tasks; // the cold-boot init found no chip, so app_main created no mining tasks
     char * version;
     char * axeOSVersion;
     Scoreboard scoreboard;
