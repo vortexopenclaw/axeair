@@ -911,9 +911,11 @@ static void test_other_modes_unchanged(void)
 // A restart: RAM is lost, RTC memory (s_early) and NVS stay, and the slot that
 // otadata selects boots. nvs_up: the build gets past NVS init. Follows the
 // restart that a rollback makes.
-static void reboot_unit(esp_reset_reason_t why, bool nvs_up)
+static void reboot_unit(esp_reset_reason_t first_why, bool first_nvs_up)
 {
     static jmp_buf jb;
+    volatile esp_reset_reason_t why = first_why;   // volatile: changed around the longjmp
+    volatile bool nvs_up = first_nvs_up;
     for (volatile int i = 0; i < 4; i++) {
         g_running = g_boot;
         g_reset = why;
