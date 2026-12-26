@@ -1,15 +1,15 @@
 import { Component, Input, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Subject, Subscription, debounceTime } from 'rxjs';
+import { Subject, Subscription, debounceTime, filter } from 'rxjs';
 import { ToastrService } from 'ngx-toastr';
 import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { SegmentedComponent, SegmentOption } from './segmented.component';
 import { BitairApiService } from './bitair-api.service';
-import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, purifierOffDetail, purifierOffLabel } from './bitair.models';
+import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, purifierOffDetail, purifierOffLabel, resetCheckbox } from './bitair.models';
 
 // Fan mode, manual speed, purifier status tiles and the display LED.
 // compact: dashboard strip (fan mode only).
@@ -79,8 +79,8 @@ import { BitairInfo, FAN_MODES, MANUAL_FAN_MAX, fanModeLabel, fanOverrideLabel, 
         <app-slider [min]="0" [max]="100" [step]="5" [(ngModel)]="led" (ngModelChange)="ledDirty = true; led$.next($event)"
                     [disabled]="info.nightMode === 1" />
         <label class="flex items-center gap-2 cursor-pointer select-none" for="bitairNightMode">
-          <app-checkbox inputId="bitairNightMode" name="bitairNightMode" [ngModel]="info.nightMode === 1"
-                        (ngModelChange)="setNight($event)" />
+          <app-checkbox inputId="bitairNightMode" name="bitairNightMode" [ngModel]="info.nightMode === 1" #night="ngModel"
+                        (ngModelChange)="setNight($event, night)" />
           Night mode (LED off)
         </label>
       </div>
@@ -110,7 +110,8 @@ export class PurifierControlComponent implements OnDestroy {
   public readonly manualMax = MANUAL_FAN_MAX;
   public manual = 56;
   public led = 100;
-  public manual$ = new Subject<number>();
+  // null drops a speed that hasn't been sent yet.
+  public manual$ = new Subject<number | null>();
   public led$ = new Subject<number>();
   private _info!: BitairInfo;
   public manualDirty = false;
@@ -120,7 +121,7 @@ export class PurifierControlComponent implements OnDestroy {
   private subs: Subscription[] = [];
 
   constructor(private api: BitairApiService, private toastr: ToastrService) {
-    this.subs.push(this.manual$.pipe(debounceTime(600)).subscribe(v => {
+    this.subs.push(this.manual$.pipe(debounceTime(600), filter(v => v !== null)).subscribe(v => {
       this.save({ purifierFanMode: 'manual', purifierManualFanPercent: Math.round(v) }, 'Fan speed', () => this.manualDirty = false);
     }));
     this.subs.push(this.led$.pipe(debounceTime(600)).subscribe(v => {
@@ -165,6 +166,8 @@ export class PurifierControlComponent implements OnDestroy {
       return;
     }
     this.pendingOff = false;
+    this.manual$.next(null);
+    this.manualDirty = false;
     this.save({ purifierFanMode: mode }, 'Fan mode');
   }
 
@@ -173,15 +176,16 @@ export class PurifierControlComponent implements OnDestroy {
     this.save({ purifierFanMode: 'off' }, 'Fan mode');
   }
 
-  setNight(on: boolean): void {
-    this.save({ nightMode: on ? 1 : 0 }, 'Night mode');
+  setNight(on: boolean, box: NgModel): void {
+    this.save({ nightMode: on ? 1 : 0 }, 'Night mode', undefined, () => resetCheckbox(box, this.info.nightMode === 1));
   }
 
-  private save(update: Record<string, unknown>, what: string, done?: () => void): void {
+  private save(update: Record<string, unknown>, what: string, done?: () => void, failed?: () => void): void {
     this.api.update(update, this.uri).subscribe({
       next: () => { done?.(); },
       error: (err: HttpErrorResponse) => {
         done?.();
+        failed?.();
         this.toastr.error(`Could not save ${what.toLowerCase()} (${err.status || 'no response'})`);
       }
     });

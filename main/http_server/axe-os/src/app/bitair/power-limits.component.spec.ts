@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideToastr } from 'ngx-toastr';
 import { PowerLimitsComponent } from './power-limits.component';
 
@@ -20,7 +21,7 @@ describe('PowerLimitsComponent', () => {
   function setup(extra: any = {}) {
     TestBed.configureTestingModule({
       imports: [PowerLimitsComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations()],
     });
     fixture = TestBed.createComponent(PowerLimitsComponent);
     fixture.componentInstance.info = { ...BASE, ...extra } as any;
@@ -81,5 +82,21 @@ describe('PowerLimitsComponent', () => {
     const req = http.expectOne('/api/bitair/power-clear');
     expect(req.request.method).toBe('POST');
     req.flush({ message: 'Power trip cleared' });
+  });
+
+  it('keeps an edit made while a save is running', () => {
+    setup();
+    const c = fixture.componentInstance;
+    c.limitA = 1.5;
+    c.dirty = true;
+    c.saveLimit();
+    c.limitA = 1.2;
+    http.expectOne(r => r.method === 'PATCH').flush(null);
+    c.info = { ...BASE, inputCurrentLimit: 1.5 } as any;
+    expect(c.limitA).toBe(1.2);
+    expect(c.dirty).toBeTrue();
+    c.saveLimit();
+    http.expectOne(r => r.method === 'PATCH' && r.body.inputCurrentLimitMa === 1200).flush(null);
+    expect(c.dirty).toBeFalse();
   });
 });

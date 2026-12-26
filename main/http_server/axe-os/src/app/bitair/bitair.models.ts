@@ -1,5 +1,6 @@
 // Bitair (purifier board) fields and helpers. The firmware adds these fields
 // to /api/system/info on Bitair boards only, so every one is optional here.
+import type { NgModel } from '@angular/forms';
 import { SystemInfo as ISystemInfo } from 'src/app/generated/models';
 
 export type PurifierFanMode = 'off' | 'silent' | 'auto' | 'turbo' | 'manual' | 'autotemp';
@@ -492,4 +493,11 @@ export function bitairPairBeyondSpec(mhz: number, mv: number): boolean {
   if (!(f > 0) || !(v > 0)) return false;
   if (f > BITAIR_MAX_PRESET_MHZ + 0.5) return true;
   return bitairNominalCoreW(f, v) > BITAIR_SPEC_CHIP_W;
+}
+
+// A failed save leaves the info value unchanged, so ngModel doesn't write it
+// back to the checkbox by itself.
+export function resetCheckbox(box: NgModel, on: boolean): void {
+  box.viewModel = on;
+  box.control.setValue(on, { emitViewToModelChange: false });
 }

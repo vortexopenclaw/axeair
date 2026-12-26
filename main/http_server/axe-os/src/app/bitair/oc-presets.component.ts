@@ -1,13 +1,13 @@
 import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ToastrService } from 'ngx-toastr';
 import { SliderComponent } from '../components/slider/slider.component';
 import { CheckboxComponent } from '../components/checkbox/checkbox.component';
 import { TooltipDirective } from '../directives/tooltip.directive';
 import { BitairApiService } from './bitair-api.service';
-import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLabel } from './bitair.models';
+import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLabel, resetCheckbox } from './bitair.models';
 
 // Overclock presets for Bitair (Settings page), in the AxeOS settings row
 // layout with details in tooltips. Manual frequency and core voltage stay
@@ -70,8 +70,8 @@ import { BitairInfo, BitairPreset, BitairPresets, fanModeLabel, frequencyLimitLa
             <span [appTooltip]="stepDownTip" tooltipPosition="top" [tooltipToggle]="true">Auto Step-down <i class="pi pi-info-circle text-xs text-secondary"></i></span>
           </label>
           <div class="w-full md:w-10/12 flex flex-wrap items-center gap-3">
-            <app-checkbox inputId="ocAutoStepDown" name="ocAutoStepDown" [ngModel]="info.ocAutoStepDown === 1"
-                          (ngModelChange)="save({ ocAutoStepDown: $event ? 1 : 0 }, 'Auto step-down saved')" />
+            <app-checkbox inputId="ocAutoStepDown" name="ocAutoStepDown" [ngModel]="info.ocAutoStepDown === 1" #stepDown="ngModel"
+                          (ngModelChange)="setStepDown($event, stepDown)" />
             @if (limitLabel) {
               <small class="text-yellow-500" data-testid="stepdown-status">{{ limitLabel }}@if (info.thermalLimitAtFloor === 1) { · at the floor }</small>
             } @else if ((info.thermalLimitSteps ?? 0) > 0 && (info.thermalLimitAgeS ?? -1) >= 0) {
@@ -208,8 +208,14 @@ export class OcPresetsComponent implements OnInit {
       + `Default ${max} °C.`;
   }
 
+  setStepDown(on: boolean, box: NgModel): void {
+    this.save({ ocAutoStepDown: on ? 1 : 0 }, 'Auto step-down saved', undefined,
+      () => resetCheckbox(box, this.info.ocAutoStepDown === 1));
+  }
+
   saveChipLimit(): void {
-    this.save({ ocChipLimitC: Math.round(this.chipLimit) }, 'Chip temp limit saved', () => this.chipDirty = false);
+    const sent = this.chipLimit;
+    this.save({ ocChipLimitC: Math.round(this.chipLimit) }, 'Chip temp limit saved', () => this.chipDirty = this.chipLimit !== sent);
   }
 
   ago(s?: number): string {
@@ -235,17 +241,21 @@ export class OcPresetsComponent implements OnInit {
   }
 
   savePowerLimit(): void {
-    this.save({ ocPowerLimit: Math.round(this.powerLimit) }, 'Power limit saved', () => this.powerDirty = false);
+    const sent = this.powerLimit;
+    this.save({ ocPowerLimit: Math.round(this.powerLimit) }, 'Power limit saved', () => this.powerDirty = this.powerLimit !== sent);
   }
 
   private apply(p: BitairPreset, extra: Record<string, unknown>): void {
     this.save({ ocPreset: p.id, ...extra }, `${p.label} preset applied`, () => this.applied.emit(p));
   }
 
-  save(update: Record<string, unknown>, ok: string, done?: () => void): void {
+  save(update: Record<string, unknown>, ok: string, done?: () => void, failed?: () => void): void {
     this.api.update(update, this.uri).subscribe({
       next: () => { this.toastr.success(ok); done?.(); },
-      error: (err: HttpErrorResponse) => this.toastr.error(`Could not save (${err.status || 'no response'})`),
+      error: (err: HttpErrorResponse) => {
+        failed?.();
+        this.toastr.error(`Could not save (${err.status || 'no response'})`);
+      },
     });
   }
 }

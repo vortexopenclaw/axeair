@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideToastr } from 'ngx-toastr';
 import { OcPresetsComponent } from './oc-presets.component';
 import { MOCK_PRESETS } from './bitair-api.service';
@@ -22,7 +23,7 @@ describe('OcPresetsComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [OcPresetsComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr()],
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideToastr(), provideNoopAnimations()],
     });
     fixture = TestBed.createComponent(OcPresetsComponent);
     fixture.componentInstance.info = { boardVersion: 'bitair', ocPreset: 'stock', ocPresetActive: 'stock', ocPowerLimit: 28, ocAutoStepDown: 1, frequency: 600, coreVoltage: 1200 } as any;
@@ -99,5 +100,53 @@ describe('OcPresetsComponent', () => {
     expect(pts).toEqual(['stock 600/1200 silent', 'performance 650/1200 silent', 'max 675/1225 silent']);
     expect(MOCK_PRESETS.presets.map(p => p.expectedInputA)).toEqual([1.54, 1.66, 1.79]);
     expect(MOCK_PRESETS.presets.every(p => (p.expectedInputA ?? 9) <= 1.8)).toBeTrue();
+  });
+
+  it('puts Auto Step-down back to the unit setting when the save fails', async () => {
+    const settle = async () => {
+      fixture.detectChanges();
+      await new Promise(r => setTimeout(r));
+      fixture.detectChanges();
+    };
+    const c = fixture.componentInstance;
+    const box = el.querySelector('#ocAutoStepDown') as HTMLInputElement;
+    await settle();
+    expect(box.checked).toBeTrue();
+    box.click();
+    fixture.detectChanges();
+    http.expectOne(r => r.method === 'PATCH').flush(null, { status: 500, statusText: 'Server Error' });
+    c.info = { ...c.info };
+    await settle();
+    expect(box.checked).toBeTrue();
+    // Later changes on the unit still show, and the box can be used again.
+    c.info = { ...c.info, ocAutoStepDown: 0 };
+    await settle();
+    expect(box.checked).toBeFalse();
+    box.click();
+    const req = http.expectOne(r => r.method === 'PATCH');
+    expect(req.request.body).toEqual({ ocAutoStepDown: 1 });
+    req.flush(null);
+  });
+
+  it('keeps chip and power limit edits made while a save is running', () => {
+    const c = fixture.componentInstance;
+    c.chipLimit = 60;
+    c.chipDirty = true;
+    c.saveChipLimit();
+    c.chipLimit = 55;
+    http.expectOne(r => r.method === 'PATCH').flush(null);
+    c.powerLimit = 25;
+    c.powerDirty = true;
+    c.savePowerLimit();
+    c.powerLimit = 20;
+    http.expectOne(r => r.method === 'PATCH').flush(null);
+    c.info = { ...c.info, ocChipLimitC: 60, ocPowerLimit: 25 };
+    expect(c.chipLimit).toBe(55);
+    expect(c.powerLimit).toBe(20);
+    c.saveChipLimit();
+    c.savePowerLimit();
+    http.match(r => r.method === 'PATCH').forEach(r => r.flush(null));
+    expect(c.chipDirty).toBeFalse();
+    expect(c.powerDirty).toBeFalse();
   });
 });

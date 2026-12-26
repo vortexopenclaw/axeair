@@ -177,6 +177,7 @@ export class PowerLimitsComponent {
   }
 
   saveLimit(): void {
+    const sent = this.limitA;
     const ma = this.limitMa();
     const body: Record<string, unknown> = { inputCurrentLimitMa: ma };
     if (ma > SPEC_MA) {
@@ -187,7 +188,7 @@ export class PowerLimitsComponent {
       body['inputBeyondSpecAck'] = 1;
     }
     this.api.update(body, this.uri).subscribe({
-      next: () => { this.toastr.success(`Input current limit set to ${(ma / 1000).toFixed(2)} A`); this.dirty = false; },
+      next: () => { this.toastr.success(`Input current limit set to ${(ma / 1000).toFixed(2)} A`); this.dirty = this.limitA !== sent; },
       error: (err: HttpErrorResponse) => this.toastr.error(`Could not save (${err.status || 'no response'})`),
     });
   }
