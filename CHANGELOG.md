@@ -6,7 +6,34 @@ the GitHub Releases page.
 
 ## Unreleased
 
-Nothing yet.
+### Power and mining
+
+- When no mining chip is found after a pause or an overheat, the unit switches the chip power off and tries again after
+  30 seconds, then less often, up to every 5 minutes.
+- When no chip is found at power-on, the chip stays off until you restart the unit. Before, a later pause and resume
+  could run it at full power with no work.
+- The dashboard says when the mining chip didn't start, and why.
+- A new core voltage that the regulator refused is set again until it is accepted.
+- The frequency only rises once the regulator accepted the higher voltage.
+- A power-off that failed is tried again.
+- A failed read from the regulator can no longer lead to a wrong core voltage.
+
+### Settings
+
+- Changing a setting and quickly changing it back keeps the last value.
+- After you save or delete a pool, the unit no longer loads the old pool again.
+- A preset set over the API is stored at once. Before, a restart right after it could leave the unit on Custom with the
+  old values.
+- Saving other settings no longer ends an overheat cooldown or turns overheat mode back on.
+
+### Updates and install
+
+- The release notes on the Update page keep their paragraphs.
+- Installing an update needs less web server memory.
+- `tools/make_otadata.py` ignores boot entries that the bootloader rejects, so it picks the right free slot after a
+  failed update.
+- `flashing.md` no longer tells you to write a factory image at `0x0`. That would erase the settings and identity of a
+  Bitair.
 
 ## v2.15.4-air.8 (December 26, 2026)
 
