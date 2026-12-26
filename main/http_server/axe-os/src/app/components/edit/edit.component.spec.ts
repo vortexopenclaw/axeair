@@ -192,6 +192,66 @@ describe('EditComponent on a Bitair', () => {
     expect(patch.calls.mostRecent().args[1].ocBeyondSpecAck).toBe(1);
   });
 
+  // The flag drives the forced Turbo fan during an overheat cooldown.
+  describe('overheat mode', () => {
+    function save(fixture: ComponentFixture<EditComponent>, patch: jasmine.Spy): any {
+      const temp = fixture.componentInstance.form.controls['temptarget'];
+      temp.setValue(temp.value - 1);
+      temp.markAsDirty();
+      patch.calls.reset();
+      fixture.componentInstance.updateSystem();
+      expect(patch).toHaveBeenCalledTimes(1);
+      return patch.calls.mostRecent().args[1];
+    }
+    function resetButton(el: HTMLElement): HTMLButtonElement | undefined {
+      return Array.from(el.querySelectorAll('button')).find(b => b.textContent?.includes('Disable Overheat Mode'));
+    }
+
+    for (const boardVersion of ['bitair', '601']) {
+      for (const atLoad of [0, 1]) {
+        it(`is left out of a normal save (${boardVersion}, ${atLoad} at page load)`, async () => {
+          const { fixture } = await load({ ...INFO, boardVersion, overheat_mode: atLoad });
+          const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+          const body = save(fixture, patch);
+          expect(body.temptarget).toBe(59);
+          expect('overheat_mode' in body).toBeFalse();
+        });
+      }
+
+      it(`is reset once by its button (${boardVersion})`, async () => {
+        const { fixture, el } = await load({ ...INFO, boardVersion, overheat_mode: 1 });
+        const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+        resetButton(el)!.click();
+        fixture.detectChanges();
+        expect(patch).toHaveBeenCalledTimes(1);
+        expect(patch.calls.mostRecent().args[1].overheat_mode).toBe(0);
+        expect(resetButton(el)).toBeUndefined();
+        expect('overheat_mode' in save(fixture, patch)).toBeFalse();
+      });
+    }
+
+    it('follows the answer when the reset asks about a beyond-spec pair', async () => {
+      const { fixture, el } = await load({ ...INFO, overheat_mode: 1 }, { asic: ASIC_FULL });
+      const patch = spyOn(TestBed.inject(SystemApiService), 'updateSystem').and.returnValue(of({}));
+      const answer = (id: string) => {
+        resetButton(el)!.click();
+        fixture.detectChanges();
+        expect(patch).not.toHaveBeenCalled();
+        (el.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement).click();
+        fixture.detectChanges();
+      };
+      pick(fixture, 675, 1225);
+      answer('beyond-spec-cancel');
+      expect(resetButton(el)).toBeDefined();
+      pick(fixture, 600, 1200);
+      expect('overheat_mode' in save(fixture, patch)).toBeFalse();
+      patch.calls.reset();
+      pick(fixture, 675, 1225);
+      answer('beyond-spec-yes');
+      expect(patch.calls.mostRecent().args[1].overheat_mode).toBe(0);
+    });
+  });
+
   // Findings C-4: in the Swarm modal the Air page link goes to that unit.
   it('links to the Air page of the unit it edits from Swarm', async () => {
     const { el } = await load(INFO, { uri: 'http://bitair-two.local' });

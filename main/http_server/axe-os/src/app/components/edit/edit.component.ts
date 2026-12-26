@@ -307,6 +307,14 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     this.updateSystem(true);
   }
 
+  public cancelBeyondSpec() {
+    this.pendingBeyondSpec = false;
+    // A cancelled reset must not go out with the next save.
+    if (this.form.controls['overheat_mode'].dirty) {
+      this.form.controls['overheat_mode'].reset(1);
+    }
+  }
+
   public updateSystem(beyondSpecAck = false) {
     const form = this.form.getRawValue();
 
@@ -317,6 +325,12 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
     if (!this.sendsPair) {
       delete form.frequency;
       delete form.coreVoltage;
+    }
+
+    // Only the reset button changes it. The value read at load would end a
+    // running overheat cooldown, or set the flag again after one.
+    if (!this.form.controls['overheat_mode'].dirty) {
+      delete form.overheat_mode;
     }
 
     if (this.needsBeyondSpecAck) {
@@ -354,6 +368,7 @@ export class EditComponent implements OnInit, OnDestroy, OnChanges {
 
   disableOverheatMode() {
     this.form.patchValue({ overheat_mode: 0 });
+    this.form.controls['overheat_mode'].markAsDirty();
     this.updateSystem();
   }
 
