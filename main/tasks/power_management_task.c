@@ -130,6 +130,7 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
     if (VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0) != ESP_OK) {
         // The rail may be off or at an older, lower voltage: don't ramp the chip up on it
         GLOBAL_STATE->SYSTEM_MODULE.asic_status = "ASIC voltage not set";
+        GLOBAL_STATE->SYSTEM_MODULE.mining_start_issue = "The mining chip could not be powered. Trying again.";
         ESP_LOGE(TAG, "Mining start failed - core voltage not set");
         return 0;
     }
@@ -150,6 +151,7 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
         ESP_LOGI(TAG, "Mining started successfully (%d chip(s))", chip_count);
     } else {
         ESP_LOGE(TAG, "Mining start failed - ASIC not detected");
+        GLOBAL_STATE->SYSTEM_MODULE.mining_start_issue = "The mining chip did not answer. Trying again.";
     }
 
     return chip_count;
@@ -162,6 +164,7 @@ static bool try_mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, ui
     if (mining_start(GLOBAL_STATE, applied_mhz, applied_mv) > 0) {
         *retry = (retry_t) {0};
         GLOBAL_STATE->SYSTEM_MODULE.asic_status = NULL; // the error of an earlier try
+        GLOBAL_STATE->SYSTEM_MODULE.mining_start_issue = NULL;
         return true;
     }
     mining_stop(GLOBAL_STATE);
@@ -248,6 +251,8 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         }
         if (wants_stop) {
             start_retry = (retry_t) {0}; // no start while stopped, the next resume starts at once
+            sys_module->mining_start_issue =
+                sys_module->no_mining_tasks ? "The mining chip did not answer at power-up. Restart the unit to try again." : NULL;
         }
         if (wants_stop && !is_paused) {
             mining_stop(GLOBAL_STATE);

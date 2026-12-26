@@ -119,6 +119,7 @@ typedef struct SystemModule
     char hardware_fault_msg[64];
     const char * asic_status;
     bool no_mining_tasks; // the cold-boot init found no chip, so app_main created no mining tasks
+    const char * mining_start_issue; // why mining didn't start (API: miningStartIssue), NULL when fine
     char * version;
     char * axeOSVersion;
     Scoreboard scoreboard;

@@ -199,6 +199,7 @@ void app_main(void)
     } else {
         ESP_LOGE(TAG, "Critical peripheral initialization failure (%s). Entering degraded mode.",
                  esp_err_to_name(system_init_ret));
+        GLOBAL_STATE.SYSTEM_MODULE.mining_start_issue = "The mining hardware did not start at power-up. Restart the unit to try again.";
     }
     
     // Read version info (from SPIFFS if custom WWW is active)

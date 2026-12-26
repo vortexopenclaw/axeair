@@ -55,6 +55,7 @@ typedef struct {
     bool overheat_mode;
     bool no_mining_tasks;
     const char *asic_status;
+    const char *mining_start_issue;
 } SystemModule;
 
 typedef struct {

@@ -38,7 +38,7 @@ automatically. The fork removes upstream's issue templates, because Issues are o
 | `main/adc.c`, `main/adc.h` | an auxiliary ADC channel (VBUS) |
 | `main/thermal/*`, `main/tasks/fan_controller_task.c`, `main/display.c` | Bitair fan path, EMC2101 fan cap, ASIC diode grace time, no display |
 | `main/http_server/http_server.c`, `http_server.h` | `bitair_validate_patch()` and `bitair_patch_preset()` in PATCH `/api/system` (a preset wins over `frequency` and `coreVoltage` in the same request), register `/api/bitair/*`, Bitair branch in `POST /api/system/OTA`, `OTAWWW` refused on Bitair, `HTTP_send_json_error` exported, a saved or deleted pool is loaded once the settings cache has it |
-| `main/http_server/system_api_json.c` | add `projectName`/`updateRepo` (all boards) and the Bitair and Heatbit fields to `/api/system/info` |
+| `main/http_server/system_api_json.c` | add `projectName`/`updateRepo` and `miningStartIssue` (all boards) and the Bitair and Heatbit fields to `/api/system/info` |
 | `axe-os/.../components/update/*`, `services/github-update.service.*` | release check of the configured repository, verified install, stock-copy confirmation, trial status, no custom web UI on Bitair |
 | `axe-os/.../app-routing.module.ts`, `app.module.ts` | the `air` route and the dashboard strip component |
 | `axe-os/.../layout/app.menu.component.ts` | the Air menu entry, shown on Bitair only |
@@ -56,7 +56,7 @@ listed below instead.
 
 ## API
 
-All Bitair-only. Settings are written with PATCH `/api/system` and validated by `bitair_validate_patch()`.
+All Bitair-only unless noted. Settings are written with PATCH `/api/system` and validated by `bitair_validate_patch()`.
 
 ### Settings (PATCH `/api/system`, also in `/api/system/info`)
 
@@ -88,6 +88,8 @@ combined cap `frequencyLimitMhz` and `frequencyLimitReason`, the `heatbit*` link
 `heatbitLastError` and `heatbitLastErrorAgeS`, -1 when there is none), the input power fields of
 [power-safety.md](power-safety.md), and the `ota*`/`stock*` update fields of [updates.md](updates.md). Unavailable
 sensor values are `-1`.
+
+`miningStartIssue` (all boards, always there): a text for the user when mining couldn't start, or `""`.
 
 `/api/system/asic` reports `deviceModel` `Bitair` and `swarmColor` `teal` on a Bitair. Inside the firmware the board
 stays in the Gamma family (same chip, regulator, and power path), and `/api/system/info` is unchanged.

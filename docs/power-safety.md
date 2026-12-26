@@ -204,6 +204,9 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
   a minute, for as long as mining is stopped (every 5 s during an overheat cool-down). The chip is in reset meanwhile.
 - If the init at boot finds no chip, the firmware creates no mining tasks. The loop then keeps the ASIC power off until
   a restart, so a later pause and resume can't start a chip that has no work.
+- `miningStartIssue` in `/api/system/info` says why there is no hashing after a failed start: the chip didn't answer or
+  got no power (it's tried again), or the init at boot failed (restart the unit). It's an empty string otherwise, also
+  while mining is paused.
 - The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS. The API reports
   the stored flag, also during the cool-down, a pause, or the wait for the next start.
 - `main/bitair/bitair.c`: samples it every 0.5 s; `main/tasks/power_management_task.c` applies the caps and the pause.

@@ -41,6 +41,9 @@ awk '/no_mining_tasks = chips == 0/ { set = NR } /bitair_boot_init_end\(\);/ { e
 # And a stop by the loop before the block (an overheat) must defer the init.
 awk '/bool bitair_held =/ { on = 1 } on && /bitair_boot_init_stopped\(\)/ { ok = 1 } on && /;$/ { exit } END { exit !ok }' \
     "$ROOT/main/main.c" || { echo "FAIL main.c: bitair_held ignores a stop by the power management loop" >&2; exit 1; }
+# The API always has miningStartIssue, on every board: not inside an if (4 spaces).
+awk '/^static void system_api_add_telemetry\(/ { on = 1 } on && /^    cJSON_AddStringToObject\(root, "miningStartIssue"/ { ok = 1 } on && /^}/ { exit } END { exit !ok }' \
+    "$ROOT/main/http_server/system_api_json.c" || { echo "FAIL system_api_json.c: miningStartIssue is missing or conditional" >&2; exit 1; }
 
 # The real regulator driver (main/power/TPS546.c) against a fake TPS546 whose
 # VOUT_MODE register can stop answering. (No shift check: upstream's SLINEAR11

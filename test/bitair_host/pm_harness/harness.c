@@ -996,6 +996,15 @@ static void scenario_power_off_fails(void)
           "no late power off under the running chip");
 }
 
+// The text in miningStartIssue, "" when there is none.
+static char s_issue[2][128];
+static const char *issue(void) { return G.SYSTEM_MODULE.mining_start_issue ? G.SYSTEM_MODULE.mining_start_issue : ""; }
+static void ev_issue_0(void) { snprintf(s_issue[0], sizeof(s_issue[0]), "%s", issue()); }
+static void ev_issue_1(void) { snprintf(s_issue[1], sizeof(s_issue[1]), "%s", issue()); }
+#define ISSUE_NO_CHIP "The mining chip did not answer. Trying again."
+#define ISSUE_NO_POWER "The mining chip could not be powered. Trying again."
+#define ISSUE_BOOT "The mining chip did not answer at power-up. Restart the unit to try again."
+
 // E. mining_start() finds no chip: the loop used to call that running and
 // never tried again. Now the power goes off again and it retries with a
 // back-off, while every reason to stop still holds.
@@ -1124,6 +1133,44 @@ static void scenario_failed_cold_boot(void)
     }
 }
 
+// E9. The API says why there is no hashing after a failed start.
+static void scenario_start_issue(void)
+{
+    printf("\nE9. The start issue the API reports\n");
+    world_reset(600.0f, 1200);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false},  {29000, ev_issue_0, false}, {30000, ev_pause, false},    {40000, ev_silent, false},
+        {49000, ev_issue_1, false},   {50000, ev_resume, false},  {200000, ev_finish, false},
+    };
+    run(ev, 7);
+    check(s_issue[0][0] == '\0' && s_issue[1][0] == '\0', "none while mining runs, or during a pause");
+    check(strcmp(issue(), ISSUE_NO_CHIP) == 0, "no chip: tells that it is tried again");
+    world_reset(600.0f, 1200);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false},  {30000, ev_pause, false},    {40000, ev_silent, false},    {50000, ev_resume, false},
+        {60000, ev_issue_0, false},   {70000, ev_pause, false},    {71000, ev_issue_1, false},   {80000, ev_answers, false},
+        {90000, ev_resume, false},    {120000, ev_finish, false},
+    };
+    run(ev2, 10);
+    check(s_issue[0][0] != '\0' && s_issue[1][0] == '\0', "gone when the user stops mining, nothing is tried then");
+    check(G.ASIC_initalized && issue()[0] == '\0', "and none after a good start");
+    world_reset(600.0f, 1200);
+    event_t ev3[] = {
+        {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {40000, ev_vcore_bad, false}, {50000, ev_resume, false},
+        {60000, ev_issue_0, false},  {61000, ev_vcore_ok, false}, {120000, ev_finish, false},
+    };
+    run(ev3, 7);
+    check(strcmp(s_issue[0], ISSUE_NO_POWER) == 0 && issue()[0] == '\0', "a refused voltage has its own text, gone after a good start");
+    world_reset(600.0f, 1200);
+    asic_no_answer = true;
+    event_t ev4[] = {
+        {5000, ev_cold_boot, false}, {20000, ev_issue_0, false}, {30000, ev_pause, false}, {40000, ev_resume, false},
+        {50000, ev_finish, false},
+    };
+    run(ev4, 5);
+    check(strcmp(s_issue[0], ISSUE_BOOT) == 0 && strcmp(issue(), ISSUE_BOOT) == 0, "a failed cold boot asks for a restart");
+}
+
 // E8. An overheat before Wi-Fi is up: the loop has the ASIC power off when
 // app_main reaches its cold-boot block. That is not a missing chip.
 static void scenario_overheat_before_wifi(void)
@@ -1174,6 +1221,7 @@ int main(int argc, char **argv)
     scenario_deferred_init_finds_no_chip();
     scenario_failed_cold_boot();
     scenario_overheat_before_wifi();
+    scenario_start_issue();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

@@ -121,6 +121,10 @@ static void system_api_add_telemetry(cJSON *root, GlobalState *g) {
         cJSON_AddStringToObject(root, "hardware_fault", g->SYSTEM_MODULE.hardware_fault_msg);
     }
 
+    // Why there is no hashing after a failed start, "" when fine (all boards)
+    const char *start_issue = g->SYSTEM_MODULE.mining_start_issue;
+    cJSON_AddStringToObject(root, "miningStartIssue", start_issue ? start_issue : "");
+
     // Heatbit Bitair purifier fields (also streamed over the websocket)
     if (g->DEVICE_CONFIG.bitair) {
         bitair_add_json(root, g);
