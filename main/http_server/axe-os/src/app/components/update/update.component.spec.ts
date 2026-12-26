@@ -278,6 +278,9 @@ describe('UpdateComponent on Bitair builds', () => {
       });
 
       function noBrowserDownloads() {
+        // A manual upload gets the same refusal, so the page must not suggest one.
+        expect(component.updateMessage).toBe(`Not installed: ${TRIAL}.`);
+        expect(component.manualDownload).toBeFalse();
         http.expectNone(r => r.url.includes('github.com') || r.url.includes('githubusercontent'));
       }
 
@@ -362,8 +365,18 @@ describe('UpdateComponent on Bitair builds', () => {
         http.expectOne('/api/bitair/ota/github').flush(status('idle', { tag: '', busy: false }));
         expect(component.updateStatus).toBe('error');
         expect(component.updateMessage).toContain('restarted before the download finished');
-        expect(component.manualDownload).toBeTrue();
+        expect(component.updateMessage).not.toContain('by hand');
+        expect(component.manualDownload).toBeFalse();
         fixture.detectChanges();
+      it('offers the manual way when the miner cannot start the download', () => {
+        fixture.detectChanges();
+        component.installFromRelease(release);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'Out of memory' }, { status: 500, statusText: 'Internal Server Error' });
+        expect(component.updateMessage).toContain('Not installed: Out of memory. You can still install it by hand');
+        expect(component.manualDownload).toBeTrue();
+      });
+
         expect(component.progressModal?.closable).toBeTrue();
         tick(INSTALL_POLL_MS * 3);
         http.expectNone('/api/bitair/ota/github');

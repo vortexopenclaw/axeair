@@ -324,7 +324,8 @@ export class UpdateComponent implements OnDestroy {
     }
     this.bitairApi.installFromGithub(tag, replaceStock).subscribe({
       next: () => this.pollInstall(tag),
-      error: (err) => this.installFailed(getHttpErrorMessage(err)),
+      // A 409 (on trial, another update running) refuses a manual upload too.
+      error: (err) => this.installFailed(getHttpErrorMessage(err), err?.status !== 409),
     });
   }
 
@@ -390,14 +391,14 @@ export class UpdateComponent implements OnDestroy {
     });
   }
 
-  private installFailed(reason: string) {
+  private installFailed(reason: string, manual = true) {
     this.stopInstallPoll();
     this.verifyBusy = false;
     this.firmwareUpdateProgress = 0;
     this.updateStatus = 'error';
     const r = reason.trim().replace(/[.]?$/, '.');
-    this.updateMessage = `Not installed: ${r} ${INSTALL_FALLBACK}`;
-    this.manualDownload = true;
+    this.updateMessage = `Not installed: ${r}` + (manual ? ` ${INSTALL_FALLBACK}` : '');
+    this.manualDownload = manual;
   }
 
   private stopInstallPoll() {
