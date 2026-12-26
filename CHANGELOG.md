@@ -1,9 +1,26 @@
 # Changelog
 
-AxeAir changes that are on main but not in a release yet. When a release is cut, its notes start from this list and
-the section moves under the release's tag. Released versions and their notes are on the GitHub Releases page.
+AxeAir changes. The Unreleased section lists what is on main but not in a release yet. When a release is cut, its
+notes start from that list and the section moves under the release's tag. Released versions and their notes are on
+the GitHub Releases page.
 
-## Unreleased (planned v2.15.4-air.7)
+## Unreleased
+
+- Dashboard: the air readings stay on one line on phones.
+- Settings: on a Bitair, Save sends the frequency and voltage only when you changed one of them. Before, saving
+  another setting could be refused after the unit had lowered its own frequency while the page was open.
+- Update page: the text about the update trial now states the rule the firmware uses. Once a boot is 30 minutes old,
+  the unit goes back to the previous version whenever no 10-minute stretch with Wi-Fi and the web UI up is under way.
+- Preset test script (`tools/validate_power_presets.sh`): a Custom setting beyond the chip spec is restored after the
+  test instead of being refused.
+- Docs: a power cut during the first boot after the update can leave the setting labelled Custom. Pick Stock to fix
+  it.
+- Contributing: pull requests are welcome, see CONTRIBUTING.md.
+- For developers: `tools/linux_host_tests.sh` runs the CI host tests on Linux with Docker, and the `tools/pre-push`
+  hook runs it and the privacy check before a push. The preset migration marker is now decided in one tested
+  function, with the same behavior.
+
+## v2.15.4-air.7 (December 8, 2026)
 
 ### Presets without voltage errors
 
