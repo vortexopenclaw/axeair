@@ -1,6 +1,6 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { Observable, catchError, map, of, timeout } from 'rxjs';
+import { Observable, catchError, map, of, throwError, timeout } from 'rxjs';
 
 // Outdoor weather and air quality from Open-Meteo (https://open-meteo.com),
 // CC BY 4.0. Requested by the BROWSER only: the device never contacts a third
@@ -60,7 +60,8 @@ export class OpenMeteoService {
           admin1: p.state,
           postcode: zip[1],
         } as GeoResult))),
-        catchError(() => of([] as GeoResult[]))
+        // 404: no such ZIP code. Anything else is a failed lookup.
+        catchError((err: HttpErrorResponse) => err.status === 404 ? of([] as GeoResult[]) : throwError(() => err))
       );
     }
     const params = { name: query.trim(), count: '6', language: 'en', format: 'json' };

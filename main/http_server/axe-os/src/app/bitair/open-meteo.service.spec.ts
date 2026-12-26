@@ -39,4 +39,15 @@ describe('OpenMeteoService search', () => {
     expect(req.request.params.get('name')).toBe('Springfield');
     req.flush({ results: [] });
   });
+
+  it('reports a failed ZIP lookup as an error, not as no match', () => {
+    const next = jasmine.createSpy('next');
+    const error = jasmine.createSpy('error');
+    svc.search('10001').subscribe({ next, error });
+    http.expectOne('https://api.zippopotam.us/us/10001').flush({}, { status: 503, statusText: 'Unavailable' });
+    svc.search('10001').subscribe({ next, error });
+    http.expectOne('https://api.zippopotam.us/us/10001').error(new ProgressEvent('error'));
+    expect(next).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(2);
+  });
 });
