@@ -457,6 +457,26 @@ describe('UpdateComponent on Bitair builds', () => {
         component.ngOnDestroy();
       }));
 
+      // Findings L8-5: the running version is v2.15.4-air.1 unless given.
+      it('labels an older release as a downgrade', () => {
+        const label = (tag: string, version: string) => {
+          component.info$ = of({ version } as any);
+          return showRelease({ ...release, tag_name: tag }).textContent?.trim();
+        };
+        expect(label('v2.15.4-air.9', 'v2.15.4-air.10')).toBe('Downgrade to v2.15.4-air.9');
+        expect(fixture.nativeElement.textContent).toContain('This release is older than the version you have.');
+        expect(label('v2.15.4-air.10', 'v2.15.4-air.9')).toBe('Install v2.15.4-air.10');
+        expect(fixture.nativeElement.textContent).not.toContain('This release is older');
+        expect(label('v2.15.4-air.12', 'v2.16.0-air.1')).toBe('Downgrade to v2.15.4-air.12');
+        // A development build after air.7 is newer than air.7 and older than air.8.
+        expect(label('v2.15.4-air.7', 'v2.15.4-air.7-1-gf8f453ce')).toBe('Downgrade to v2.15.4-air.7');
+        expect(label('v2.15.4-air.7', 'v2.15.4-air.7-1-gf8f453ce-dirty')).toBe('Downgrade to v2.15.4-air.7');
+        expect(label('v2.15.4-air.8', 'v2.15.4-air.7-1-gf8f453ce')).toBe('Install v2.15.4-air.8');
+        // Versions that can't be parsed keep the plain Install.
+        expect(label('v2.15.4-air.7', 'f8f453ce')).toBe('Install v2.15.4-air.7');
+        expect(label('v2.15.4', 'v2.15.4-air.7')).toBe('Install v2.15.4');
+      });
+
       it('keeps the Install button for a newer release and explains it', () => {
         component.checkLatestRelease = true;
         component.latestRelease$ = of(release);

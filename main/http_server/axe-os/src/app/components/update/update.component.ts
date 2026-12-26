@@ -28,6 +28,12 @@ export const INSTALL_POLL_MS = 1000;
 export const INSTALL_DEADLINE_MS = 10 * 60 * 1000;
 export const INSTALL_FALLBACK = 'You can still install it by hand: download esp-miner.bin and SHA256SUMS from the release and select both under Update Firmware.';
 
+// v2.15.4-air.7 or a development build after it, v2.15.4-air.7-1-gf8f453ce.
+function versionNumbers(version?: string): number[] | undefined {
+  return /^v(\d+)\.(\d+)\.(\d+)-air\.(\d+)(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$/.exec(version ?? '')
+    ?.slice(1).map(n => Number(n ?? 0));
+}
+
 @Component({
     selector: 'app-update',
     templateUrl: './update.component.html',
@@ -125,6 +131,15 @@ export class UpdateComponent implements OnDestroy {
   public repoFor(info?: Partial<BitairInfo> | null): string {
     const r = info?.updateRepo;
     return r && repoValid(r) ? r : UPSTREAM_REPO;
+  }
+
+  // The release is older than the running version. False when either can't be parsed.
+  public isDowngrade(tag: string, version?: string): boolean {
+    const to = versionNumbers(tag);
+    const from = versionNumbers(version);
+    if (!to || !from) return false;
+    const i = to.findIndex((n, k) => n !== from[k]);
+    return i >= 0 && to[i] < from[i];
   }
 
   onFileSelected(event: Event, target: 'websiteUpload' | 'firmwareUpload') {

@@ -42,10 +42,14 @@
                       <a style="text-decoration: underline;" target="_blank" [href]="sums.browser_download_url">SHA256SUMS</a>
                     </div>
                     @if (latestRelease.tag_name !== (info$ | async)?.version) {
+                      @let downgrade = isDowngrade(latestRelease.tag_name, (info$ | async)?.version);
                       <button class="btn mt-3" data-testid="install-release" [disabled]="verifyBusy"
                               (click)="installFromRelease(latestRelease)">
-                        <i class="pi pi-download mr-2"></i>Install {{ latestRelease.tag_name }}
+                        <i class="pi pi-download mr-2"></i>{{ downgrade ? 'Downgrade to' : 'Install' }} {{ latestRelease.tag_name }}
                       </button>
+                      @if (downgrade) {
+                        <div class="text-sm text-orange-500 mt-2">This release is older than the version you have.</div>
+                      }
                       <div class="text-xs text-secondary mt-2">The miner downloads the release from GitHub and checks it against SHA256SUMS before installing.</div>
                     } @else {
                       <div class="text-sm text-secondary mt-2">This version is installed.</div>
