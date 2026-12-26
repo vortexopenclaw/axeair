@@ -10,16 +10,21 @@ esac
 [ "${SKIP_AXEAIR_HOOK:-0}" = 1 ] && exit 0
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
-echo "pre-push: privacy check"
-bash tools/privacy_check.sh
+ZERO=0000000000000000000000000000000000000000
+# Each pushed ref gets its own privacy check, also when it isn't checked out.
 # Linux host tests only when C sources, host tests or their tooling changed.
 changed=0
-while read -r _lref lsha _rref rsha; do
-    [ "$lsha" = 0000000000000000000000000000000000000000 ] && continue
-    case "$rsha" in 0000000000000000000000000000000000000000) range="$lsha" ;; *) range="$rsha..$lsha" ;; esac
-    if git diff --name-only "$range" -- '*.c' '*.h' 'test/' 'tools/' '.github/' | grep -q .; then
-        changed=1
+while read -r lref lsha _rref rsha; do
+    [ "$lsha" = "$ZERO" ] && continue
+    echo "pre-push: privacy check of $lref"
+    bash tools/privacy_check.sh --head "$lsha" </dev/null
+    # A new ref, or a remote commit that isn't here: compare with the upstream base.
+    if [ "$rsha" = "$ZERO" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+        base=$(git show "$lsha:UPSTREAM_VERSION" 2>/dev/null || cat UPSTREAM_VERSION)
+        rsha=$(git merge-base "$lsha" "refs/tags/$base") || { changed=1; continue; }
     fi
+    files=$(git diff --name-only "$rsha" "$lsha" -- '*.c' '*.h' 'test/' 'tools/' '.github/') || changed=1
+    [ -z "$files" ] || changed=1
 done
 if [ "$changed" = 1 ]; then
     if docker info >/dev/null 2>&1; then

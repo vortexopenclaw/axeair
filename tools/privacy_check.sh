@@ -2,8 +2,9 @@
 # Privacy check for this fork's patch set.
 #
 # Scans everything this fork adds on top of upstream ESP-Miner: added lines in
-# `git diff <base>..HEAD`, the names of added files, text inside added images,
-# and the commit messages and author/committer identities in <base>..HEAD.
+# `git diff <base>..HEAD` and in every commit of <base>..HEAD (a push publishes
+# lines that a later commit removed, too), the names of added files, text inside
+# added images, and the commit messages and author/committer identities.
 # Upstream's own files are not scanned (they contain upstream's examples).
 #
 # Generic checks (always on): private and public IPv4 addresses, MAC
@@ -18,8 +19,9 @@
 # in a repository secret and write them to that file. Matches of personal
 # patterns are reported by line and pattern number only, never by value.
 #
-# Usage: tools/privacy_check.sh [--base <git-rev>] [--worktree] [--all]
+# Usage: tools/privacy_check.sh [--base <git-rev>] [--head <git-rev>] [--worktree] [--all]
 #   --base      upstream revision to diff against (default: the tag in UPSTREAM_VERSION)
+#   --head      revision to scan instead of HEAD (default base: its UPSTREAM_VERSION)
 #   --worktree  also scan uncommitted changes and untracked (not ignored) files
 #   --all       scan every tracked file instead of the diff (noisy: includes upstream)
 # Exit status: 0 clean, 1 findings, 2 usage or setup error.
@@ -28,17 +30,27 @@ set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 BASE=""
+HEAD_REV=""
 ALL=0
 WORKTREE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --base) BASE="$2"; shift 2 ;;
+        --head) HEAD_REV="$2"; shift 2 ;;
         --all) ALL=1; shift ;;
         --worktree) WORKTREE=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
+if [ -z "$BASE" ] && [ -n "$HEAD_REV" ]; then
+    BASE=$(git show "$HEAD_REV:UPSTREAM_VERSION" 2>/dev/null | tr -d ' \n') || BASE=""
+fi
+HEAD_REV=${HEAD_REV:-HEAD}
+if ! git rev-parse -q --verify "$HEAD_REV^{commit}" >/dev/null; then
+    echo "privacy_check: revision '$HEAD_REV' not found" >&2
+    exit 2
+fi
 if [ -z "$BASE" ] && [ -f UPSTREAM_VERSION ]; then
     BASE=$(tr -d ' \n' < UPSTREAM_VERSION)
 fi
@@ -48,7 +60,7 @@ if [ "$ALL" -eq 0 ] && ! git rev-parse -q --verify "$BASE^{commit}" >/dev/null; 
 fi
 
 PATTERNS_FILE=${PRIVACY_PATTERNS_FILE:-"$ROOT/.privacy-patterns.local"}
-export PC_BASE="$BASE" PC_ALL="$ALL" PC_WORKTREE="$WORKTREE" PC_PATTERNS="$PATTERNS_FILE" PC_ALLOW="$ROOT/tools/privacy_allowlist.txt" PC_PUBLIC="$ROOT/tools/privacy_public_ids.txt"
+export PC_BASE="$BASE" PC_HEAD="$HEAD_REV" PC_ALL="$ALL" PC_WORKTREE="$WORKTREE" PC_PATTERNS="$PATTERNS_FILE" PC_ALLOW="$ROOT/tools/privacy_allowlist.txt" PC_PUBLIC="$ROOT/tools/privacy_public_ids.txt"
 
 python3 -I - <<'PY'
 import ipaddress
@@ -58,12 +70,14 @@ import subprocess
 import sys
 
 base = os.environ["PC_BASE"]
+head = os.environ["PC_HEAD"]
 scan_all = os.environ["PC_ALL"] == "1"
 worktree = os.environ.get("PC_WORKTREE") == "1"
 
 
 def git(*args, text=True):
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=text).stdout
+    out = subprocess.run(["git", "-c", "core.quotePath=false", *args], check=True, capture_output=True).stdout
+    return out.decode("utf-8", "replace") if text else out
 
 
 allow = []
@@ -172,6 +186,40 @@ def scan_text(where, text):
                 report(loc, f"personal pattern #{n}", "", True)
 
 
+BINARY = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".bin")
+DIFF = ("--no-color", "--unified=0", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+seen = set()
+
+
+def scan_diff(text, prefix=""):
+    """Scans the added lines of a -U0 diff. The hunk header says how many lines
+    follow, so an added line that starts with "++ " is not taken for a file header."""
+    cur, lineno, adds, dels = "?", 0, 0, 0
+    for raw in text.split("\n"):
+        if dels and raw.startswith("-"):
+            dels -= 1
+        elif adds and raw.startswith("+"):
+            adds -= 1
+            line = raw[1:]
+            hits = [(k, v, False) for k, v in generic(line)]
+            hits += [(f"personal pattern #{n}", line, True) for n, p in enumerate(personal, 1) if p.search(strip_public(line))]
+            for kind, value, is_personal in hits:
+                if (cur, kind, value) not in seen:
+                    report(f"{prefix}{cur}:{lineno}", kind, value, is_personal)
+            batch.update((cur, kind, value) for kind, value, _ in hits)
+            lineno += 1
+        elif raw.startswith("+++ "):
+            cur = raw[4:].rstrip("\t").strip('"')[2:]
+        elif raw.startswith("@@ "):
+            m = re.match(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
+            dels, lineno, adds = int(m.group(1) or 1), int(m.group(2)), int(m.group(3) or 1)
+
+
+def scan_binary(path, data):
+    strings = "\n".join(s.decode() for s in re.findall(rb"[\x20-\x7e]{6,}", data))
+    scan_text(f"{path} (embedded text)", strings)
+
+
 if scan_all:
     for path in git("ls-files", "-z").split("\0"):
         if not path or not os.path.isfile(path):
@@ -181,47 +229,46 @@ if scan_all:
         except OSError:
             pass
 else:
-    rng = f"{base}..HEAD"
+    rng = f"{base}..{head}"
     diff_args = [base] if worktree else [rng]
-    # Added lines, per file.
-    cur = None
-    lineno = 0
-    for raw in git("diff", "--no-color", "--unified=0", "--no-ext-diff", *diff_args, "--", ".").splitlines():
-        if raw.startswith("+++ "):
-            cur = raw[6:] if raw.startswith("+++ b/") else None
-        elif raw.startswith("@@"):
-            m = re.search(r"\+(\d+)", raw)
-            lineno = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and cur:
-            line = raw[1:]
-            for kind, value in generic(line):
-                report(f"{cur}:{lineno}", kind, value, False)
-            for n, p in enumerate(personal, 1):
-                if p.search(strip_public(line)):
-                    report(f"{cur}:{lineno}", f"personal pattern #{n}", "", True)
-            lineno += 1
-    # Added file names and text chunks in added binaries (images).
-    changed = git("diff", "--name-only", "--diff-filter=AM", *diff_args).splitlines()
-    if worktree:
-        untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
-        for path in untracked:
-            if os.path.isfile(path) and not path.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".bin")):
-                scan_text(path, open(path, encoding="utf-8", errors="ignore").read())
-        changed += untracked
-    for path in changed:
+    # Added lines, per file: the net diff first, then what only single commits
+    # show (the line was removed or changed again later).
+    batch = set()
+    scan_diff(git("diff", *DIFF, *diff_args, "--", "."))
+    seen |= batch
+    commits = git("rev-list", rng).split()
+    for c in commits:
+        scan_diff(git("show", "--format=", "--diff-merges=first-parent", *DIFF, c), f"commit {c[:10]} ")
+    # Added file names and text chunks in added binaries (images), in any commit.
+    blobs = {}
+    for c in commits:
+        fields = git("show", "--format=", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=AM",
+                     "--diff-merges=first-parent", "-z", c).split("\0")
+        for meta, path in zip(fields[::2], fields[1::2]):
+            blobs[(path, meta.split()[3])] = meta.split()[1]
+    for path in dict.fromkeys(p for p, _ in blobs):
         scan_text(f"(file name) {path}", path)
-        if path.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".bin")) and os.path.exists(path):
-            data = open(path, "rb").read()
-            strings = "\n".join(s.decode() for s in re.findall(rb"[\x20-\x7e]{6,}", data))
-            scan_text(f"{path} (embedded text)", strings)
+    for (path, sha), mode in blobs.items():
+        if path.lower().endswith(BINARY) and mode != "160000":
+            scan_binary(path, git("cat-file", "blob", sha, text=False))
+    if worktree:
+        untracked = [p for p in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if p]
+        for path in untracked:
+            if os.path.isfile(path) and not path.lower().endswith(BINARY):
+                scan_text(path, open(path, encoding="utf-8", errors="ignore").read())
+        changed = [p for p in git("diff", "--name-only", "--diff-filter=AM", "-z", "HEAD").split("\0") if p]
+        for path in changed + untracked:
+            scan_text(f"(file name) {path}", path)
+            if path.lower().endswith(BINARY) and os.path.exists(path):
+                scan_binary(path, open(path, "rb").read())
     # Commit messages and identities.
-    for c in git("rev-list", rng).split():
+    for c in commits:
         msg = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", c)
         scan_text(f"commit {c[:10]}", msg)
 
 if not personal:
     print("note: no personal patterns loaded (.privacy-patterns.local or $PRIVACY_PATTERNS_FILE)", file=sys.stderr)
 print(f"privacy_check: {findings} finding(s), {len(personal)} personal pattern(s), "
-      f"scope: {'all tracked files' if scan_all else base + ('..worktree' if worktree else '..HEAD')}", file=sys.stderr)
+      f"scope: {'all tracked files' if scan_all else base + ('..worktree' if worktree else '..' + head)}", file=sys.stderr)
 sys.exit(1 if findings else 0)
 PY
