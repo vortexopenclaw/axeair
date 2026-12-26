@@ -34,6 +34,16 @@ function versionNumbers(version?: string): number[] | undefined {
     ?.slice(1).map(n => Number(n ?? 0));
 }
 
+// The upload reads text answers, so a refusal arrives as unparsed
+// {"message": "..."}. Plain text stays as it is.
+function refusalMessage(text: string): string {
+  try {
+    return JSON.parse(text)?.message || text;
+  } catch {
+    return text;
+  }
+}
+
 @Component({
     selector: 'app-update',
     templateUrl: './update.component.html',
@@ -287,7 +297,7 @@ export class UpdateComponent implements OnDestroy {
       },
       error: (err) => {
         this.updateStatus = 'error';
-        this.updateMessage = getHttpErrorMessage(err);
+        this.updateMessage = refusalMessage(getHttpErrorMessage(err));
       },
       complete: () => {
         this.firmwareUpdateProgress = 0;

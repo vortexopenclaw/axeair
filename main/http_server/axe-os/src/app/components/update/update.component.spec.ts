@@ -228,6 +228,43 @@ describe('UpdateComponent on Bitair builds', () => {
       expect(shown()).toContain('SHA-256 verified');
     });
 
+    // The firmware refuses installs with a 409 while the running version is on trial.
+    describe('while the running version is on trial', () => {
+      const TRIAL = 'The running version is still on its 10 minute trial and the other slot is its way back. ' +
+        'Try again when the trial has finished';
+      const CONFLICT = { status: 409, statusText: 'Conflict' };
+
+      function expectTrialMessage() {
+        fixture.detectChanges();
+        expect(component.updateStatus).toBe('error');
+        const text = fixture.nativeElement.textContent;
+        expect(text).toContain(TRIAL);
+        expect(text).not.toContain('{"');
+        expect(component.stockModal?.isVisible).toBeFalse();
+        expect(component.pending).toBeUndefined();
+      }
+
+      for (const [kind, body] of [['JSON', JSON.stringify({ message: TRIAL })], ['plain text', TRIAL]]) {
+        it(`shows the reason for a refused upload (${kind})`, async () => {
+          fixture.detectChanges();
+          await component.bitairManualUpdate([new File([image('esp-miner', 'v2.15.4-air.2') as BlobPart], 'esp-miner.bin')]);
+          http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+          http.expectOne('/api/system/OTA').flush(body, CONFLICT);
+          expectTrialMessage();
+        });
+      }
+
+      it('shows the reason for a refused GitHub install', () => {
+        fixture.detectChanges();
+        component.installFromRelease({
+          tag_name: 'v2.15.4-air.3', assets: [{ name: 'esp-miner.bin' }, { name: 'SHA256SUMS' }],
+        } as any);
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: TRIAL }, CONFLICT);
+        expectTrialMessage();
+      });
+    });
+
       describe('Install on the device', () => {
       const release: any = {
         tag_name: 'v2.15.4-air.3', name: 'AxeAir v2.15.4-air.3', body: '', html_url: 'https://github.com/o/r/releases/tag/v2.15.4-air.3',
