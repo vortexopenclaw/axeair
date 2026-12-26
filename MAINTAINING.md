@@ -13,7 +13,8 @@ The commands below push to a remote named `axeair` for this repository. In a clo
 
 - **`build.yml`** runs on pushes to `main`, on release tags (`<upstream-tag>-air.<n>`), on pull requests, and on demand.
   It runs the call-site check (below), the privacy check, the Angular tests, the ESP-IDF v6.0.2 build, the host tests,
-  and a check that the build has no Heatbit endpoints. It uploads `esp-miner.bin`, `otadata-select-ota0.bin`, `otadata-select-ota1.bin`, the
+  and `tools/check_no_endpoints.py`, which fails when a tracked file or the built image has a host name with the vendor's
+  name in it. It uploads `esp-miner.bin`, `otadata-select-ota0.bin`, `otadata-select-ota1.bin`, the
   source archive, and `SHA256SUMS`. On a release tag it publishes a GitHub Release with those files.
 - **`upstream-sync.yml`** runs daily (and on demand). If `bitaxeorg/ESP-Miner` has a newer release than
   `UPSTREAM_VERSION`, it runs `tools/sync_upstream.sh <tag>`: a new branch from the upstream tag, then the fork's
@@ -27,16 +28,16 @@ The commands below push to a remote named `axeair` for this repository. In a clo
   limiter and thermal step-down cap the voltage and frequency in `power_management_task.c`, so a new caller from
   upstream (an autotune feature, a refactor) could bypass them. Check that every new call goes through
   `bitair_power_apply_caps`, then run `tools/check_cap_callsites.sh --update` and commit the list.
-- On a conflict, or if the build or tests fail, the job fails and opens an issue. GitHub emails you about the failed
-  run.
+- On a conflict, or if the build or tests fail, the job fails and the run summary says why. GitHub emails you about
+  the failed run.
 
 `main` is always "upstream tag + patch set", so it is rewritten on every sync. Old releases keep their tags, so their
 source stays available.
 
 ## One-time setup
 
-1. Create the repository and push `public-release` as `main`, with the upstream tags:
-   `git push axeair public-release:main && git push axeair v2.15.4`
+1. Create the repository and push `public-release` as `main`: `git push axeair public-release:main`. Don't push the
+   upstream tags. They would start upstream's own workflows here, and CI fetches the tag it needs from upstream.
 2. Add the secret **`SYNC_TOKEN`**: a fine-grained personal access token for this repository only, with
    **Contents: read and write** and **Workflows: read and write**. The default `GITHUB_TOKEN` cannot push commits
    that touch `.github/workflows`, and its pushes do not start other workflows.
@@ -67,7 +68,7 @@ Settings > General > Features (checked against GitHub's documentation in Decembe
 
 ## When a sync fails
 
-1. Read the issue. It names the upstream tag and the conflicted files.
+1. Read the summary of the failed run. It names the upstream tag and the conflicted files.
 2. Locally:
 
    ```sh
@@ -75,9 +76,9 @@ Settings > General > Features (checked against GitHub's documentation in Decembe
    git checkout main
    tools/sync_upstream.sh <upstream-tag> release/<upstream-tag>
    # it stops at the first conflict: fix the files listed in sync-conflicts.txt, then
-   git add -A && git cherry-pick --continue
-   # cherry-pick any remaining patch commits the same way, then record the new base:
-   echo <upstream-tag> > UPSTREAM_VERSION && git commit -am "Sync to upstream ESP-Miner <upstream-tag>"
+   git add <the fixed files> && git cherry-pick --continue
+   # cherry-pick any remaining patch commits the same way, then drop upstream's workflows and record the new base:
+   tools/sync_upstream.sh --finish <upstream-tag>
    ```
 
 3. Build and test (see the README), then push: `git push --force axeair release/<upstream-tag>:main` and tag
@@ -128,7 +129,8 @@ feature, and recommended for a release that only fixes bugs.
    Install it with `cp tools/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"`.
 4. **Build:** `idf.py build` with `sdkconfig.defaults` only, and no warnings from the project's own sources.
 5. **Privacy:** `tools/privacy_check.sh`, and check that neither the repository nor the built `esp-miner.bin`
-   contains Heatbit endpoint values (compare by hash, never print them).
+   contains Heatbit endpoint values (compare by hash, never print them). The CI check only knows host names with the
+   vendor's name in them, so this comparison stays a manual step.
 6. **Hardware test** on a real unit, installed over Wi-Fi from the build of step 4: version, hashrate and accepted
    shares over at least 10 minutes, the trial commits, the settings match the ones saved before the update, and the
    Heatbit app link reconnects (WebSocket and MQTT). Never flash a unit whose chip reports locked.
@@ -152,6 +154,6 @@ coding agent to do the reviewing, so it's a step you run by hand before tagging.
 
 ## Privacy
 
-Before you push anything new, run `tools/privacy_check.sh`. It scans the patch set, commit messages, and author
-identities for IP and MAC addresses, Bitcoin addresses, emails, personal paths, and your own patterns in
+Before you push anything new, run `tools/privacy_check.sh`. It scans the patch set (every commit, so also
+lines that a later commit removed), commit messages, and author identities for IP and MAC addresses, Bitcoin addresses, emails, personal paths, and your own patterns in
 `.privacy-patterns.local` (gitignored). Use the neutral commit identity configured for this repository.
