@@ -59,6 +59,9 @@ static struct {
 } nvs;
 
 static float g_chip_temp = 45.0f, g_vr_temp = 55.0f;
+static int nvs_lag_ms;         // > 0: a stored frequency reaches the settings cache this much later
+static float late_mhz;
+static int64_t late_at_ms;
 static bool asic_no_answer;    // the chip does not answer the init
 static bool vcore_fails;       // the regulator refuses every new voltage (off still works)
 static bool vcore_off_fails;   // it refuses the power off
@@ -249,7 +252,13 @@ void nvs_config_set_u16(NvsConfigKey key, uint16_t v)
 }
 void nvs_config_set_float(NvsConfigKey key, float v)
 {
-    if (key == NVS_CONFIG_ASIC_FREQUENCY) nvs.mhz = v;
+    if (key != NVS_CONFIG_ASIC_FREQUENCY) return;
+    if (nvs_lag_ms > 0) {
+        late_mhz = v;
+        late_at_ms = now_ms + nvs_lag_ms;
+    } else {
+        nvs.mhz = v;
+    }
 }
 void nvs_config_set_bool(NvsConfigKey key, bool v)
 {
@@ -392,6 +401,10 @@ void vTaskDelete(void *t)
 static void world_tick(void)
 {
     now_ms++;
+    if (late_at_ms > 0 && now_ms >= late_at_ms) {
+        nvs.mhz = late_mhz;
+        late_at_ms = 0;
+    }
     if (now_ms % (BITAIR_LIM_SAMPLE_US / 1000) == 0) limiter_poll(now_ms * 1000);
 
     bool running = G.ASIC_initalized && !G.SYSTEM_MODULE.mining_paused;
@@ -1194,6 +1207,37 @@ static void scenario_overheat_before_wifi(void)
     }
 }
 
+// E10. Other boards: the reduced setting after an overheat is queued, the
+// restart must wait until the settings cache has it.
+static void scenario_overheat_other_board(void)
+{
+    printf("\nE10. Overheat on a board that isn't a Bitair, settings reach the cache 5 ms later\n");
+    world_reset(625.0f, 1150);
+    G.DEVICE_CONFIG.bitair = false;
+    nvs_lag_ms = 5;
+    event_t ev[] = {
+        {1000, ev_cold_boot, false}, {60000, ev_vr_hot, false}, {61000, ev_vr_ok, false}, {160000, ev_finish, false},
+    };
+    run(ev, 4);
+    nvs_lag_ms = 0;
+    check(m.edges == 2 && m.edge_pll == 525.0f && chip.pll_mhz == 525.0f, "the restart ramps to the reduced frequency");
+}
+
+// E11. The regulator refuses the voltage from power-on until after Wi-Fi is up:
+// no power is not a missing chip.
+static void scenario_no_voltage_at_boot(void)
+{
+    printf("\nE11. The regulator refuses the voltage from power-on for 10 s, Wi-Fi is up after 5 s\n");
+    world_reset(600.0f, 1200);
+    event_t ev[] = {
+        {100, ev_vcore_bad, false}, {5000, ev_cold_boot, false}, {10000, ev_vcore_ok, false}, {200000, ev_finish, false},
+    };
+    run(ev, 4);
+    check(tasks_created == 1 && !G.SYSTEM_MODULE.no_mining_tasks, "the mining tasks exist");
+    check(G.ASIC_initalized && chip.pll_mhz == 600.0f && fabsf(chip.rail_v - 1.2f) < 0.001f, "mining starts once the voltage is accepted");
+    check(issue()[0] == '\0', "and no start issue is left");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -1222,6 +1266,8 @@ int main(int argc, char **argv)
     scenario_failed_cold_boot();
     scenario_overheat_before_wifi();
     scenario_start_issue();
+    scenario_overheat_other_board();
+    scenario_no_voltage_at_boot();
     printf("\npm_harness: %d check(s), %d violated\n", checks_run, violations);
     const char *strict = getenv("STRICT");
     return (strict != NULL && strict[0] == '0') ? 0 : (violations > 0);

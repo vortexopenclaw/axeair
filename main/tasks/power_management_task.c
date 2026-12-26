@@ -354,9 +354,6 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 // Bitair: the 525 MHz / 1175 mV recovery point instead of -100 mV / -100 MHz, which
                 // undervolts (and can fall below the regulator minimum).
                 bitair_overheat_recovery();
-                // The settings cache updates asynchronously: give it a moment
-                // so mining_start() reads the new values.
-                vTaskDelay(500 / portTICK_PERIOD_MS);
             } else {
                 nvs_config_set_u16(NVS_CONFIG_ASIC_VOLTAGE, reduced_voltage);
                 nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, reduced_asic_frequency);
@@ -364,6 +361,9 @@ void POWER_MANAGEMENT_task(void * pvParameters)
                 ESP_LOGI(TAG, "Restoring at reduced settings: %umV (was %umV), %.0f MHz (was %.0f MHz)",
                          reduced_voltage, last_known_asic_voltage, reduced_asic_frequency, last_known_asic_frequency);
             }
+            // The settings cache updates asynchronously: give it a moment
+            // so mining_start() reads the new values.
+            vTaskDelay(500 / portTICK_PERIOD_MS);
 
             is_paused = !try_mining_start(GLOBAL_STATE, &last_asic_frequency, &last_core_voltage, &start_retry);
             if (is_paused) {
@@ -442,6 +442,10 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         }
         if (voltage_err != ESP_OK) {
             failed_core_voltage = core_voltage;
+            if (GLOBAL_STATE->DEVICE_CONFIG.bitair && last_core_voltage == 0) {
+                // The rail never came on: app_main must leave the first init to this loop
+                bitair_boot_init_note_stop();
+            }
             retry_after_failure(&vcore_retry, VCORE_RETRY_PASSES, VCORE_RETRY_MAX_PASSES);
             ESP_LOGE(TAG, "Core voltage not set, next try in %d s", vcore_retry.wait * POLL_RATE / 1000);
         } else if (set_voltage && core_voltage == last_core_voltage) {
