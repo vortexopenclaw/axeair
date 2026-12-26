@@ -108,7 +108,15 @@ echo "\"https://synthetic.$V.example.com/x\"" > n.c; git add -A
 ok "endpoints: tracked file" 1 "$(rc python3 -I "$E")"
 ok "endpoints: names the file" 1 "$(grep -c '^n.c: 1 ' "$T/out")"
 ok "endpoints: never the value" 0 "$(grep -c synthetic "$T/out")"
-git rm -qf n.c
+for h in "https://\${env}.$V.com/x" "*.$V.com" ".$V.com" "a_b.$V.com" "a_$V.com"; do
+    echo "\"$h\"" > n.c
+    ok "endpoints: $(echo "$h" | sed "s/$V/VENDOR/")" 1 "$(rc python3 -I "$E")"
+    ok "endpoints: value not printed" 0 "$(grep -c "$V" "$T/out")"
+done
+echo x > "a_b.$V.com"; echo x > n.c; git add -A
+ok "endpoints: file name" 1 "$(rc python3 -I "$E")"
+ok "endpoints: file name not printed" 0 "$(grep -c "$V" "$T/out")"
+git rm -qf n.c "a_b.$V.com"
 printf 'x\0synthetic-%s.io\0' "$V" > "$T/fw.bin"
 ok "endpoints: firmware image" 1 "$(rc python3 -I "$E" "$T/fw.bin")"
 { printf 'x\0'; echo "synthetic.$V.com" | gzip -c; printf 'tail'; } > "$T/fw.bin"

@@ -23,7 +23,8 @@ LABEL = rb"[a-z0-9-]{1,63}"
 # Any country code except the file endings .ts and .js, or a common generic TLD.
 TLD = (rb"(?:(?!ts|js)[a-z]{2}|com|net|org|info|biz|app|dev|cloud|tech|online|site|store|shop|live|link|life|home|"
        rb"energy|systems|solutions|services|network|digital|global|world|space|zone|pro|xyz|air|house|health)")
-HOST = re.compile(rb"(?<![a-z0-9_.-])(?:" + LABEL + rb"\.)+" + TLD + rb"(?![a-z0-9_-]|\.[a-z0-9_])", re.I)
+# A "." or "_" can come before the match: "*.host", "${env}.host", "a_b.host".
+HOST = re.compile(rb"(?<![a-z0-9-])(?:" + LABEL + rb"\.)+" + TLD + rb"(?![a-z0-9_-]|\.[a-z0-9_])", re.I)
 GZIP = b"\x1f\x8b\x08"
 
 
