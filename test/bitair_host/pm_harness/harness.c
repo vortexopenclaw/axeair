@@ -61,7 +61,10 @@ static struct {
 static float g_chip_temp = 45.0f, g_vr_temp = 55.0f;
 static bool asic_no_answer;    // the chip does not answer the init
 static bool vcore_fails;       // the regulator refuses every new voltage (off still works)
+static bool vcore_off_fails;   // it refuses the power off
+static bool vcore_half;        // a refused voltage reaches the rail all the same (a later write of the set failed)
 static int vcore_failed_sets;
+static float peak_while_refused; // highest PLL frequency while vcore_fails
 
 // bitair glue state
 static bitair_limiter_t s_lim;
@@ -256,8 +259,10 @@ void nvs_config_set_bool(NvsConfigKey key, bool v)
 esp_err_t VCORE_set_voltage(GlobalState *g, float v)
 {
     (void)g;
+    if (vcore_off_fails && v == 0.0f) return ESP_FAIL;
     if (vcore_fails && v != 0.0f) {
         vcore_failed_sets++;
+        if (vcore_half) chip.rail_v = v;
         return ESP_FAIL;
     }
     chip.rail_v = v;
@@ -393,6 +398,7 @@ static void world_tick(void)
     } else {
         m.last_sample_ms = now_ms;
     }
+    if (vcore_fails && chip.pll_mhz > peak_while_refused) peak_while_refused = chip.pll_mhz;
     float a = plant_input_a();
     if (a > m.max_input_a) m.max_input_a = a;
     if (a > BITAIR_INPUT_TRIP_MA / 1000.0f) m.ms_above_trip++;
@@ -516,7 +522,10 @@ static void world_reset(float mhz, uint16_t mv)
     g_vr_temp = 55.0f;
     asic_no_answer = false;
     vcore_fails = false;
+    vcore_off_fails = false;
+    vcore_half = false;
     vcore_failed_sets = 0;
+    peak_while_refused = 0.0f;
     G.DEVICE_CONFIG.bitair = true;
     G.DEVICE_CONFIG.family.asic_count = 1;
     G.DEVICE_CONFIG.family.asic.name = "BM1370";
@@ -841,6 +850,7 @@ static void scenario_voltage_set_fails(void)
     run(ev, 5);
     printf("  %d failed sets, ends at %.0f MHz / %.0f mV\n", vcore_failed_sets, chip.pll_mhz, chip.rail_v * 1000.0f);
     check(fabsf(chip.rail_v - 1.225f) < 0.001f && chip.pll_mhz == 675.0f, "the new voltage is set once the regulator accepts it");
+    check(peak_while_refused == 525.0f, "the frequency doesn't rise before that");
 
     printf("\nD2. The same when the voltage is lowered\n");
     world_reset(675.0f, 1225);
@@ -860,6 +870,76 @@ static void scenario_voltage_set_fails(void)
     printf("  %d tries in 10 minutes\n", vcore_failed_sets);
     check(vcore_failed_sets > 10 && vcore_failed_sets <= 70, "a refused voltage is tried again with a back-off");
     check(fabsf(chip.rail_v - 1.2f) < 0.001f, "the rail stays where it was");
+}
+
+// D4..D8. The frequency never goes above what the accepted voltage was set for.
+static float d_mhz;
+static void ev_vcore_dead(void) { vcore_fails = vcore_off_fails = true; }
+static void ev_vcore_alive(void) { vcore_fails = vcore_off_fails = vcore_half = false; }
+static void ev_vcore_half(void) { vcore_fails = vcore_half = true; }
+static void ev_look_mhz(void) { d_mhz = chip.pll_mhz; }
+static void ev_400_1400(void) { nvs.mhz = 400.0f; nvs.mv = 1400; }
+static void ev_800_1400(void) { nvs.mhz = 800.0f; nvs.mv = 1400; }
+static void scenario_frequency_waits_for_voltage(void)
+{
+    printf("\nD4. 500 MHz / 1000 mV to 800 / 1400 while every new voltage is refused, then 400 MHz / 1400 mV\n");
+    world_reset(500.0f, 1000);
+    event_t ev[] = {
+        {1000, ev_cold_boot, false}, {59000, ev_vcore_bad, false}, {60000, ev_800_1400, false}, {660000, ev_look_mhz, false},
+        {660001, ev_400_1400, false}, {680000, ev_finish, false},
+    };
+    run(ev, 6);
+    printf("  highest %.0f MHz, %.0f MHz after 10 minutes, then %.0f MHz\n", peak_while_refused, d_mhz, chip.pll_mhz);
+    check(peak_while_refused == 500.0f && d_mhz == 500.0f, "stays at the frequency of the accepted voltage");
+    check(chip.pll_mhz == 400.0f && fabsf(chip.rail_v - 1.0f) < 0.001f, "a lower frequency is applied although the voltage is still refused");
+
+    printf("\nD5. Off at 525 MHz / 1175 mV, Max set while Off, the regulator answers nothing until 60 s after On\n");
+    world_reset(525.0f, 1175);
+    event_t ev2[] = {
+        {1000, ev_cold_boot, false}, {29000, ev_vcore_dead, false}, {30000, ev_pause, false}, {45000, ev_max, false},
+        {60000, ev_resume, false},   {120000, ev_vcore_alive, false}, {260000, ev_finish, false},
+    };
+    run(ev2, 7);
+    printf("  highest %.0f MHz while the rail was still at 1175 mV\n", peak_while_refused);
+    check(peak_while_refused <= 525.0f, "the start doesn't ramp to the new frequency on the old voltage");
+    check(G.ASIC_initalized && chip.pll_mhz == 675.0f && fabsf(chip.rail_v - 1.225f) < 0.001f, "mining starts at Max after that");
+
+    printf("\nD6. A preset is raised half a second into the start after a pause, and its voltage is refused\n");
+    world_reset(525.0f, 1175);
+    event_t ev3[] = {
+        {1000, ev_cold_boot, false}, {30000, ev_pause, false}, {60000, ev_resume, false}, {60500, ev_vcore_bad, false},
+        {60501, ev_max, false}, {90000, ev_vcore_ok, false}, {120000, ev_finish, false},
+    };
+    run(ev3, 7);
+    check(peak_while_refused <= 525.0f, "the start uses the frequency that goes with its voltage");
+    check(chip.pll_mhz == 675.0f && fabsf(chip.rail_v - 1.225f) < 0.001f, "the new preset follows");
+
+    printf("\nD7. Max set before Wi-Fi is up, its voltage is refused, then the init at boot and back to 525 MHz / 1175 mV\n");
+    world_reset(525.0f, 1175);
+    event_t ev4[] = {
+        {3000, ev_vcore_bad, false}, {4000, ev_max, false}, {8000, ev_cold_boot, false}, {30000, ev_low, false},
+        {40000, ev_look_mhz, false}, {41000, ev_vcore_ok, false}, {60000, ev_finish, false},
+    };
+    run(ev4, 7);
+    check(tasks_created == 1 && peak_while_refused == 525.0f, "the init at boot keeps to the held frequency");
+    check(d_mhz == 525.0f && chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "and the chip runs the last setting");
+
+    printf("\nD8. A set that reports an error but reaches the rail\n");
+    world_reset(525.0f, 1175);
+    event_t ev5[] = {
+        {1000, ev_cold_boot, false}, {59000, ev_vcore_half, false}, {60000, ev_max, false}, {63000, ev_vcore_alive, false},
+        {63001, ev_low, false}, {90000, ev_finish, false},
+    };
+    run(ev5, 6);
+    check(chip.pll_mhz == 525.0f && fabsf(chip.rail_v - 1.175f) < 0.001f, "raised, then back: the rail goes back too");
+    world_reset(675.0f, 1225);
+    event_t ev6[] = {
+        {1000, ev_cold_boot, false}, {59000, ev_vcore_half, false}, {60000, ev_low, false}, {66000, ev_vcore_alive, false},
+        {66001, ev_max, false}, {90000, ev_finish, false},
+    };
+    run(ev6, 6);
+    check(chip.pll_mhz == 675.0f && fabsf(chip.rail_v - 1.225f) < 0.001f,
+          "lowered, then back up: the voltage is set again");
 }
 
 // E. mining_start() finds no chip: the loop used to call that running and
@@ -981,6 +1061,7 @@ int main(int argc, char **argv)
     scenario_preset_up_running();
     scenario_trip_rampdown();
     scenario_voltage_set_fails();
+    scenario_frequency_waits_for_voltage();
     scenario_resume_finds_no_chip();
     scenario_overheat_restart_finds_no_chip();
     scenario_deferred_init_finds_no_chip();

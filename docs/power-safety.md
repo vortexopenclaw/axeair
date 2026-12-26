@@ -197,7 +197,8 @@ Light the temperatures were still rising after 3 minutes. Longer runs on Light s
 - If a start after a pause finds no chip, the loop switches the ASIC power off and tries again after 30 s, then less
   often, up to every 5 minutes. A pause, purifier Off, a trip or a fan fault stops the retries, and they wait until
   the regulator is at 95 °C or below. A core voltage the regulator didn't accept is set again after 1 s, then every
-  10 s at most.
+  10 s at most. Until it's accepted, the frequency doesn't go up. Lowering the frequency always works. A start whose
+  voltage isn't accepted ends the same way as one that finds no chip.
 - If the init at boot finds no chip, the firmware creates no mining tasks. The loop then keeps the ASIC power off until
   a restart, so a later pause and resume can't start a chip that has no work.
 - The limiter and the thermal step-down keep working when an old `overheat_mode` flag is left in NVS.

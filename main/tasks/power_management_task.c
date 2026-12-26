@@ -35,6 +35,10 @@
 
 static const char * TAG = "power_management";
 
+// While the regulator refuses a voltage: the frequency the loop holds, also for
+// an ASIC init by app_main. 0: no hold.
+static float held_mhz = 0;
+
 // Back-off for something that failed, counted in passes of the loop. All zero:
 // nothing failed, no wait.
 typedef struct {
@@ -97,13 +101,23 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
 {
     ESP_LOGI(TAG, "Starting mining");
 
+    // Together with the voltage, so a new setting can't come in between
+    held_mhz = 0;
+    POWER_MANAGEMENT_init_frequency(GLOBAL_STATE);
+    *applied_mhz = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value;
+
     // Restore voltage from NVS
     uint16_t voltage = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
         bitair_power_apply_caps(NULL, &voltage); // fuse-safe input power limiter
     }
-    // A failed set leaves 0, so the loop sets the voltage again
-    *applied_mv = VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0) == ESP_OK ? voltage : 0;
+    if (VCORE_set_voltage(GLOBAL_STATE, (double) voltage / 1000.0) != ESP_OK) {
+        // The rail may be off or at an older, lower voltage: don't ramp the chip up on it
+        GLOBAL_STATE->SYSTEM_MODULE.asic_status = "ASIC voltage not set";
+        ESP_LOGE(TAG, "Mining start failed - core voltage not set");
+        return 0;
+    }
+    *applied_mv = voltage;
 
     // Wait for voltage to stabilize before touching the ASIC
     vTaskDelay(500 / portTICK_PERIOD_MS);
@@ -112,8 +126,6 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
     uart_flush(UART_NUM_1);
     vTaskDelay(100 / portTICK_PERIOD_MS);
 
-    POWER_MANAGEMENT_init_frequency(GLOBAL_STATE);
-    *applied_mhz = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value;
     // Stabilization delay of 2000ms prevents race conditions where tasks are
     // just starting to use the ASIC while power management tries to change frequency
     uint8_t chip_count = asic_initialize(GLOBAL_STATE, ASIC_INIT_RECOVERY, 2000);
@@ -127,7 +139,7 @@ static uint8_t mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uin
     return chip_count;
 }
 
-// mining_start(), or with no chip found: power off again. False then: the loop
+// mining_start(), or if that failed: power off again. False then: the loop
 // stays paused and tries again when retry is due.
 static bool try_mining_start(GlobalState * GLOBAL_STATE, float * applied_mhz, uint16_t * applied_mv, retry_t * retry)
 {
@@ -152,6 +164,9 @@ void POWER_MANAGEMENT_init_frequency(GlobalState * GLOBAL_STATE)
     float frequency = nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY);
     if (GLOBAL_STATE->DEVICE_CONFIG.bitair) {
         bitair_power_apply_caps(&frequency, NULL); // fuse-safe input power limiter
+    }
+    if (held_mhz > 0 && frequency > held_mhz) {
+        frequency = held_mhz;
     }
 
     GLOBAL_STATE->POWER_MANAGEMENT_MODULE.frequency_value = frequency;
@@ -360,16 +375,24 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             asic_frequency = bitair_ramp_next_mhz(last_asic_frequency, asic_frequency, BITAIR_RAMP_STEP_MHZ);
         }
         // last_core_voltage only takes what the regulator accepted: a failed set
-        // is tried again, a new target voltage right away.
+        // is tried again, a new target voltage right away. It may have changed the
+        // rail all the same, so going back to last_core_voltage needs a set too.
         if (core_voltage != failed_core_voltage) {
             vcore_retry = (retry_t) {0};
         }
-        bool set_voltage = core_voltage != last_core_voltage && retry_due(&vcore_retry);
+        bool set_voltage = (core_voltage != last_core_voltage || failed_core_voltage != 0) && retry_due(&vcore_retry);
         esp_err_t voltage_err = ESP_OK;
         if (set_voltage && !freq_first) {
             ESP_LOGI(TAG, "setting new vcore voltage to %umV", core_voltage);
             voltage_err = VCORE_set_voltage(GLOBAL_STATE, (double) core_voltage / 1000.0);
             if (voltage_err == ESP_OK) last_core_voltage = core_voltage;
+        }
+
+        // No higher frequency until the regulator has accepted the voltage. Lowering is never held.
+        bool hold = asic_frequency > last_asic_frequency && (voltage_err != ESP_OK || failed_core_voltage != 0);
+        held_mhz = hold ? last_asic_frequency : 0;
+        if (hold) {
+            asic_frequency = last_asic_frequency;
         }
 
         if (asic_frequency != last_asic_frequency) {
@@ -395,7 +418,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             failed_core_voltage = core_voltage;
             retry_after_failure(&vcore_retry, VCORE_RETRY_PASSES, VCORE_RETRY_MAX_PASSES);
             ESP_LOGE(TAG, "Core voltage not set, next try in %d s", vcore_retry.wait * POLL_RATE / 1000);
-        } else if (core_voltage == last_core_voltage) {
+        } else if (set_voltage && core_voltage == last_core_voltage) {
             failed_core_voltage = 0;
         }
 
