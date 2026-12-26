@@ -31,6 +31,9 @@ config.bin
 config.cvs
 managed_components/*
 
+# Python bytecode (holds local paths)
+__pycache__/
+
 # System files
 .DS_Store
 Thumbs.db

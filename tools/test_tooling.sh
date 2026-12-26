@@ -155,6 +155,14 @@ ok "endpoints: gzip data in the image" 1 "$(rc python3 -I "$E" "$T/fw.bin")"
 ok "endpoints: missing image" 2 "$(rc python3 -I "$E" "$T/no.bin")"
 ok "endpoints: CI scans the image" 1 "$(grep -c 'check_no_endpoints.py .*build/esp-miner.bin' "$S/.github/workflows/build.yml")"
 
+# The mock API test in run.sh writes nothing to the tree, and bytecode from other runs is ignored.
+repo; mkdir tools/mock_api; cp "$S"/tools/mock_api/*.py tools/mock_api/; commit mock
+CMD=$(grep '/test_bitair_mock_api.py"' "$S/test/bitair_host/run.sh")
+ok "mock API test: passes" 0 "$(rc env ROOT="$T/r" PYTHON=python3 sh -c "$CMD")"
+ok "mock API test: tree unchanged" "" "$(git status --porcelain --ignored)"
+mkdir -p tools/mock_api/__pycache__; echo x > tools/mock_api/__pycache__/m.pyc
+ok "bytecode is ignored" "" "$(git status --porcelain)"
+
 # Preset test script against the mock: failed writes and an early stop.
 cat > "$T/m.py" <<'P'
 import importlib.util, sys

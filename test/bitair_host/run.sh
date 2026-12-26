@@ -93,7 +93,7 @@ ASAN_OPTIONS=detect_leaks=0 "${OUT}_nvs_harness"
 echo
 echo "== mock_api: tools/mock_api/bitair_mock_api.py"
 PYTHON=${PYTHON:-python3}
-"$PYTHON" -I "$ROOT/tools/mock_api/test_bitair_mock_api.py"
+"$PYTHON" -I -B "$ROOT/tools/mock_api/test_bitair_mock_api.py"
 
 # Release notes from build.yml and docs statements that no unit test reaches.
 echo
