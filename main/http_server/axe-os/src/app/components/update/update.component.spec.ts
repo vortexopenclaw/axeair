@@ -391,6 +391,42 @@ describe('UpdateComponent on Bitair builds', () => {
         expect(toastr.error).toHaveBeenCalledWith(jasmine.stringMatching('SHA256SUMS'));
       });
 
+      function showRelease(rel: any = release) {
+        component.checkLatestRelease = true;
+        component.latestRelease$ = of(rel);
+        component.latestEspMinerAsset$ = of(rel.assets[0]);
+        component.latestSumsAsset$ = of(rel.assets[1]);
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector('[data-testid="install-release"]') as HTMLButtonElement;
+      }
+
+      // Findings L8-1: a second start gets a 409 and hid the running install.
+      it('starts one install for two clicks', fakeAsync(() => {
+        const btn = showRelease();
+        btn.click();
+        fixture.detectChanges();
+        expect(btn.disabled).toBeTrue();
+        btn.click();
+        http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy: 'ok' });
+        http.expectOne('/api/bitair/ota/github').flush({ message: 'ok' });
+        tick(INSTALL_POLL_MS);
+        http.expectOne('/api/bitair/ota/github').flush(status('failed', { error: 'No Wi-Fi' }));
+        fixture.detectChanges();
+        expect(btn.disabled).toBeFalse();
+      }));
+
+      it('offers Install again after a refusal and after the stock question', () => {
+        const btn = showRelease();
+        for (const otaPolicy of ['only-stock-copy', 'replace-stock-ack-required']) {
+          btn.click();
+          fixture.detectChanges();
+          expect(btn.disabled).toBeTrue();
+          http.expectOne('/api/bitair/ota').flush({ slots: [], otaPolicy });
+          fixture.detectChanges();
+          expect(btn.disabled).toBeFalse();
+        }
+      });
+
       it('keeps the Install button for a newer release and explains it', () => {
         component.checkLatestRelease = true;
         component.latestRelease$ = of(release);

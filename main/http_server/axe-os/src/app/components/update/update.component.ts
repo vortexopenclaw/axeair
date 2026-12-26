@@ -189,6 +189,7 @@ export class UpdateComponent implements OnDestroy {
       return;
     }
     const pending: PendingUpdate = { kind: 'device', tag: release.tag_name, version: release.tag_name };
+    this.verifyBusy = true;
     this.manualDownload = false;
     this.verifyStatus = '';
     // Every build finds the Heatbit app link endpoints in the stock firmware
@@ -212,10 +213,12 @@ export class UpdateComponent implements OnDestroy {
       this.otaStatus = status;
       const policy = status?.otaPolicy;
       if (policy === 'only-stock-copy') {
+        this.verifyBusy = false;
         this.toastrService.error('The inactive slot holds the only Heatbit stock firmware left. The update is refused to keep a way back to stock.');
         return;
       }
       if (policy === 'replace-stock-ack-required') {
+        this.verifyBusy = false;
         this.pending = pending;
         if (this.stockModal) {
           this.stockModal.isVisible = true;
@@ -284,6 +287,7 @@ export class UpdateComponent implements OnDestroy {
   // POST /api/bitair/ota/github, then follow the device's progress.
   private installOnDevice(tag: string, replaceStock: boolean) {
     this.stopInstallPoll();
+    this.verifyBusy = true;
     this.updateTarget = 'Firmware';
     this.updateStatus = 'progress';
     this.updateMessage = '';
@@ -362,6 +366,7 @@ export class UpdateComponent implements OnDestroy {
 
   private installFailed(reason: string) {
     this.stopInstallPoll();
+    this.verifyBusy = false;
     this.firmwareUpdateProgress = 0;
     this.updateStatus = 'error';
     const r = reason.trim().replace(/[.]?$/, '.');
