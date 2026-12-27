@@ -45,6 +45,20 @@ esp_err_t EMC2101_set_fan_reg(uint8_t reg)
     return ESP_OK;
 }
 
+// The same, then reads the setting back: with no tach wired this is all the
+// board can tell about the fan.
+esp_err_t EMC2101_set_fan_reg_checked(uint8_t reg)
+{
+    uint8_t now = 0;
+    ESP_RETURN_ON_ERROR(EMC2101_set_fan_reg(reg), TAG, "Fan setting not written");
+    ESP_RETURN_ON_ERROR(i2c_bitaxe_register_read(emc2101_dev_handle, EMC2101_REG_FAN_SETTING, &now, 1), TAG, "Fan setting not readable");
+    if ((now & EMC2101_FAN_REG_MAX) != last_fan_reg) {
+        ESP_LOGE(TAG, "Fan setting is 0x%02X instead of 0x%02X", now, last_fan_reg);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 /**
  * @brief Initialize the EMC2101 sensor.
  *
@@ -80,6 +94,13 @@ esp_err_t EMC2101_init(int temp_offset_param)
     
 
 
+
+    // A board with a fan cap (Bitair): start the fan quietly. By default the chip
+    // kicks a stopped fan with 100 % for 3.2 s, past the cap.
+    if (max_fan_reg < EMC2101_FAN_REG_MAX &&
+        i2c_bitaxe_register_write_byte(emc2101_dev_handle, EMC2101_FAN_SPINUP, EMC2101_SPINUP_QUIET) != ESP_OK) {
+        ESP_LOGW(TAG, "Quiet fan start not set");
+    }
 
     // We're using default filtering and conversion, no need to set them again.
     // //set filtering

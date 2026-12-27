@@ -81,6 +81,9 @@ place, whether it was sent before or during Off. It ends with POST `/api/system/
 the unit on or picks heater mode. Another fan speed in the app doesn't end it while the unit is on. While the purifier
 is Off, mining stays paused even if another pause is released. Pick a fan mode to resume.
 
+From a stop, the fan starts at 50 % for 0.8 seconds and then goes to its setting. The fan controller's own default is
+100 % for up to 3.2 seconds, which is loud and past the 75 % cap.
+
 Safety rules still win during and after the cooldown: overheat protection and the 65 °C rule run the fan at Turbo,
 and an input power trip keeps it at Medium or more until the cooldown is done. After that the chip is off, so the fan
 stops even while a trip is still held.

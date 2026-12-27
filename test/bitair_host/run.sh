@@ -55,6 +55,14 @@ cc -std=gnu11 -O1 $SAN -fno-sanitize=shift -Wall -Wextra -Wno-unused-parameter -
    "$HERE/tps_harness/harness.c" -lm -o "${OUT}_tps_harness"
 "${OUT}_tps_harness"
 
+echo
+echo "== emc_harness: EMC2101.c, quiet fan start and fan setting check"
+cc -std=gnu11 -O1 $SAN -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function \
+   -I"$HERE/tps_harness/stubs" -I"$ROOT/main/thermal" -I"$ROOT/main" \
+   "$HERE/emc_harness/harness.c" -lm -o "${OUT}_emc_harness"
+"${OUT}_emc_harness"
+grep -q 'return EMC2101_set_fan_reg_checked(reg);' "$ROOT/main/thermal/thermal.c" || { echo "Thermal_set_fan_reg must check the fan setting"; exit 1; }
+
 export FUZZ_SCALE=${FUZZ_SCALE:-10}
 echo
 echo "== fuzz_logic (FUZZ_SCALE=$FUZZ_SCALE %)"

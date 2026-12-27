@@ -83,11 +83,11 @@ esp_err_t Thermal_set_fan_percent(DeviceConfig * DEVICE_CONFIG, float percent)
     return ESP_OK;
 }
 
-// Raw EMC2101 fan register write (0..63, hard-capped by the driver).
+// Raw EMC2101 fan register write (0..63, hard-capped by the driver), read back.
 esp_err_t Thermal_set_fan_reg(DeviceConfig * DEVICE_CONFIG, uint8_t reg)
 {
     if (DEVICE_CONFIG->EMC2101) {
-        return EMC2101_set_fan_reg(reg);
+        return EMC2101_set_fan_reg_checked(reg);
     }
     return ESP_ERR_NOT_SUPPORTED;
 }

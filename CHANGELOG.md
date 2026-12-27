@@ -20,6 +20,14 @@ the GitHub Releases page.
   mode by itself. Before, the fan stayed on Turbo until you turned overheat mode off.
 - A failed read from the regulator can no longer lead to a wrong core voltage.
 
+### Fan
+
+- Quiet start: the fan now starts at 50 % for 0.8 seconds. Before, the fan controller ran it at 100 % for about
+  3 seconds at every power-on and every time it started from Off.
+- The unit reads every fan setting back from the fan controller. If the controller doesn't take the setting several
+  times in a row, mining stops and the dashboard says so. The fan has no speed sensor, so the unit can't tell whether it
+  really turns.
+
 ### Settings
 
 - Changing a setting and quickly changing it back keeps the last value.
