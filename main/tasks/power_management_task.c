@@ -214,6 +214,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         nvs_config_get_bool(NVS_CONFIG_OVERHEAT_MODE)) {
         ESP_LOGW(TAG, "Restarted during an overheat cool-down");
         bitair_overheat_recovery();
+        vTaskDelay(500 / portTICK_PERIOD_MS); // the settings cache updates asynchronously
         overheat_left = OVERHEAT_LEFT_PASSES;
     }
 
@@ -329,6 +330,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
             nvs_config_set_u16(NVS_CONFIG_MANUAL_FAN_SPEED, 100);
             nvs_config_set_bool(NVS_CONFIG_OVERHEAT_MODE, true);
             sys_module->overheat_mode = true; // for the API: the stop below takes a while
+            overheat_left = 0; // this one ends by itself below
             ESP_LOGW(TAG, "Entering safe mode due to overheat condition. System operation halted.");
             mining_stop(GLOBAL_STATE);
             

@@ -67,6 +67,7 @@ static bool vcore_fails;       // the regulator refuses every new voltage (off s
 static bool vcore_off_fails;   // it refuses the power off
 static bool vcore_half;        // a refused voltage reaches the rail all the same (a later write of the set failed)
 static int vcore_failed_sets, vcore_failed_offs;
+static float peak_any;         // highest PLL frequency since world_reset
 static float peak_while_refused; // highest PLL frequency while vcore_fails
 
 // bitair glue state
@@ -226,7 +227,7 @@ bool bitair_overheat_recovery(void)
     float f = 0.0f;
     uint16_t mv = 0;
     if (!bitair_overheat_recovery_setting(nvs.mhz, nvs.mv, &f, &mv)) return false;
-    nvs.mhz = f;
+    nvs_config_set_float(NVS_CONFIG_ASIC_FREQUENCY, f);   // reaches the cache nvs_lag_ms later
     nvs.mv = mv;
     return true;
 }
@@ -414,6 +415,7 @@ static void world_tick(void)
     } else {
         m.last_sample_ms = now_ms;
     }
+    if (chip.pll_mhz > peak_any) peak_any = chip.pll_mhz;
     if (vcore_fails && chip.pll_mhz > peak_while_refused) peak_while_refused = chip.pll_mhz;
     float a = plant_input_a();
     if (a > m.max_input_a) m.max_input_a = a;
@@ -534,6 +536,7 @@ static void world_reset(float mhz, uint16_t mv)
     chip.fault_gain = 1.0f;
     nvs.mhz = mhz;
     nvs.mv = mv;
+    peak_any = 0.0f;
     nvs.overheat = false;
     g_chip_temp = 45.0f;
     g_vr_temp = 55.0f;
@@ -1269,6 +1272,30 @@ static void scenario_restart_during_cooldown(void)
     };
     run(ev3, 6);
     check(o_left_early && !nvs.overheat, "but not before the regulator has cooled down");
+
+    printf("\nE12c. The lower setting reaches the settings cache 5 ms late\n");
+    for (int boot_ms = 2000; boot_ms <= 10000; boot_ms += 1000) {
+        world_reset(675.0f, 1225);
+        nvs.overheat = true;
+        nvs_lag_ms = 5;
+        event_t ev4[] = {{boot_ms, ev_cold_boot, false}, {60000, ev_finish, false}};
+        run(ev4, 2);
+        nvs_lag_ms = 0;
+        if (peak_any > 525.0f) break;
+    }
+    printf("  highest %.0f MHz\n", peak_any);
+    check(peak_any == 525.0f, "the chip never runs above the recovery point");
+
+    printf("\nE12d. Another overheat right after that restart, and its own restart finds no chip\n");
+    world_reset(675.0f, 1225);
+    nvs.overheat = true;
+    event_t ev5[] = {
+        {2000, ev_cold_boot, false}, {15000, ev_vr_hot, false}, {16000, ev_vr_ok, false}, {17000, ev_silent, false},
+        {80000, ev_look_left_early, false}, {80001, ev_answers, false}, {200000, ev_finish, false},
+    };
+    run(ev5, 7);
+    check(o_left_early, "overheat mode stays on until that one is over");
+    check(!nvs.overheat && G.ASIC_initalized, "and ends with it");
 }
 
 int main(int argc, char **argv)
