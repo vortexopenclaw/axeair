@@ -1085,7 +1085,8 @@ static void scenario_overheat_restart_finds_no_chip(void)
 }
 
 // The API reports SYSTEM_MODULE.overheat_mode, "Disable Overheat Mode" clears the stored flag.
-static bool o_cooling, o_waiting, o_cleared, o_paused;
+static bool o_stopping, o_cooling, o_waiting, o_cleared, o_paused;
+static void ev_look_stopping(void) { o_stopping = G.SYSTEM_MODULE.overheat_mode; }
 static void ev_look_cooling(void) { o_cooling = G.SYSTEM_MODULE.overheat_mode; }
 static void ev_look_waiting(void) { o_waiting = G.SYSTEM_MODULE.overheat_mode; }
 static void ev_look_cleared(void) { o_cleared = !G.SYSTEM_MODULE.overheat_mode; }
@@ -1097,11 +1098,12 @@ static void scenario_overheat_flag_while_stopped(void)
     printf("\nE7. Overheat mode is reset by the user while the restart is retried, and during a pause\n");
     world_reset(675.0f, 1225);
     event_t ev[] = {
-        {1000, ev_cold_boot, false},   {60000, ev_vr_hot, false},          {61000, ev_vr_ok, false}, {80000, ev_look_cooling, false},
+        {1000, ev_cold_boot, false},   {60000, ev_vr_hot, false},          {61000, ev_look_stopping, false}, {61001, ev_vr_ok, false}, {80000, ev_look_cooling, false},
         {81000, ev_silent, false},     {110000, ev_look_waiting, false},   {110001, ev_overheat_reset, false},
         {111000, ev_look_cleared, false}, {120000, ev_finish, false},
     };
-    run(ev, 9);
+    run(ev, 10);
+    check(o_stopping, "the flag shows at once, while the chip is still being stopped");
     check(o_cooling, "the flag shows during the cool-down");
     check(o_waiting && chip.init_calls == 2 && !G.ASIC_initalized, "and while the restart waits for its next try");
     check(o_cleared, "it goes away within a second of the reset");

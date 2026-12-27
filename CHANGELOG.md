@@ -16,6 +16,7 @@ the GitHub Releases page.
 - A new core voltage that the regulator refused is set again until it is accepted.
 - The frequency only rises once the regulator accepted the higher voltage.
 - A power-off that failed is tried again.
+- The dashboard shows an overheat at once. Before, it could take 20 seconds or more.
 - After a restart or power cut during an overheat cooldown, the unit starts at the reduced setting and leaves overheat
   mode by itself. Before, the fan stayed on Turbo until you turned overheat mode off.
 - A failed read from the regulator can no longer lead to a wrong core voltage.
